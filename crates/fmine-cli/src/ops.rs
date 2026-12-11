@@ -335,7 +335,7 @@ fn format_ventilation_json(v: &VentilationNetworkReport) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "{{\"network_id\":{},\"node_count\":{},\"branch_count\":{},\"fundamental_cycle_count\":{},\"iterations\":{},\"co_content_watts\":{},\"max_kirchhoff_node_residual_m3_per_s\":{},\"max_kirchhoff_loop_residual_pa\":{},\"total_fan_air_power_kw\":{},\"execution_authorized\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{},\"digest_hex\":{},\"branches\":[{branches}]}}",
+        "{{\"network_id\":{},\"evidence_class\":\"modelled_uncalibrated\",\"synthetic_fixture\":true,\"node_count\":{},\"branch_count\":{},\"fundamental_cycle_count\":{},\"iterations\":{},\"co_content_watts\":{},\"max_kirchhoff_node_residual_m3_per_s\":{},\"max_kirchhoff_loop_residual_pa\":{},\"total_fan_air_power_kw\":{},\"execution_authorized\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{},\"digest_hex\":{},\"branches\":[{branches}]}}",
         js(&v.network_id),
         v.node_count,
         v.branch_count,
@@ -354,13 +354,23 @@ fn format_ventilation_json(v: &VentilationNetworkReport) -> String {
 
 fn format_depletion_json(d: &StopeDepletionReport) -> String {
     format!(
-        "{{\"stope_id\":{},\"planned_volume_m3\":{},\"asbuilt_volume_m3\":{},\"mined_planned_volume_m3\":{},\"overbreak_dilution_volume_m3\":{},\"underbreak_ore_loss_volume_m3\":{},\"overbreak_dilution_fraction\":{},\"stope_recovery_fraction\":{},\"mined_ore_dry_tonnes\":{},\"overbreak_waste_dry_tonnes\":{},\"total_broken_dry_tonnes\":{},\"total_broken_dry_tonnes_sigma\":{},\"loose_bulked_volume_lcm\":{},\"loose_dry_density_t_per_lcm\":{},\"mass_conservation_rel_residual\":{},\"reserve_disclosure_claim\":{},\"execution_authorized\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{},\"digest_hex\":{}}}",
+        "{{\"stope_id\":{},\"evidence_class\":\"modelled_uncalibrated\",\"synthetic_fixture\":true,\"planned_volume_lo_m3\":{},\"planned_volume_m3\":{},\"planned_volume_hi_m3\":{},\"asbuilt_volume_lo_m3\":{},\"asbuilt_volume_m3\":{},\"asbuilt_volume_hi_m3\":{},\"mined_planned_lo_m3\":{},\"mined_planned_volume_m3\":{},\"mined_planned_hi_m3\":{},\"overbreak_dilution_lo_m3\":{},\"overbreak_dilution_volume_m3\":{},\"overbreak_dilution_hi_m3\":{},\"underbreak_ore_loss_lo_m3\":{},\"underbreak_ore_loss_volume_m3\":{},\"underbreak_ore_loss_hi_m3\":{},\"overbreak_dilution_fraction\":{},\"stope_recovery_fraction\":{},\"mined_ore_dry_tonnes\":{},\"overbreak_waste_dry_tonnes\":{},\"total_broken_dry_tonnes\":{},\"total_broken_dry_tonnes_sigma\":{},\"loose_bulked_volume_lcm\":{},\"loose_dry_density_t_per_lcm\":{},\"mass_conservation_rel_residual\":{},\"reserve_disclosure_claim\":{},\"execution_authorized\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{},\"digest_hex\":{}}}",
         js(&d.stope_id),
+        fmt_f64(d.planned_volume.lo_m3.value()),
         fmt_f64(d.planned_volume.nominal_m3.value()),
+        fmt_f64(d.planned_volume.hi_m3.value()),
+        fmt_f64(d.asbuilt_volume.lo_m3.value()),
         fmt_f64(d.asbuilt_volume.nominal_m3.value()),
+        fmt_f64(d.asbuilt_volume.hi_m3.value()),
+        fmt_f64(d.mined_planned_volume.lo_m3.value()),
         fmt_f64(d.mined_planned_volume.nominal_m3.value()),
+        fmt_f64(d.mined_planned_volume.hi_m3.value()),
+        fmt_f64(d.overbreak_dilution_volume.lo_m3.value()),
         fmt_f64(d.overbreak_dilution_volume.nominal_m3.value()),
+        fmt_f64(d.overbreak_dilution_volume.hi_m3.value()),
+        fmt_f64(d.underbreak_ore_loss_volume.lo_m3.value()),
         fmt_f64(d.underbreak_ore_loss_volume.nominal_m3.value()),
+        fmt_f64(d.underbreak_ore_loss_volume.hi_m3.value()),
         fmt_f64(d.overbreak_dilution_fraction.value()),
         fmt_f64(d.stope_recovery_fraction.value()),
         fmt_f64(d.mined_ore_dry_tonnes.value()),
@@ -379,6 +389,17 @@ fn format_depletion_json(d: &StopeDepletionReport) -> String {
 }
 
 pub(super) fn execute_haul(opts: &OpsHaulOptions, root: &Path) -> Envelope {
+    if matches!(opts.input, SliceInput::Worksheet(_))
+        && (opts.include_ventilation || opts.include_depletion)
+    {
+        return Envelope::refused(
+            HAUL_VERB,
+            invalid_input(
+                "ops haul --ventilation and --depletion require --synthetic (never silently substitute synthetic fixtures into a worksheet run)",
+            ),
+            default_next_actions(),
+        );
+    }
     let (mode, source_json, gmg_in, fleet_in) = match &opts.input {
         SliceInput::Synthetic => {
             let (g, f) = synthetic_haul();
@@ -984,5 +1005,31 @@ mod tests {
         );
         assert!(parse_haul(&s(&["ops", "haul", "--ventilation"])).is_err());
         assert!(parse_haul(&s(&["ops", "haul", "--synthetic", "--bogus"])).is_err());
+
+        // Never silently substitute synthetic ventilation/depletion fixtures into a worksheet run.
+        for flag in ["--ventilation", "--depletion"] {
+            let ws_flag =
+                parse_haul(&s(&["ops", "haul", "--input", "site.toml", flag])).expect("parse");
+            let ref_env = execute_haul(&ws_flag, Path::new("."));
+            assert_eq!(ref_env.status, "refused");
+            assert_eq!(
+                ref_env.refusal.as_ref().map(|r| r.code),
+                Some("FMINE-REF-105")
+            );
+        }
+
+        let syn_env = execute_haul(&both, Path::new("."));
+        assert_eq!(syn_env.status, "ok");
+        assert!(syn_env.payload_json.contains("\"synthetic_fixture\":true"));
+        assert!(
+            syn_env
+                .payload_json
+                .contains("\"overbreak_dilution_lo_m3\":")
+        );
+        assert!(
+            syn_env
+                .payload_json
+                .contains("\"overbreak_dilution_hi_m3\":")
+        );
     }
 }

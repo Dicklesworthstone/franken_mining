@@ -393,7 +393,7 @@ fn format_sequential_voi_json(cert: &SequentialVoiCertificate) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "{{\"grid_id\":{},\"search_mode\":{},\"rollout_horizon\":{},\"recommended_first_hole_id\":{rec},\"runner_up_first_hole_id\":{run},\"celf_expected_voi_usd_m\":{},\"myopic_expected_voi_usd_m\":{},\"adaptive_pomdp_voi_usd_m\":{},\"mc_expected_voi_usd_m\":{},\"mc_std_error_usd_m\":{},\"total_cost_usd_m\":{},\"celf_marginal_evals\":{},\"naive_greedy_marginal_evals\":{},\"submodular_curvature\":{},\"nemhauser_wolsey_ratio\":{},\"certified_approximation_ratio\":{},\"online_submodular_upper_bound_usd_m\":{},\"manski_voi_lower_usd_m\":{},\"manski_voi_upper_usd_m\":{},\"uu_allowance_id\":{},\"uu_flip_margin_usd_m\":{},\"decision_flips_under_uu\":{},\"calibration_status\":{},\"reserve_disclosure_claim\":{},\"execution_authorized\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{},\"source_grid_digest\":{},\"certificate_digest\":{},\"selected_steps\":[{steps}]}}",
+        "{{\"grid_id\":{},\"synthetic_fixture\":true,\"search_mode\":{},\"rollout_horizon\":{},\"recommended_first_hole_id\":{rec},\"runner_up_first_hole_id\":{run},\"celf_expected_voi_usd_m\":{},\"myopic_expected_voi_usd_m\":{},\"adaptive_pomdp_voi_usd_m\":{},\"mc_expected_voi_usd_m\":{},\"mc_std_error_usd_m\":{},\"total_cost_usd_m\":{},\"celf_marginal_evals\":{},\"naive_greedy_marginal_evals\":{},\"submodular_curvature\":{},\"nemhauser_wolsey_ratio\":{},\"certified_approximation_ratio\":{},\"online_submodular_upper_bound_usd_m\":{},\"manski_voi_lower_usd_m\":{},\"manski_voi_upper_usd_m\":{},\"uu_allowance_id\":{},\"uu_flip_margin_usd_m\":{},\"decision_flips_under_uu\":{},\"calibration_status\":{},\"reserve_disclosure_claim\":{},\"execution_authorized\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{},\"source_grid_digest\":{},\"certificate_digest\":{},\"selected_steps\":[{steps}]}}",
         js(&cert.grid_id),
         js(cert.search_mode.as_str()),
         cert.rollout_horizon,
@@ -432,6 +432,11 @@ pub(super) fn execute(opts: &ExploreOptions, root: &Path) -> Envelope {
 }
 
 fn execute_inner(opts: &ExploreOptions, root: &Path) -> Result<Envelope, Refusal> {
+    if matches!(opts.input, SliceInput::Worksheet(_)) && opts.sequential_voi {
+        return Err(invalid_input(
+            "explore portfolio --sequential-voi requires --synthetic (never silently substitute synthetic 2D Cox grids into a worksheet run)",
+        ));
+    }
     let (mode, source_json, params) = match &opts.input {
         SliceInput::Synthetic => ("synthetic", "null".to_string(), synthetic_params()),
         SliceInput::Worksheet(path) => {
@@ -665,5 +670,25 @@ mod tests {
         let base_env = execute(&base_opts, Path::new("."));
         assert_eq!(base_env.status, "ok");
         assert!(base_env.payload_json.contains("\"sequential_voi\":null"));
+        assert!(env.payload_json.contains("\"synthetic_fixture\":true"));
+
+        // Worksheet + --sequential-voi must refuse fail-closed rather than silently substituting synthetic 3x2 grid.
+        let ws_words: Vec<String> = [
+            "explore",
+            "portfolio",
+            "--input",
+            "site_exp.toml",
+            "--sequential-voi",
+        ]
+        .into_iter()
+        .map(String::from)
+        .collect();
+        let ws_opts = parse(&ws_words).expect("parse worksheet + sequential-voi");
+        let ws_env = execute(&ws_opts, Path::new("."));
+        assert_eq!(ws_env.status, "refused");
+        assert_eq!(
+            ws_env.refusal.as_ref().map(|r| r.code),
+            Some("FMINE-REF-105")
+        );
     }
 }

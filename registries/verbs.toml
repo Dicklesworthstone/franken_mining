@@ -651,6 +651,12 @@ mutates_authority = false
 description = "Assess source-bound duplicate precision by stage and grade band with support checks, every exclusion, explicit denominators and stage identifiability"
 
 [[verb]]
+path = "drill umpire"
+subsystem = "Corebox"
+mutates_authority = false
+description = "Evaluate primary-vs-umpire inter-laboratory Reduced Major Axis (RMA) structural bias against attenuated OLS and DerSimonian-Laird hierarchical batch random effects while excluding censored assays without DL/2 substitution"
+
+[[verb]]
 path = "drill monitor"
 subsystem = "Corebox"
 mutates_authority = false

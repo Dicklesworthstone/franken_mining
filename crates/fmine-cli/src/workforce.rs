@@ -354,6 +354,15 @@ fn parse_worksheet(
 }
 
 pub(super) fn execute(opts: &WorkforceOptions, root: &Path) -> Envelope {
+    if matches!(opts.input, SliceInput::Worksheet(_)) && opts.include_productivity {
+        return Envelope::refused(
+            VERB,
+            invalid_input(
+                "workforce roster --productivity requires --synthetic (never silently substitute synthetic DiD/EB panels into a worksheet run)",
+            ),
+            default_next_actions(),
+        );
+    }
     let (mode, source_json, roster_in, ccv_in) = match &opts.input {
         SliceInput::Synthetic => {
             let (r, c) = synthetic_inputs();
@@ -430,7 +439,7 @@ pub(super) fn execute(opts: &WorkforceOptions, root: &Path) -> Envelope {
     };
     let prod_json = match &prod_rep {
         Some((did, eb)) => format!(
-            "{{\"staggered_did\":{{\"study_id\":{},\"unit_count\":{},\"period_count\":{},\"overall_post_att\":{},\"naive_twfe_estimate\":{},\"uniform_critical_value\":{},\"regulatory_compliance_claim\":{},\"execution_authorized\":{},\"digest_hex\":{}}},\"eb_shrinkage\":{{\"site_id\":{},\"crew_count\":{},\"grand_mean\":{},\"within_crew_variance\":{},\"between_crew_tau_sq\":{},\"regulatory_compliance_claim\":{},\"execution_authorized\":{},\"digest_hex\":{}}}}}",
+            "{{\"synthetic_fixture\":true,\"evidence_class\":\"modelled_uncalibrated\",\"staggered_did\":{{\"study_id\":{},\"unit_count\":{},\"period_count\":{},\"overall_post_att\":{},\"naive_twfe_estimate\":{},\"uniform_critical_value\":{},\"regulatory_compliance_claim\":{},\"execution_authorized\":{},\"digest_hex\":{}}},\"eb_shrinkage\":{{\"site_id\":{},\"crew_count\":{},\"grand_mean\":{},\"within_crew_variance\":{},\"between_crew_tau_sq\":{},\"regulatory_compliance_claim\":{},\"execution_authorized\":{},\"digest_hex\":{}}}}}",
             js(&did.study_id),
             did.unit_count,
             did.period_count,
@@ -521,6 +530,26 @@ mod tests {
         assert!(
             e1.payload_json
                 .contains("\"regulatory_compliance_claim\":false")
+        );
+        assert!(e1.payload_json.contains("\"synthetic_fixture\":true"));
+
+        // Worksheet + --productivity must refuse fail-closed rather than silently emitting synthetic panels.
+        let ws_words: Vec<String> = [
+            "workforce",
+            "roster",
+            "--input",
+            "site_roster.toml",
+            "--productivity",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let ws_opts = parse(&ws_words).expect("parse worksheet + productivity");
+        let ws_env = execute(&ws_opts, Path::new("."));
+        assert_eq!(ws_env.status, "refused");
+        assert_eq!(
+            ws_env.refusal.as_ref().map(|r| r.code),
+            Some("FMINE-REF-105")
         );
     }
 }

@@ -1087,8 +1087,18 @@ def main() -> None:
 
     # drlr_wire: DRLR v1 Corebox records (selector bit 0 = 1 wraps body with valid FMNE CRC32C).
     quad_stamp = struct.pack("<qqqqq", 1000, 2000, 3000, 4000, 5000)
+    pos_design = (
+        put_str("EPSG:32611")
+        + struct.pack("<ddd", 540_000.0, 4_540_000.0, 1_500.0)
+        + bytes([1])
+        + struct.pack("<dd", 0.2, 0.3)
+    )
     drlr_collar = (
         bytes([1]) + put_str("DDH-SYN-01") + bytes([1]) + put_str("SYN-PROG")
+        + bytes([1]) + pos_design + bytes([0]) + bytes([0])
+    )
+    drlr_invalid_collar = (
+        bytes([1]) + put_str("DDH-BAD-01") + bytes([1]) + put_str("SYN-PROG")
         + bytes([0, 0]) + bytes([0])
     )
     drlr_structure = (
@@ -1119,6 +1129,7 @@ def main() -> None:
     seeds["drlr_wire"] += [
         bytes([1]) + drlr_collar,
         bytes([0]) + frame(b"DRLR", 1, drlr_collar),
+        bytes([1]) + drlr_invalid_collar,
         bytes([1]) + drlr_structure,
         bytes([0]) + frame(b"DRLR", 1, drlr_structure),
         bytes([1]) + drlr_density,

@@ -733,6 +733,15 @@ fn parse_worksheet(
 }
 
 pub(super) fn execute(opts: &GeotechOptions, root: &Path) -> Envelope {
+    if matches!(opts.input, SliceInput::Worksheet(_)) && opts.stereonet_samples.is_some() {
+        return Envelope::refused(
+            VERB,
+            invalid_input(
+                "geotech tarp --stereonet-samples requires --synthetic (never silently substitute synthetic joint sets into a worksheet run)",
+            ),
+            default_next_actions(),
+        );
+    }
     let (mode, source_json, tarp_in, lem_in) = match &opts.input {
         SliceInput::Synthetic => {
             let (t, l) = synthetic_inputs();
@@ -836,7 +845,7 @@ pub(super) fn execute(opts: &GeotechOptions, root: &Path) -> Envelope {
     };
     let stereonet_json = match &stereonet_rep {
         Some(s) => format!(
-            "{{\"domain_id\":{},\"sample_count\":{},\"seed_root\":{},\"planar_pof\":{},\"wedge_pof\":{},\"flexural_toppling_pof\":{},\"any_mode_pof\":{},\"any_mode_uu_flip_margin\":{},\"calibration_status\":{},\"evidence_class\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{},\"execution_authorized\":{},\"digest_hex\":{}}}",
+            "{{\"domain_id\":{},\"synthetic_fixture\":true,\"sample_count\":{},\"seed_root\":{},\"planar_pof\":{},\"wedge_pof\":{},\"flexural_toppling_pof\":{},\"any_mode_pof\":{},\"any_mode_uu_flip_margin\":{},\"calibration_status\":{},\"evidence_class\":{},\"geotechnical_signoff\":{},\"regulatory_compliance_claim\":{},\"execution_authorized\":{},\"digest_hex\":{}}}",
             js(&s.domain_id),
             s.sample_count,
             s.seed_root,
@@ -959,5 +968,26 @@ mod tests {
                 .contains("\"regulatory_compliance_claim\":false")
         );
         assert!(env1.payload_json.contains("\"execution_authorized\":false"));
+        assert!(env1.payload_json.contains("\"synthetic_fixture\":true"));
+
+        // Worksheet + --stereonet-samples must refuse fail-closed rather than substituting synthetic joint sets.
+        let ws_words: Vec<String> = [
+            "geotech",
+            "tarp",
+            "--input",
+            "site_hw.toml",
+            "--stereonet-samples",
+            "200",
+        ]
+        .into_iter()
+        .map(str::to_string)
+        .collect();
+        let ws_opts = parse(&ws_words).expect("parse worksheet + stereonet");
+        let ws_env = execute(&ws_opts, Path::new("."));
+        assert_eq!(ws_env.status, "refused");
+        assert_eq!(
+            ws_env.refusal.as_ref().map(|r| r.code),
+            Some("FMINE-REF-105")
+        );
     }
 }

@@ -20,6 +20,7 @@ pub mod drill_censored;
 pub mod drill_monitor;
 pub mod drill_qaqc;
 pub mod drill_quality;
+pub mod drill_umpire;
 pub mod drill_verify_index;
 mod explore;
 mod forecast;
@@ -102,6 +103,7 @@ pub enum CliCommand {
     DrillComposite(drill::Command),
     DrillQaqc(drill_qaqc::Command),
     DrillQuality(drill_quality::Command),
+    DrillUmpire(geotech::SliceInput),
     DrillMonitor(drill_monitor::Command),
     DrillCensored(drill_censored::Command),
     /// Render a non-classifying technical-report data-verification evidence index skeleton.
@@ -795,6 +797,7 @@ fn verb_hint(args: &[String]) -> &'static str {
                         "qaqc" => return drill_qaqc::VERB,
                         "blanks" => return drill_quality::BLANKS_VERB,
                         "duplicates" => return drill_quality::DUPLICATES_VERB,
+                        "umpire" => return drill_umpire::VERB,
                         "monitor" => return drill_monitor::VERB,
                         "censored" => return drill_censored::VERB,
                         "verify-index" => return drill_verify_index::VERB,
@@ -1468,6 +1471,7 @@ pub fn parse_args(
             | drill_qaqc::VERB
             | drill_quality::BLANKS_VERB
             | drill_quality::DUPLICATES_VERB
+            | drill_umpire::VERB
             | drill_monitor::VERB
             | drill_censored::VERB
             | drill_verify_index::VERB
@@ -1533,6 +1537,7 @@ pub fn parse_args(
                 &words,
                 drill_quality::Kind::Duplicates,
             )?),
+            drill_umpire::VERB => CliCommand::DrillUmpire(drill_umpire::parse(&words)?),
             drill_monitor::VERB => CliCommand::DrillMonitor(drill_monitor::parse(&words)?),
             drill_censored::VERB => CliCommand::DrillCensored(drill_censored::parse(&words)?),
             drill_verify_index::VERB => {
@@ -3073,6 +3078,7 @@ fn execute_command_with_counts(
         CliCommand::DrillComposite(command) => drill::execute_composite(command, workspace_root),
         CliCommand::DrillQaqc(command) => drill_qaqc::execute(command, workspace_root),
         CliCommand::DrillQuality(command) => drill_quality::execute(command, workspace_root),
+        CliCommand::DrillUmpire(input) => drill_umpire::execute(input, workspace_root),
         CliCommand::DrillMonitor(command) => drill_monitor::execute(command, workspace_root),
         CliCommand::DrillCensored(command) => drill_censored::execute(command, workspace_root),
         CliCommand::DrillVerifyIndex(command) => {
@@ -3716,6 +3722,7 @@ fn execute_command_with_counts(
                 drill_qaqc::USAGE,
                 drill_quality::BLANKS_USAGE,
                 drill_quality::DUPLICATES_USAGE,
+                drill_umpire::USAGE,
                 drill_monitor::USAGE,
                 drill_censored::USAGE,
                 drill_verify_index::USAGE,
@@ -3881,6 +3888,8 @@ fn execute_command_with_counts(
             payload.push_str(drill_quality::BLANKS_DOCS);
             payload.push_str(",\"drill_duplicates\":");
             payload.push_str(drill_quality::DUPLICATES_DOCS);
+            payload.push_str(",\"drill_umpire\":");
+            payload.push_str(drill_umpire::ROBOT_DOCS_JSON);
             payload.push_str(",\"drill_monitor\":");
             payload.push_str(drill_monitor::ROBOT_DOCS_JSON);
             payload.push_str(",\"drill_censored\":");

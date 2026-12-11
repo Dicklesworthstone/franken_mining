@@ -1071,6 +1071,73 @@ fn e2e_4_corebox_drlr_extended_wet_dry_rqd_oblab_sla_and_umpire_rma() {
         inv002_all_false: true,
         verdict: "PASS",
     });
+
+    // Live CLI E2E 1: fmine drill umpire --synthetic (byte-identical replay + INV-002 + G-CENS).
+    let root = workspace_root();
+    let (raw1, env1, code1) = run_cli_json(&root, &["drill", "umpire", "--synthetic"]);
+    let (raw2, _, code2) = run_cli_json(&root, &["drill", "umpire", "--synthetic"]);
+    assert_eq!(code1, 0);
+    assert_eq!(code2, 0);
+    assert_eq!(
+        raw1, raw2,
+        "drill umpire --synthetic replay must be byte-identical"
+    );
+    let syn_payload = env1.get("payload").expect("payload");
+    assert_nested_inv002_false(syn_payload, "drill.umpire.synthetic");
+    assert_eq!(
+        syn_payload
+            .get("synthetic_fixture")
+            .and_then(JsonValue::as_bool),
+        Some(true)
+    );
+    assert_eq!(
+        syn_payload.get("calibrated").and_then(JsonValue::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        syn_payload
+            .get("excluded_censored")
+            .and_then(JsonValue::as_i64),
+        Some(1)
+    );
+
+    // Live CLI E2E 2: source-bound worksheet fmine drill umpire --input tests/drill/umpire_pairs.toml.
+    let (_, ws_env, ws_code) = run_cli_json(
+        &root,
+        &[
+            "drill",
+            "umpire",
+            "--input",
+            "tests/drill/umpire_pairs.toml",
+        ],
+    );
+    assert_eq!(ws_code, 0);
+    let ws_payload = ws_env.get("payload").expect("worksheet payload");
+    assert_nested_inv002_false(ws_payload, "drill.umpire.worksheet");
+    assert_eq!(
+        ws_payload.get("mode").and_then(JsonValue::as_str),
+        Some("worksheet")
+    );
+    assert_eq!(
+        ws_payload
+            .get("synthetic_fixture")
+            .and_then(JsonValue::as_bool),
+        Some(false)
+    );
+    assert_eq!(
+        ws_payload
+            .get("excluded_censored")
+            .and_then(JsonValue::as_i64),
+        Some(1)
+    );
+    assert!(
+        ws_payload
+            .get("source")
+            .and_then(|s| s.get("sha256"))
+            .and_then(JsonValue::as_str)
+            .is_some_and(|h| h.len() == 64),
+        "worksheet umpire payload must bind source SHA-256"
+    );
 }
 
 // ---------------------------------------------------------------------------

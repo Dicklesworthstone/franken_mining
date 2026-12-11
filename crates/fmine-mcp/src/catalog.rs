@@ -541,7 +541,11 @@ fn base_cluster_for_verb(row: &VerbRow) -> String {
         "Corebox" => {
             if matches!(
                 p,
-                "drill qaqc" | "drill blanks" | "drill duplicates" | "drill monitor"
+                "drill qaqc"
+                    | "drill blanks"
+                    | "drill duplicates"
+                    | "drill umpire"
+                    | "drill monitor"
             ) {
                 "corebox_drill_qaqc".to_string()
             } else {

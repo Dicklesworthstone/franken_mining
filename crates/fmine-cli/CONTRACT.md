@@ -79,6 +79,14 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   Native synthetic tests cover known answers, raw-row identity, exclusions, censoring, thresholds,
   source/policy changes, deterministic output and malformed-input refusal.
 
+- DESIGN (NB-23.6, bd-s7mp.6, plan §12.3–§12.4). `drill_umpire` exposes `drill umpire (--synthetic | --input <umpire.toml>)`
+  over `fmine-qaqc::umpire::evaluate_umpire_bias`. Source-bound `fmine.drill-umpire.v1` worksheets
+  (checked-in example `tests/drill/umpire_pairs.toml`) evaluate primary-vs-umpire Reduced Major Axis
+  (RMA) structural slope/intercept against attenuated OLS and DerSimonian–Laird hierarchical batch
+  random-effects posteriors while counting and excluding `<DL`/`>UL` censored pairs without `DL/2`
+  substitution (`G-CENS`). Outputs remain `ModelledUncalibrated` (`calibrated = false`), emit an `UMPR`
+  v1 BLAKE3 digest binding source SHA-256 and per-batch posteriors, and carry all `INV-002` flags `false`.
+
 - DESIGN (BD-169, BD-283). `drill_monitor` exposes `drill monitor` over the sequential CRM engine.
   One fixed external reference and explicit policy replay 1..4096 ordered observations. Each prefix
   retains source line, sample identity, log wealth and new alarms; dispersion collapse is integrity
@@ -448,7 +456,7 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
     ratio. The held-out error uses the reported comparable actual. Selection, original scope and price
     normalization remain the submitter's declarations. The ratio has no calibration claim.
 - **LOC budget:** 75,400 planned / 75,400 ceiling
-- **Allowed Module Families:** `["cli", "envelope", "assure_report", "assure_figures", "assure_replay", "assure_tables", "assure_html", "citation_check", "claim_inspection", "compare", "cost", "doctor", "drill", "drill_qaqc", "drill_quality", "drill_monitor", "drill_censored", "drill_verify_index", "triage", "geo", "geotech", "tailings", "workforce", "ops", "strata", "explore", "view", "acct", "investment", "pit", "plan_certificate", "recon", "repair", "robot", "verb_catalog", "schedule", "lane_cutoff", "route_blend", "plant", "worksheet_input", "html", "decision", "capital", "capital_return", "packet", "guidance", "guidance_capacity", "track_record", "track_record_as_of", "track_record_binding", "track_record_clusters", "track_record_data", "track_record_price", "recovery", "lint", "lint_publicness", "lint_guidance", "lint_html", "lint_reserve", "mirror", "forecast", "spatial", "reliance", "reliance_binding", "reliance_explicit", "reserve", "issued", "tables", "screen_target", "stock_value", "waterfall"]`
+- **Allowed Module Families:** `["cli", "envelope", "assure_report", "assure_figures", "assure_replay", "assure_tables", "assure_html", "citation_check", "claim_inspection", "compare", "cost", "doctor", "drill", "drill_qaqc", "drill_quality", "drill_umpire", "drill_monitor", "drill_censored", "drill_verify_index", "triage", "geo", "geotech", "tailings", "workforce", "ops", "strata", "explore", "view", "acct", "investment", "pit", "plan_certificate", "recon", "repair", "robot", "verb_catalog", "schedule", "lane_cutoff", "route_blend", "plant", "worksheet_input", "html", "decision", "capital", "capital_return", "packet", "guidance", "guidance_capacity", "track_record", "track_record_as_of", "track_record_binding", "track_record_clusters", "track_record_data", "track_record_price", "recovery", "lint", "lint_publicness", "lint_guidance", "lint_html", "lint_reserve", "mirror", "forecast", "spatial", "reliance", "reliance_binding", "reliance_explicit", "reserve", "issued", "tables", "screen_target", "stock_value", "waterfall"]`
 
 - DESIGN (BD-225, plan §§17.8/22.3/23.4): `decide production --manifest <comparison.toml>`
   compares two to sixteen complete source-bound production/valuation alternatives plus one common

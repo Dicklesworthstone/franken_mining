@@ -1,0 +1,104 @@
+# SYNTHETIC: source-bound primary-vs-umpire pulp pairs across three analytical batches
+# including one left-censored (<DL) pair proving G-CENS exclusion without DL/2 substitution.
+schema = "fmine.drill-umpire.v1"
+primary_lab = "SYNTHETIC-PRIMARY-LAB"
+umpire_lab = "SYNTHETIC-UMPIRE-LAB"
+analyte = "Au"
+primary_method = "fa_aas"
+umpire_method = "fa_aas"
+grade_band = "1_to_10_gpt"
+evidence_lane = "synthetic"
+omitted_uncertainty = "Synthetic pulp splits; assumes independent pair errors within batches and excludes sample-preparation splitting error."
+confidence_level = "0.95"
+max_relative_mass_diff = "0.25"
+allow_different_methods = "false"
+
+[[pair]]
+sample_id = "UMP-WS-01"
+batch_id = "BATCH-01"
+primary = "0.00000112"
+umpire = "0.00000120"
+primary_sample_type = "half_core"
+umpire_sample_type = "half_core"
+primary_mass_g = "50"
+umpire_mass_g = "50"
+
+[[pair]]
+sample_id = "UMP-WS-02"
+batch_id = "BATCH-01"
+primary = "0.00000245"
+umpire = "0.00000255"
+primary_sample_type = "half_core"
+umpire_sample_type = "half_core"
+primary_mass_g = "50"
+umpire_mass_g = "50"
+
+[[pair]]
+sample_id = "UMP-WS-03"
+batch_id = "BATCH-01"
+primary = "0.00000380"
+umpire = "0.00000406"
+primary_sample_type = "half_core"
+umpire_sample_type = "half_core"
+primary_mass_g = "50"
+umpire_mass_g = "50"
+
+[[pair]]
+sample_id = "UMP-WS-04"
+batch_id = "BATCH-02"
+primary = "0.00000140"
+umpire = "0.00000152"
+primary_sample_type = "half_core"
+umpire_sample_type = "half_core"
+primary_mass_g = "50"
+umpire_mass_g = "50"
+
+[[pair]]
+sample_id = "UMP-WS-05"
+batch_id = "BATCH-02"
+primary = "0.00000290"
+umpire = "0.00000301"
+primary_sample_type = "half_core"
+umpire_sample_type = "half_core"
+primary_mass_g = "50"
+umpire_mass_g = "50"
+
+[[pair]]
+sample_id = "UMP-WS-06"
+batch_id = "BATCH-02"
+primary = "0.00000435"
+umpire = "0.00000464"
+primary_sample_type = "half_core"
+umpire_sample_type = "half_core"
+primary_mass_g = "50"
+umpire_mass_g = "50"
+
+[[pair]]
+sample_id = "UMP-WS-07"
+batch_id = "BATCH-03"
+primary = "0.00000175"
+umpire = "0.00000188"
+primary_sample_type = "half_core"
+umpire_sample_type = "half_core"
+primary_mass_g = "50"
+umpire_mass_g = "50"
+
+[[pair]]
+sample_id = "UMP-WS-08"
+batch_id = "BATCH-03"
+primary = "0.00000485"
+umpire = "0.00000516"
+primary_sample_type = "half_core"
+umpire_sample_type = "half_core"
+primary_mass_g = "50"
+umpire_mass_g = "50"
+
+[[pair]]
+sample_id = "UMP-WS-09"
+batch_id = "BATCH-03"
+primary = "<0.00000005"
+umpire = "0.00000008"
+primary_sample_type = "half_core"
+umpire_sample_type = "half_core"
+primary_mass_g = "50"
+umpire_mass_g = "50"
