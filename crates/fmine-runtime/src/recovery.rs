@@ -17,9 +17,11 @@ use fmine_core::clearance::{
 };
 use fmine_core::hash::sha256;
 use fmine_ledger::l0::L0Error;
-use fmine_ledger::segment::{SegmentChainReadGuard, SegmentChainWriter};
+use fmine_ledger::segment::{
+    SegmentChainInspection, SegmentChainReadGuard, SegmentChainResumeGuard, SegmentChainWriter,
+};
 
-use crate::obligations::{DurableObligationRegistry, ObligationError};
+use crate::obligations::{DurableObligationRegistry, ObligationError, ObligationRegistry};
 
 #[derive(Debug)]
 pub enum RecoveryError {
@@ -71,12 +73,106 @@ impl fmt::Display for RecoveryError {
 
 impl std::error::Error for RecoveryError {}
 
+mod sealed {
+    pub trait Sealed {}
+}
+
+/// A receipt comparison backed by retained physical locks. Implementations are sealed so callers
+/// cannot manufacture an audit that bypasses inventory or unresolved-obligation verification.
+pub trait VerifiedRecovery: sealed::Sealed {
+    fn verify_clearance(&self, presented: &RecoveryClearance) -> Result<(), RecoveryError>;
+}
+
+/// An audited inventory exclusively reserved for write resumption.
+///
+/// Creation and receipt comparison do not mutate any chain. Validate application-specific leases
+/// through the guards, persist the supervisor's recovery transition, then consume this value into
+/// writers. That handoff performs no I/O and never releases a directory or segment lock.
+#[derive(Debug)]
+pub struct PreparedRecovery {
+    clearance: RecoveryClearance,
+    authorities: Vec<SegmentChainResumeGuard>,
+    obligations: SegmentChainResumeGuard,
+    obligation_registry: ObligationRegistry,
+}
+
+impl PreparedRecovery {
+    #[must_use]
+    pub const fn clearance(&self) -> &RecoveryClearance {
+        &self.clearance
+    }
+
+    #[must_use]
+    pub fn authorities(&self) -> &[SegmentChainResumeGuard] {
+        &self.authorities
+    }
+
+    #[must_use]
+    pub const fn obligations(&self) -> &SegmentChainResumeGuard {
+        &self.obligations
+    }
+
+    /// Transfer all retained locks to live writers. Sealed-tail successor creation is deferred
+    /// until the first fully preflighted append, so this handoff cannot fail after recovery commits.
+    #[must_use]
+    pub fn into_writers(self) -> (Vec<SegmentChainWriter>, SegmentChainWriter) {
+        (
+            self.authorities
+                .into_iter()
+                .map(SegmentChainResumeGuard::resume_without_mutation)
+                .collect(),
+            self.obligations.resume_without_mutation(),
+        )
+    }
+
+    /// Adopt the already-replayed obligation registry as well as every writer, without another
+    /// fallible replay after the supervisor's recovery transition has been persisted.
+    #[must_use]
+    pub fn into_runtime_stores(self) -> (Vec<SegmentChainWriter>, DurableObligationRegistry) {
+        let authorities = self
+            .authorities
+            .into_iter()
+            .map(SegmentChainResumeGuard::resume_without_mutation)
+            .collect();
+        let obligations = DurableObligationRegistry::from_verified_segmented(
+            self.obligations.resume_without_mutation(),
+            self.obligation_registry,
+        );
+        (authorities, obligations)
+    }
+}
+
+impl sealed::Sealed for PreparedRecovery {}
+
+impl VerifiedRecovery for PreparedRecovery {
+    fn verify_clearance(&self, presented: &RecoveryClearance) -> Result<(), RecoveryError> {
+        compare_clearance(&self.clearance, presented)
+    }
+}
+
 /// A complete verified inventory whose files remain locked through comparison or publication.
 #[derive(Debug)]
 pub struct RecoveryAudit {
     clearance: RecoveryClearance,
     directories: Vec<PathBuf>,
     _guards: Vec<SegmentChainReadGuard>,
+}
+
+impl sealed::Sealed for RecoveryAudit {}
+
+impl VerifiedRecovery for RecoveryAudit {
+    fn verify_clearance(&self, presented: &RecoveryClearance) -> Result<(), RecoveryError> {
+        compare_clearance(&self.clearance, presented)
+    }
+}
+
+fn compare_clearance(
+    expected: &RecoveryClearance,
+    presented: &RecoveryClearance,
+) -> Result<(), RecoveryError> {
+    presented
+        .verify_against_heads(expected.segment_heads(), expected.obligation_head())
+        .map_err(RecoveryError::Clearance)
 }
 
 impl RecoveryAudit {
@@ -224,11 +320,63 @@ pub fn inspect_recovery(
     authority_directories: &[PathBuf],
     obligations_directory: &Path,
 ) -> Result<RecoveryAudit, RecoveryError> {
-    if authority_directories.is_empty() {
-        return Err(inventory_error(
-            "at least one complete authority chain directory is required",
-        ));
-    }
+    let (mut directories, obligations_directory) =
+        recovery_directories(authority_directories, obligations_directory)?;
+    let mut guards = directories
+        .iter()
+        .map(|directory| {
+            SegmentChainWriter::inspect_locked(directory).map_err(RecoveryError::Ledger)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let obligations_guard = SegmentChainWriter::inspect_locked(&obligations_directory)
+        .map_err(RecoveryError::Ledger)?;
+    let (clearance, _) = clearance_from_inspections(
+        guards.iter().map(SegmentChainReadGuard::inspection),
+        obligations_guard.inspection(),
+    )?;
+    guards.push(obligations_guard);
+    directories.push(obligations_directory);
+    Ok(RecoveryAudit {
+        clearance,
+        directories,
+        _guards: guards,
+    })
+}
+
+/// Reserve the complete inventory exclusively without changing a byte. A stale receipt can be
+/// rejected before any successor, lease, obligation, or recovery-state event is written.
+pub fn prepare_recovery(
+    authority_directories: &[PathBuf],
+    obligations_directory: &Path,
+    max_segment_bytes: u64,
+) -> Result<PreparedRecovery, RecoveryError> {
+    let (directories, obligations_directory) =
+        recovery_directories(authority_directories, obligations_directory)?;
+    let authorities = directories
+        .iter()
+        .map(|directory| {
+            SegmentChainWriter::prepare_resume(directory, max_segment_bytes)
+                .map_err(RecoveryError::Ledger)
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    let obligations = SegmentChainWriter::prepare_resume(&obligations_directory, max_segment_bytes)
+        .map_err(RecoveryError::Ledger)?;
+    let (clearance, obligation_registry) = clearance_from_inspections(
+        authorities.iter().map(SegmentChainResumeGuard::inspection),
+        obligations.inspection(),
+    )?;
+    Ok(PreparedRecovery {
+        clearance,
+        authorities,
+        obligations,
+        obligation_registry,
+    })
+}
+
+fn recovery_directories(
+    authority_directories: &[PathBuf],
+    obligations_directory: &Path,
+) -> Result<(Vec<PathBuf>, PathBuf), RecoveryError> {
     let obligations_directory = canonical_directory(obligations_directory)?;
     let mut directories = Vec::new();
     let mut unique_paths = BTreeSet::new();
@@ -243,12 +391,16 @@ pub fn inspect_recovery(
         directories.push(directory);
     }
     directories.sort();
-    let mut guards = Vec::with_capacity(directories.len() + 1);
+    Ok((directories, obligations_directory))
+}
+
+fn clearance_from_inspections<'a>(
+    authorities: impl IntoIterator<Item = &'a SegmentChainInspection>,
+    obligations_inspection: &SegmentChainInspection,
+) -> Result<(RecoveryClearance, ObligationRegistry), RecoveryError> {
     let mut heads = Vec::new();
     let mut cells = BTreeSet::new();
-    for directory in &directories {
-        let guard = SegmentChainWriter::inspect_locked(directory).map_err(RecoveryError::Ledger)?;
-        let inspection = guard.inspection();
+    for inspection in authorities {
         if !inspection.snapshot.open_obligations.is_empty() {
             return Err(RecoveryError::UnresolvedAuthorityObligations {
                 cell_id: inspection.snapshot.cell_id.clone(),
@@ -269,17 +421,14 @@ pub fn inspect_recovery(
             "authority/{}",
             sha256(inspection.snapshot.cell_id.as_bytes()).to_hex()
         );
-        add_heads(&mut heads, &namespace, &guard)?;
-        guards.push(guard);
+        add_heads(&mut heads, &namespace, inspection)?;
     }
-    let obligations_guard = SegmentChainWriter::inspect_locked(&obligations_directory)
-        .map_err(RecoveryError::Ledger)?;
-    if !cells.insert(obligations_guard.inspection().snapshot.cell_id.clone()) {
+    if !cells.insert(obligations_inspection.snapshot.cell_id.clone()) {
         return Err(inventory_error(
             "the obligation journal must have its own distinct cell",
         ));
     }
-    let obligations = DurableObligationRegistry::inspect_chain(obligations_guard.inspection())
+    let obligations = DurableObligationRegistry::inspect_chain(obligations_inspection)
         .map_err(RecoveryError::Obligations)?;
     let unresolved = obligations.registry.open_obligations();
     if !unresolved.is_empty() {
@@ -290,17 +439,11 @@ pub fn inspect_recovery(
                 .collect(),
         });
     }
-    add_heads(&mut heads, "obligations", &obligations_guard)?;
-    guards.push(obligations_guard);
-    directories.push(obligations_directory);
+    add_heads(&mut heads, "obligations", obligations_inspection)?;
     heads.sort_by(|left, right| left.segment_id.cmp(&right.segment_id));
     let clearance =
         RecoveryClearance::new(heads, obligations.head_hash).map_err(RecoveryError::Clearance)?;
-    Ok(RecoveryAudit {
-        clearance,
-        directories,
-        _guards: guards,
-    })
+    Ok((clearance, obligations.registry))
 }
 
 /// Verify a full inventory and publish its standalone receipt while all inspected files stay locked.
@@ -315,9 +458,9 @@ pub fn emit_recovery_clearance(
 fn add_heads(
     heads: &mut Vec<RecoverySegmentHead>,
     namespace: &str,
-    guard: &SegmentChainReadGuard,
+    inspection: &SegmentChainInspection,
 ) -> Result<(), RecoveryError> {
-    let segments = &guard.inspection().segments;
+    let segments = &inspection.segments;
     if heads
         .len()
         .checked_add(segments.len())
@@ -453,6 +596,135 @@ mod tests {
     }
 
     #[test]
+    fn exclusive_recovery_transfers_every_lock_and_replayed_journal_without_mutation() {
+        use crate::degradation::{DegradationState, DurableDegradationGate};
+        use fmine_ledger::segment::SegmentWriter;
+
+        let (root, authority, obligations) = fixture();
+        SegmentWriter::open_append(&authority[0].join("segment_000001.seg"))
+            .unwrap()
+            .seal()
+            .unwrap();
+        let receipt = inspect_recovery(&authority, &obligations)
+            .unwrap()
+            .clearance()
+            .clone();
+        let mut gate = DurableDegradationGate::create(&root.join("gate"), "node-a", 4096).unwrap();
+        gate.require_audit("writer escalated").unwrap();
+        let prepared = prepare_recovery(&authority, &obligations, 1024).unwrap();
+        prepared.verify_clearance(&receipt).unwrap();
+        let expected_events =
+            DurableObligationRegistry::inspect_chain(prepared.obligations().inspection())
+                .unwrap()
+                .registry
+                .journal()
+                .to_vec();
+        for directory in authority.iter().chain(std::iter::once(&obligations)) {
+            assert!(SegmentChainWriter::inspect_locked(directory).is_err());
+            assert!(SegmentChainWriter::open(directory, 1024).is_err());
+        }
+        gate.recover(&prepared, &receipt).unwrap();
+        assert_eq!(gate.state(), DegradationState::Running);
+        let (writers, mut journal) = prepared.into_runtime_stores();
+        assert_eq!(journal.registry().journal(), expected_events);
+        assert!(!authority[0].join("segment_000002.seg").exists());
+        for directory in authority.iter().chain(std::iter::once(&obligations)) {
+            assert!(SegmentChainWriter::inspect_locked(directory).is_err());
+            assert!(SegmentChainWriter::open(directory, 1024).is_err());
+            for entry in fs::read_dir(directory).unwrap() {
+                let path = entry.unwrap().path();
+                if path.extension().is_some_and(|extension| extension == "seg") {
+                    let file = std::fs::OpenOptions::new()
+                        .read(true)
+                        .write(true)
+                        .open(path)
+                        .unwrap();
+                    assert!(matches!(
+                        file.try_lock(),
+                        Err(std::fs::TryLockError::WouldBlock)
+                    ));
+                }
+            }
+        }
+        journal
+            .lease(
+                "after-recovery",
+                ObligationKind::ObSeal,
+                RegionKind::ObjectStore,
+                100,
+            )
+            .unwrap()
+            .committed(101, "sealed")
+            .unwrap();
+        drop(journal);
+        drop(writers);
+        let current = inspect_recovery(&authority, &obligations).unwrap();
+        assert!(current.verify_clearance(&receipt).is_err());
+    }
+
+    #[test]
+    fn stale_exclusive_recovery_leaves_gate_and_chain_inventory_unchanged() {
+        use crate::degradation::{DegradationState, DurableDegradationGate};
+
+        let (root, authority, obligations) = fixture();
+        let old = inspect_recovery(&authority, &obligations)
+            .unwrap()
+            .clearance()
+            .clone();
+        let mut journal = DurableObligationRegistry::open_segmented(&obligations, 1024).unwrap();
+        journal
+            .lease(
+                "new-history",
+                ObligationKind::ObPost,
+                RegionKind::FinanceBridge,
+                100,
+            )
+            .unwrap()
+            .aborted(101, "confirmed refusal")
+            .unwrap();
+        drop(journal);
+        let expected = inspect_recovery(&authority, &obligations)
+            .unwrap()
+            .clearance()
+            .clone();
+        let mut gate = DurableDegradationGate::create(&root.join("gate"), "node-a", 4096).unwrap();
+        gate.require_audit("writer escalated").unwrap();
+        let gate_head = gate.head_hash().unwrap();
+        let prepared = prepare_recovery(&authority, &obligations, 1024).unwrap();
+        assert!(gate.recover(&prepared, &old).is_err());
+        assert_eq!(gate.head_hash().unwrap(), gate_head);
+        assert_eq!(gate.state(), DegradationState::ReadOnlyAuditRequired);
+        drop(prepared);
+        assert_eq!(
+            inspect_recovery(&authority, &obligations)
+                .unwrap()
+                .clearance(),
+            &expected
+        );
+    }
+
+    #[test]
+    fn no_authority_node_recovers_against_its_complete_obligation_inventory() {
+        let (_, _, obligations) = fixture();
+        let receipt = inspect_recovery(&[], &obligations)
+            .unwrap()
+            .clearance()
+            .clone();
+        assert!(!receipt.segment_heads().is_empty());
+        assert!(
+            receipt
+                .segment_heads()
+                .iter()
+                .all(|head| head.segment_id.starts_with("obligations/"))
+        );
+        let prepared = prepare_recovery(&[], &obligations, 1024).unwrap();
+        prepared.verify_clearance(&receipt).unwrap();
+        let (writers, registry) = prepared.into_runtime_stores();
+        assert!(writers.is_empty());
+        assert!(registry.registry().open_obligations().is_empty());
+    }
+
+    #[test]
     fn omitted_added_or_changed_inventory_and_head_refuse_stale_receipt() {
         let (_, authority, obligations) = fixture();
         let receipt = inspect_recovery(&authority, &obligations)
@@ -479,7 +751,6 @@ mod tests {
     #[test]
     fn unresolved_torn_or_duplicate_inputs_emit_nothing() {
         let (root, authority, obligations) = fixture();
-        assert!(inspect_recovery(&[], &obligations).is_err());
         assert!(
             inspect_recovery(&[authority[0].clone(), authority[0].clone()], &obligations).is_err()
         );

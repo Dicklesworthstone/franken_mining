@@ -46,6 +46,7 @@ pub struct SegmentChainInspection {
 #[derive(Debug)]
 pub struct SegmentChainReadGuard {
     inspection: SegmentChainInspection,
+    ledger: L0Ledger,
     _segment_locks: Vec<LockedFile>,
     _directory_lock: LockedFile,
 }
@@ -54,6 +55,88 @@ impl SegmentChainReadGuard {
     #[must_use]
     pub const fn inspection(&self) -> &SegmentChainInspection {
         &self.inspection
+    }
+
+    /// Verified history, retained under the same locks as the physical inventory.
+    #[must_use]
+    pub const fn ledger(&self) -> &L0Ledger {
+        &self.ledger
+    }
+}
+
+/// A verified chain reserved for writing, without any recovery mutation yet.
+///
+/// Unlike a shared inspection, this guard can become a writer without releasing the directory
+/// lock. Acquire every participating guard and validate the complete inventory before resuming
+/// any of them. Dropping an unused guard leaves even a sealed tail byte-for-byte unchanged.
+#[derive(Debug)]
+pub struct SegmentChainResumeGuard {
+    inspection: SegmentChainInspection,
+    scanned: ScannedChain,
+    directory: PathBuf,
+    max_segment_bytes: u64,
+    _directory_lock: LockedFile,
+}
+
+impl SegmentChainResumeGuard {
+    #[must_use]
+    pub const fn inspection(&self) -> &SegmentChainInspection {
+        &self.inspection
+    }
+
+    #[must_use]
+    pub const fn ledger(&self) -> &L0Ledger {
+        &self.scanned.ledger
+    }
+
+    /// The chain directory reserved by this guard, for deployment-specific role validation.
+    #[must_use]
+    pub fn directory(&self) -> &Path {
+        &self.directory
+    }
+
+    /// Resume under the already-held exclusive lock, creating a successor only if required.
+    pub fn resume(self) -> Result<SegmentChainWriter, L0Error> {
+        let mut writer = self.resume_without_mutation();
+        if let Some(footer) = &writer.pending_footer {
+            let next_seq = writer.ledger.committed_count(&writer.cell_id)?;
+            let header = successor_header(&writer.cell_id, next_seq, footer);
+            let header_bytes = framed_header_bytes(&header)?;
+            require_capacity(header_bytes, 0, writer.max_segment_bytes)?;
+            let segment_count = next_index(writer.segment_count)?;
+            writer.writer = Some(create_segment(&writer.directory, segment_count, &header)?);
+            writer.pending_footer = None;
+            writer.segment_count = segment_count;
+            writer.active_segment_bytes = header_bytes;
+        }
+        Ok(writer)
+    }
+
+    /// Become a writer without I/O, allocation, or releasing any verified file or directory lock.
+    /// A sealed tail remains sealed; only a subsequently admitted append creates its successor.
+    /// This infallible handoff lets recovery persist its clearance decision before taking writers.
+    #[must_use]
+    pub fn resume_without_mutation(self) -> SegmentChainWriter {
+        let Self {
+            scanned,
+            directory,
+            max_segment_bytes,
+            _directory_lock,
+            ..
+        } = self;
+        SegmentChainWriter {
+            writer: scanned.writer,
+            pending_footer: scanned.tail_footer,
+            ledger: scanned.ledger,
+            directory,
+            cell_id: scanned.cell_id,
+            segment_count: scanned.segments.len(),
+            active_segment_bytes: scanned.tail_bytes,
+            max_segment_bytes,
+            failed_commit: false,
+            _segment_locks: scanned.segment_locks,
+            _directory_lock,
+        }
     }
 }
 
@@ -71,6 +154,8 @@ impl SegmentChainReadGuard {
 #[derive(Debug)]
 pub struct SegmentChainWriter {
     writer: Option<SegmentWriter>,
+    /// A verified sealed tail whose successor has not been created yet.
+    pending_footer: Option<SegmentFooter>,
     ledger: L0Ledger,
     directory: PathBuf,
     cell_id: String,
@@ -78,7 +163,8 @@ pub struct SegmentChainWriter {
     active_segment_bytes: u64,
     max_segment_bytes: u64,
     failed_commit: bool,
-    // Fields drop in declaration order: release the active file before the directory lock.
+    // Fields drop in declaration order: release every file before the directory lock.
+    _segment_locks: Vec<LockedFile>,
     _directory_lock: LockedFile,
 }
 
@@ -120,6 +206,7 @@ impl SegmentChainWriter {
         let writer = create_segment(directory, 1, &header)?;
         Ok(Self {
             writer: Some(writer),
+            pending_footer: None,
             ledger,
             directory: directory.to_path_buf(),
             cell_id,
@@ -127,6 +214,7 @@ impl SegmentChainWriter {
             active_segment_bytes: header_bytes,
             max_segment_bytes,
             failed_commit: false,
+            _segment_locks: Vec::new(),
             _directory_lock: directory_lock,
         })
     }
@@ -149,33 +237,31 @@ impl SegmentChainWriter {
     where
         F: FnOnce(&CellSnapshot) -> Result<(), L0Error>,
     {
+        let prepared = Self::prepare_resume(directory, max_segment_bytes)?;
+        validate(&prepared.inspection.snapshot)?;
+        prepared.resume()
+    }
+
+    /// Verify and exclusively reserve a chain without creating files or appending records.
+    pub fn prepare_resume(
+        directory: &Path,
+        max_segment_bytes: u64,
+    ) -> Result<SegmentChainResumeGuard, L0Error> {
         validate_bound(max_segment_bytes)?;
         let directory_lock = lock_directory(directory, true)?;
-        let mut scanned = scan_chain(directory, max_segment_bytes, true)?;
+        let scanned = scan_chain(directory, max_segment_bytes, true)?;
         let snapshot = scanned.ledger.as_of_seq(
             &scanned.cell_id,
             scanned.ledger.committed_count(&scanned.cell_id)?,
         )?;
-        validate(&snapshot)?;
-        let mut segment_count = scanned.segments.len();
-        let mut active_segment_bytes = scanned.tail_bytes;
-        if let Some(footer) = scanned.tail_footer {
-            let header = successor_header(&scanned.cell_id, snapshot.committed_count, &footer);
-            let header_bytes = framed_header_bytes(&header)?;
-            require_capacity(header_bytes, 0, max_segment_bytes)?;
-            segment_count = next_index(segment_count)?;
-            scanned.writer = Some(create_segment(directory, segment_count, &header)?);
-            active_segment_bytes = header_bytes;
-        }
-        Ok(Self {
-            writer: scanned.writer,
-            ledger: scanned.ledger,
+        Ok(SegmentChainResumeGuard {
+            inspection: SegmentChainInspection {
+                snapshot,
+                segments: scanned.segments.clone(),
+            },
+            scanned,
             directory: directory.to_path_buf(),
-            cell_id: scanned.cell_id,
-            segment_count,
-            active_segment_bytes,
             max_segment_bytes,
-            failed_commit: false,
             _directory_lock: directory_lock,
         })
     }
@@ -198,6 +284,7 @@ impl SegmentChainWriter {
         };
         Ok(SegmentChainReadGuard {
             inspection,
+            ledger: scanned.ledger,
             _segment_locks: scanned.segment_locks,
             _directory_lock: directory_lock,
         })
@@ -262,40 +349,58 @@ impl SegmentChainWriter {
             detail,
         })?;
         let batch_bytes = batch.to_bytes()?.len() as u64 + 4;
-        let writer = self.active_writer()?;
-        if batch.cell_id != writer.header.cell_id
-            || batch.seq != writer.next_seq
-            || batch.prev_hash != writer.head_hash
-            || batch.epoch < writer.last_epoch
-        {
-            return Err(chain_error("batch does not continue the active segment head").into());
-        }
-        writer
-            .next_seq
-            .checked_add(1)
-            .ok_or_else(|| chain_error("sequence overflow"))?;
-        let next_count = writer
-            .record_count
-            .checked_add(1)
-            .ok_or_else(|| chain_error("record count overflow"))?;
-        let fits_current = fits(
-            self.active_segment_bytes,
-            batch_bytes,
-            next_count,
-            self.max_segment_bytes,
-        );
-        if !fits_current {
+        let next_header = if let Some(footer) = &self.pending_footer {
+            let next_seq = self.ledger.committed_count(&self.cell_id)?;
+            if batch.cell_id != self.cell_id
+                || batch.seq != next_seq
+                || batch.prev_hash != footer.head_hash
+                || batch.epoch < footer.last_epoch
+            {
+                return Err(chain_error("batch does not continue the sealed segment head").into());
+            }
+            next_seq
+                .checked_add(1)
+                .ok_or_else(|| chain_error("sequence overflow"))?;
+            Some(successor_header(&self.cell_id, next_seq, footer))
+        } else {
+            let writer = self.active_writer()?;
+            if batch.cell_id != writer.header.cell_id
+                || batch.seq != writer.next_seq
+                || batch.prev_hash != writer.head_hash
+                || batch.epoch < writer.last_epoch
+            {
+                return Err(chain_error("batch does not continue the active segment head").into());
+            }
+            writer
+                .next_seq
+                .checked_add(1)
+                .ok_or_else(|| chain_error("sequence overflow"))?;
+            let next_count = writer
+                .record_count
+                .checked_add(1)
+                .ok_or_else(|| chain_error("record count overflow"))?;
+            if fits(
+                self.active_segment_bytes,
+                batch_bytes,
+                next_count,
+                self.max_segment_bytes,
+            ) {
+                None
+            } else {
+                Some(SegmentHeader {
+                    format_version: FMT_SEG_V1,
+                    cell_id: self.cell_id.clone(),
+                    first_seq: writer.next_seq,
+                    prev_segment_head: writer.head_hash,
+                    prev_mmr_peaks: writer
+                        .mmr
+                        .peaks_at(writer.mmr.len())
+                        .map_err(L0Error::from)?,
+                })
+            }
+        };
+        if let Some(next_header) = next_header {
             let next_segment = next_index(self.segment_count)?;
-            let next_header = SegmentHeader {
-                format_version: FMT_SEG_V1,
-                cell_id: self.cell_id.clone(),
-                first_seq: writer.next_seq,
-                prev_segment_head: writer.head_hash,
-                prev_mmr_peaks: writer
-                    .mmr
-                    .peaks_at(writer.mmr.len())
-                    .map_err(L0Error::from)?,
-            };
             let header_bytes = framed_header_bytes(&next_header)?;
             if !fits(header_bytes, batch_bytes, 1, self.max_segment_bytes) {
                 return Err(size_error(format!(
@@ -311,12 +416,17 @@ impl SegmentChainWriter {
                 Err(err) => return Err(io_error("inspect_successor", &successor, err).into()),
             }
             self.failed_commit = true;
-            let old_writer = self
-                .writer
-                .take()
-                .ok_or_else(|| chain_error("missing active segment"))?;
-            old_writer.seal()?;
+            if let Some(old_writer) = self.writer.as_mut() {
+                old_writer.seal_in_place()?;
+                let old_writer = self
+                    .writer
+                    .take()
+                    .ok_or_else(|| chain_error("missing sealed segment"))?;
+                // Move its original locked descriptor; never unlock and reopen audited evidence.
+                self._segment_locks.push(old_writer.file);
+            }
             self.writer = Some(create_segment(&self.directory, next_segment, &next_header)?);
+            self.pending_footer = None;
             self.segment_count = next_segment;
             self.active_segment_bytes = header_bytes;
             // Leave failed_commit set through append: any uncertain rotation or write needs reopen.
@@ -346,7 +456,7 @@ impl SegmentChainWriter {
     }
 
     fn check_commit_state(&self) -> Result<(), L0Error> {
-        if self.failed_commit || self.writer.is_none() {
+        if self.failed_commit || (self.writer.is_none() == self.pending_footer.is_none()) {
             return Err(LedgerError::Io {
                 operation: "resume_after_failed_commit",
                 detail: "chain write or rotation had an uncertain outcome; drop this handle and reopen the verified chain".to_string(),
@@ -356,6 +466,7 @@ impl SegmentChainWriter {
     }
 }
 
+#[derive(Debug)]
 struct ScannedChain {
     ledger: L0Ledger,
     cell_id: String,
@@ -749,6 +860,29 @@ mod tests {
         directory
     }
 
+    fn sealed_fixture(label: &str) -> PathBuf {
+        let directory = populated(label, CELL);
+        let mut writer = SegmentChainWriter::open(&directory, BOUND).unwrap();
+        writer.writer.take().unwrap().seal().unwrap();
+        directory
+    }
+
+    fn assert_file_mutators_excluded(directory: &Path) {
+        for entry in fs::read_dir(directory).unwrap() {
+            let raw = OpenOptions::new()
+                .read(true)
+                .write(true)
+                .open(entry.unwrap().path())
+                .unwrap();
+            assert!(matches!(
+                raw.try_lock(),
+                Err(std::fs::TryLockError::WouldBlock)
+            ));
+        }
+        assert!(SegmentChainWriter::open(directory, BOUND).is_err());
+        assert!(SegmentChainWriter::inspect(directory).is_err());
+    }
+
     fn assert_refused_unchanged(directory: &Path) {
         let before = directory_bytes(directory);
         assert!(SegmentChainWriter::open(directory, BOUND).is_err());
@@ -1033,6 +1167,135 @@ mod tests {
                 .snapshot
                 .committed_count,
             before_snapshot.committed_count + 1
+        );
+    }
+
+    #[test]
+    fn deferred_resume_drop_and_refusals_preserve_sealed_inventory_under_every_lock() {
+        let directory = sealed_fixture("deferred-refusals");
+        let sealed = directory_bytes(&directory);
+        let prepared = SegmentChainWriter::prepare_resume(&directory, BOUND).unwrap();
+        let before = prepared.inspection().clone();
+        assert!(before.segments.last().unwrap().sealed);
+        assert_file_mutators_excluded(&directory);
+        drop(prepared);
+        assert_eq!(directory_bytes(&directory), sealed);
+
+        let prepared = SegmentChainWriter::prepare_resume(&directory, BOUND).unwrap();
+        let mut writer = prepared.resume_without_mutation();
+        assert_eq!(writer.snapshot().unwrap(), before.snapshot);
+        assert_eq!(writer.segment_count(), before.segments.len());
+        assert_eq!(directory_bytes(&directory), sealed);
+        assert_file_mutators_excluded(&directory);
+        let valid = next_batch(&writer, "after-clearance", DeltaKind::Put);
+        assert!(
+            writer
+                .append_with_law(&valid, |_, _| Err("application refusal".into()))
+                .is_err()
+        );
+        assert!(
+            writer
+                .append(&next_batch(&writer, "key/0", DeltaKind::Put))
+                .is_err()
+        );
+        let mut stale = valid.clone();
+        stale.seq -= 1;
+        stale.anchor.commit_sequence = stale.seq;
+        assert!(writer.append(&stale).is_err());
+        let mut oversized = valid.clone();
+        oversized.deltas = vec![DeltaOp::new(
+            "too-large",
+            DeltaKind::Put,
+            vec![0; BOUND as usize],
+        )];
+        assert!(writer.append(&oversized).is_err());
+        assert_eq!(writer.snapshot().unwrap(), before.snapshot);
+        assert_eq!(writer.segment_count(), before.segments.len());
+        assert_eq!(directory_bytes(&directory), sealed);
+        assert_file_mutators_excluded(&directory);
+        drop(writer);
+        assert_eq!(directory_bytes(&directory), sealed);
+        assert_eq!(SegmentChainWriter::inspect(&directory).unwrap(), before);
+    }
+
+    #[test]
+    fn deferred_resume_creates_successor_only_after_admission_and_retains_rotated_locks() {
+        let directory = sealed_fixture("deferred-append");
+        let sealed = directory_bytes(&directory);
+        let prepared = SegmentChainWriter::prepare_resume(&directory, BOUND).unwrap();
+        let before = prepared.inspection().clone();
+        let mut writer = prepared.resume_without_mutation();
+        let first = next_batch(&writer, "first-after-clearance", DeltaKind::Put);
+        writer
+            .append_with_law(&first, |ledger, _| {
+                assert_eq!(directory_bytes(&directory), sealed);
+                assert_eq!(
+                    ledger.committed_count(CELL).unwrap(),
+                    before.snapshot.committed_count
+                );
+                assert_file_mutators_excluded(&directory);
+                Ok(())
+            })
+            .unwrap();
+        assert_eq!(writer.segment_count(), before.segments.len() + 1);
+        for (name, bytes) in &sealed {
+            assert_eq!(&fs::read(directory.join(name)).unwrap(), bytes);
+        }
+        assert_file_mutators_excluded(&directory);
+        writer
+            .append(&next_batch(
+                &writer,
+                "second-after-clearance",
+                DeltaKind::Put,
+            ))
+            .unwrap();
+        assert_eq!(writer.segment_count(), before.segments.len() + 2);
+        assert_file_mutators_excluded(&directory);
+        let expected = writer.snapshot().unwrap();
+        assert_eq!(
+            expected.committed_count,
+            before.snapshot.committed_count + 2
+        );
+        drop(writer);
+        let replayed = SegmentChainWriter::inspect(&directory).unwrap();
+        assert_eq!(replayed.snapshot, expected);
+        for segment in replayed.segments {
+            assert!(
+                fs::metadata(directory.join(segment.file_name))
+                    .unwrap()
+                    .len()
+                    <= BOUND
+            );
+        }
+    }
+
+    #[test]
+    fn deferred_successor_io_failure_poisons_without_releasing_verified_file_locks() {
+        let directory = sealed_fixture("deferred-io");
+        let sealed = directory_bytes(&directory);
+        let prepared = SegmentChainWriter::prepare_resume(&directory, BOUND).unwrap();
+        let before = prepared.inspection().clone();
+        let mut writer = prepared.resume_without_mutation();
+        let event = next_batch(&writer, "after-clearance", DeltaKind::Put);
+        writer.directory = scratch("missing-deferred-parent");
+        assert!(matches!(
+            writer.append(&event),
+            Err(L0Error::Ledger(LedgerError::Io { .. }))
+        ));
+        assert!(writer.append(&event).is_err());
+        assert_eq!(writer.snapshot().unwrap(), before.snapshot);
+        assert_eq!(writer.segment_count(), before.segments.len());
+        assert_eq!(directory_bytes(&directory), sealed);
+        assert_file_mutators_excluded(&directory);
+        drop(writer);
+        assert_eq!(SegmentChainWriter::inspect(&directory).unwrap(), before);
+        let mut reopened = SegmentChainWriter::prepare_resume(&directory, BOUND)
+            .unwrap()
+            .resume_without_mutation();
+        reopened.append(&event).unwrap();
+        assert_eq!(
+            reopened.snapshot().unwrap().committed_count,
+            before.snapshot.committed_count + 1
         );
     }
 

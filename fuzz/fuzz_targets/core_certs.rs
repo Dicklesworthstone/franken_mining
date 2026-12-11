@@ -7,6 +7,7 @@
 
 use fmine_core::cert::{Certificate, FMT_CERT_V1, TAG_CERT};
 use fmine_core::clearance::{FMT_CLEARANCE_V1, RecoveryClearance, TAG_CLEARANCE};
+use fmine_core::degradation::{DegradationEvent, FMT_DEGRADATION_V1, TAG_DEGRADATION};
 use fmine_core::obligation_event::{ObligationEvent, TAG_OBLIGATION_EVENT};
 use fmine_core::outbox::{FaOutboxIntent, split_signed_fa_outbox};
 use fmine_core::plan_cert::{FMT_PLANCERT_V1, PlanCertificate, TAG_PLAN_CERT};
@@ -73,6 +74,15 @@ fuzz_target!(|data: &[u8]| {
                 bytes
             );
         }
+    }
+    let bytes = shape(shape_mode, TAG_DEGRADATION, FMT_DEGRADATION_V1, rest);
+    let first = DegradationEvent::from_bytes(&bytes);
+    assert_eq!(first, DegradationEvent::from_bytes(&bytes));
+    if let Ok(event) = first {
+        assert_eq!(
+            event.to_bytes().expect("accepted DGRD must re-encode"),
+            bytes
+        );
     }
     // Every input also exercises CLRN.
     let bytes = shape(shape_mode, TAG_CLEARANCE, FMT_CLEARANCE_V1, rest);

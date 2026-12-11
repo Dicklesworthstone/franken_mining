@@ -9,7 +9,7 @@ Three files are lifted from frankensim at `20463525d9775a18c1b237d2676f364f36717
 - **Layer:** S0
 - **Subsystem:** Bedrock
 - **LOC budget:** 12,000 planned / 14,000 ceiling
-- **Allowed Module Families:** `["id", "codec", "hash", "det", "rand", "anchor", "cert", "plan_cert", "outbox", "clearance", "obligation_event"]`
+- **Allowed Module Families:** `["id", "codec", "hash", "det", "rand", "anchor", "cert", "plan_cert", "outbox", "clearance", "obligation_event", "degradation"]`
 
 ## 2. Inputs
 Byte slices (hashing, frame decoding), ID strings (`ObjectId` parsing), `f64` arguments (`det`), `RngKey` 6-tuples `(seed_root, partition, domain, var_group, realization, brick)` (`rand`), and `LedgerAnchor` fields. It reads no files and no registries.
@@ -27,6 +27,10 @@ Byte slices (hashing, frame decoding), ID strings (`ObjectId` parsing), `f64` ar
   Opened/Resolved/Aborted retain their exact v1 encoding; Indeterminate alone uses v2. Decoding borrows
   strings from the verified frame without allocating from an advertised count. Runtime consumers validate
   family names, region names and lifecycle transitions; S0 depends on none of those runtime types.
+- DESIGN (bd-87xv.1). `degradation::DegradationEvent` is the bounded, canonical `DGRD` v1 codec for
+  node-bound supervisor transitions. Severity cannot decrease through an escalation; only an explicit
+  Recovered event names a clearance digest and returns to Running. S0 verifies event structure and
+  severity rules; runtime verifies sequence continuity, persistence and the live clearance inventory.
 
 ## 4. Invariants
 - A frame decodes only with its magic, tag, a supported version (N or N-1), in-bounds lengths, no trailing bytes and a matching CRC32C: `test_frame_roundtrip_and_tamper_detection`, `test_crc32c_iscsi_known_answer`.

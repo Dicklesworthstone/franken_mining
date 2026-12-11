@@ -16,7 +16,7 @@ A reading claims no synchronisation, uncertainty bound, monotonicity or authorit
 - **Layer:** S1
 - **Subsystem:** Bedrock
 - **LOC budget:** 12,000 planned / 14,000 ceiling
-- **Allowed Module Families:** `["budget", "clock", "host", "obligations", "process", "recovery", "region", "supervise"]`
+- **Allowed Module Families:** `["budget", "clock", "degradation", "host", "obligations", "process", "recovery", "region", "supervise"]`
 
 ## 2. Inputs
 - **The host clock**, through `HostWallClock::now_ns`.
@@ -52,6 +52,19 @@ A reading claims no synchronisation, uncertainty bound, monotonicity or authorit
 - **No Claim and no trusted time.** The one clock caller, `fmine-cli`'s `reliance` module (BD-347), maps a `ClockError` to `FMINE-REF-506`. It builds a `TrustedTime` from the reading only when its access policy sets `trust_host_clock`, and takes the uncertainty from its own header's `max_clock_skew_ns`.
 
 ## 4. Invariants
+- **Degradation survives restart.** `DurableDegradationGate` records node-bound, contiguous `DGRD`
+  events in a separate bounded chain. Severity is monotone from Running through PeerStale,
+  ReadOnlyAuditRequired and Shutdown. PeerStale permits local writes; the latter states do not.
+  Graceful process shutdown does not reset the journal. Only a matching locked recovery inventory
+  permits a durable Recovered event, and persistence errors poison the handle without publishing
+  unacknowledged state. Header-only, torn, reordered and foreign-node journals refuse on reopen.
+- **Recovery has no unlocked handoff.** `prepare_recovery` acquires exclusive guards over every
+  authority chain and the obligation journal without creating successors or writing records.
+  `PreparedRecovery` implements the sealed `VerifiedRecovery` trait, checks the exact receipt and
+  retains the replayed registry. After the gate's recovery event syncs, `into_runtime_stores` moves
+  every lock into writers and the registry with no I/O or fallible replay. A node with no authority
+  cells still binds its complete obligation-chain inventory. The caller must discover and include
+  all configured/persisted authority cells; an omitted unrelated directory cannot be inferred here.
 - **A dropped linear lease remains unresolved.** `DurableObligationRegistry::lease` syncs a reservation
   before returning its non-Clone, must-use handle. Committed/aborted/indeterminate dispositions consume
   that handle. Drop and panic unwinding write Indeterminate at the last supplied timestamp; a hard kill
@@ -138,7 +151,7 @@ Not applicable: it emits no Claim. A reading is not evidence of the true time, a
 No fixture. The clock tests are known answers at the conversion's edges: the epoch, one second before it, an exact sub-second value, `i64::MAX` and its successor, and `Duration::MAX`. The process tests run real children against pipe capacity and the output bounds (Invariants). The region table's oracle is the plan's own §26.6 drawing, read from `COMPREHENSIVE_PLAN_FOR_THE_DESIGN_OF_FRANKENMINING.md` by a test. An edit to either side that the other does not share fails it. The budget table's oracle is the same file's §26.7 table, with §30.1's exit codes.
 
 ## 10. Known gaps
-- **Runtime integration remains incomplete.** `RegionHost` executes synchronous typed scopes and enforces admission budgets and cooperative cancellation, while AppSpec supervision remains a decision procedure. It does not schedule asynchronous work, preempt a running effect, undo an external effect, or sandbox arbitrary Rust closures. Callers supply fresh times and truthful costs. Daemon operations do not yet use the host and linear obligation leases together, and `OB-SEAL` staging (`fmine-object`) and chunk receipts (`fmine-sync`) retain their own durable markers. Persistent degraded-state transitions and daemon clearance enforcement remain part of `bd-87xv.1`. Recovery audits provide verified receipts and exact locked comparisons, not the supervisor policy that resumes authority.
+- **Runtime integration remains incomplete.** `RegionHost` executes synchronous typed scopes and enforces admission budgets and cooperative cancellation. It does not schedule asynchronous work, preempt a running effect, undo an external effect, or sandbox arbitrary Rust closures. Callers supply fresh times and truthful costs. The durable gate, linear leases and locked recovery primitives are implemented here; daemon operation coverage and `OB-SEAL`/chunk-receipt integration remain part of `bd-87xv.1`. The gate cannot guarantee persistence when the filesystem refuses all writes; callers must fence the live process and surface that failure. Recovery receipts authenticate no issuer and grant no domain authority.
 - **Supervision rules the plan does not state.** These are this crate's reading:
   - A child's intensity counts its own failures only, not restarts it shares with a failed sibling.
   - A restart clears its descendants' histories, because they are fresh instances.

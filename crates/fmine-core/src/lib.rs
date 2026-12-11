@@ -5,6 +5,7 @@ pub mod anchor;
 pub mod cert;
 pub mod clearance;
 pub mod codec;
+pub mod degradation;
 pub mod det;
 pub mod hash;
 pub mod id;

@@ -26,8 +26,8 @@ use crate::mmr::{Mmr, root_from_peaks};
 
 mod chain;
 pub use chain::{
-    DEFAULT_CHAIN_SEGMENT_BYTES, SegmentChainInspection, SegmentChainReadGuard, SegmentChainWriter,
-    VerifiedSegment,
+    DEFAULT_CHAIN_SEGMENT_BYTES, SegmentChainInspection, SegmentChainReadGuard,
+    SegmentChainResumeGuard, SegmentChainWriter, VerifiedSegment,
 };
 
 /// Format tag for `FMT-SEG-1` segment header frames (`FMNE` + `SEGH`).
@@ -1059,6 +1059,11 @@ impl SegmentWriter {
 
     /// Seal the segment by writing its `SEGF` MMR peak footer and syncing to disk.
     pub fn seal(mut self) -> Result<SegmentFooter, LedgerError> {
+        self.seal_in_place()
+    }
+
+    /// Chain rotation retains the original locked descriptor after this succeeds.
+    fn seal_in_place(&mut self) -> Result<SegmentFooter, LedgerError> {
         self.check_write_state()?;
         if self.sealed {
             return Err(LedgerError::ChainContinuity {
@@ -1088,8 +1093,10 @@ impl SegmentWriter {
             mmr_peaks,
         };
         let frame = footer.to_bytes()?;
+        self.failed_write = true;
         write_framed(self.file.file_mut(), &frame)?;
         self.sealed = true;
+        self.failed_write = false;
         Ok(footer)
     }
 

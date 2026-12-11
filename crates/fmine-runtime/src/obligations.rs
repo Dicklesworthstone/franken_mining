@@ -721,6 +721,19 @@ impl DurableObligationRegistry {
         Self::from_store(ObligationStore::Segmented(Box::new(writer)))
     }
 
+    /// Recovery already validated this registry under the writer's retained exclusive locks.
+    /// Publish that exact state without I/O or another fallible replay after clearing the gate.
+    pub(crate) fn from_verified_segmented(
+        writer: SegmentChainWriter,
+        registry: ObligationRegistry,
+    ) -> Self {
+        Self {
+            writer: ObligationStore::Segmented(Box::new(writer)),
+            registry,
+            persistence_error: None,
+        }
+    }
+
     /// Verify the full chain and obligation lifecycle without writing to the journal directory.
     pub fn inspect_segmented(directory: &Path) -> Result<ObligationInspection, ObligationError> {
         let inspected = SegmentChainWriter::inspect(directory).map_err(ObligationError::Store)?;

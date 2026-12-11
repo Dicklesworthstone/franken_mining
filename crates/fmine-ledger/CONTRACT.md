@@ -31,13 +31,18 @@ The ledger is Bedrock's L1 authority store (plan §26). It provides:
 - `mmr::{Mmr, MmrError, leaf_hash, empty_root, root_from_peaks, verify_inclusion, verify_consistency}`.
 - `batch::{DeltaBatch, DeltaOp, DeltaKind, Witness, WitnessKind, CrossCellRef, LedgerError, GENESIS_PREV_HASH, FMT_LEDGER_V1, FMT_LEDGER_V2}`.
 - `segment::{SegmentHeader, SegmentFooter, SegmentWriter, SemanticSegmentWriter, SegmentReader, SegmentInspection, SegmentState, inspect_segment_bytes}`.
-- `segment::{SegmentChainWriter, SegmentChainInspection, SegmentChainReadGuard, VerifiedSegment, DEFAULT_CHAIN_SEGMENT_BYTES}`.
+- `segment::{SegmentChainWriter, SegmentChainInspection, SegmentChainReadGuard, SegmentChainResumeGuard, VerifiedSegment, DEFAULT_CHAIN_SEGMENT_BYTES}`.
 - `cell::{CellLease, CellAuthority, ConflictRecord, AdmitOutcome, GluingIssue, GluingReport, check_gluing}`.
 - `verify::{SegmentVerification, RepairAction, SegmentRepairPlan, SegmentRepairReceipt, verify_segment, plan_segment_repair, apply_segment_repair, retain_repair_evidence}`
 - `l0::{L0Ledger, L0Error, KeyVersion, CellSnapshot}` (`BD-080`: L0 in-memory reference ledger and semantic oracle for L1 parity)
 - `as_of_replay::{AsOfReplayError, ReplayRun, run_as_of, assert_bit_identical_replay}` (`BD-053`: bit-identical as-of replay harness bound by `FMT-CERT-1`).
 
 ## 4. Invariants
+- **Recovery can retain locks through writer activation.** `prepare_resume` verifies a chain under
+  exclusive directory/file locks without mutating it. `resume_without_mutation` moves those locks and
+  the replayed ledger into a writer without I/O. A sealed tail creates its successor only after the
+  next batch passes semantic, sequence, application-law and capacity checks. Rotation retains sealed
+  file locks as well. A read guard exposes the complete verified ledger for read-only daemon boot.
 - **RFC 6962 MMR parity:** all 196 `transparency-dev/merkle` inclusion/consistency probes, 64-leaf exhaustive verification, and bit-flip tampering refusals pass.
 - **Canonical batch framing (`BD-081`):** `DeltaBatch::from_bytes` accepts only strictly ascending sequences, valid `SHA-256(payload)` digests, matching `(cell_id, epoch, seq)` on the embedded `LedgerAnchor`, valid CRC32C, and zero trailing bytes. Re-encoding any accepted frame is byte-identical.
 - **Append-only chain & MMR footer (`BD-082`):** every batch in a segment chains `seq`, `prev_hash`, and monotonic `epoch`. Sealed `SEGF` footers must match the replayed `record_count`, `head_hash`, `mmr_root`, and `mmr_peaks`.
