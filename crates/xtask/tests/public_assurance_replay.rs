@@ -365,6 +365,28 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
     ] {
         let result = replay(&root, saved, &selection);
         assert_eq!(result.exit_code, 0, "{}", result.to_json());
+        let receipt = payload(&result);
+        let scope = receipt.get("section_support").unwrap();
+        let mine = scope.get("mine_stats").unwrap();
+        if saved == &current {
+            assert_eq!(mine.get("status").and_then(Json::as_str), Some("absent"));
+            assert_eq!(
+                mine.get("population").and_then(Json::as_str),
+                Some("$.payload.mine_stats_ledger.records")
+            );
+        } else {
+            assert_eq!(
+                mine.get("status").and_then(Json::as_str),
+                Some("unavailable")
+            );
+            assert_eq!(mine.get("population"), Some(&Json::Null));
+        }
+        for (name, path) in [
+            ("visible_aisc", "$.payload.identity_ledger.instances"),
+            ("excluded_hidden_aisc", "$.payload.hidden_scope.instances"),
+        ] {
+            assert_eq!(scope.get(name).and_then(Json::as_str), Some(path));
+        }
         assert_eq!(
             payload(&result)
                 .get("replayed_envelope_sha256")

@@ -288,7 +288,11 @@ fn section_support(report: &Json) -> String {
         }
     };
     let identities = |records: Option<&[Json]>, path: &str| {
-        let records = records.unwrap_or_default();
+        let Some(records) = records else {
+            // DESIGN. A historical summary without member rows is not a census of zero.
+            return r#"{"status":"unavailable","population":null,"first_needing_review":null}"#
+                .into();
+        };
         let first = records.iter().enumerate().find(|(_, row)| {
             !matches!(row.get("state").and_then(Json::as_str), Some("i" | "ii"))
                 || row.get("relaxation_only") == Some(&Json::Bool(true))
@@ -326,14 +330,27 @@ fn section_support(report: &Json) -> String {
         "$.payload.mine_stats_ledger.records",
     );
     let figures = report.get("company_figures");
-    let company = figures
-        .and_then(Json::as_array)
-        .or_else(|| figures?.get("figures")?.as_array())
-        .unwrap_or_default()
-        .iter()
-        .chain(rows("filed_company_figures"))
-        .filter_map(id)
-        .collect::<Vec<_>>();
+    let mut company = Vec::new();
+    let mut citations = Vec::new();
+    for (path, quotes) in [
+        ("company_figures", rows("company_figures")),
+        (
+            "company_figures.figures",
+            figures
+                .and_then(|v| v.get("figures")?.as_array())
+                .unwrap_or_default(),
+        ),
+        ("filed_company_figures", rows("filed_company_figures")),
+    ] {
+        for (i, quote) in quotes.iter().enumerate() {
+            if let Some(key) = id(quote) {
+                citations.push(format!(
+                    r#"{{"key":{key},"evidence":"$.payload.{path}[{i}]"}}"#
+                ));
+                company.push(key);
+            }
+        }
+    }
     // The four Barrick filing selectors in assure_report/figures.rs are opt-in.
     // Other registered quotations do not fill a missing member of that set.
     let mut missing = Vec::new();
@@ -408,8 +425,9 @@ fn section_support(report: &Json) -> String {
         }
     }
     format!(
-        r#"{{"scope":"gate_eligible names only the input lane. Paths address the submitted JSON. Source support describes extraction or quotation only. A reserve computation depends on its declared basis and rounding. Empty lists have no selected rows.","gate_verdict":null,"workbooks":{{"status":"{workbooks}","evidence":"$.payload.sources","counts":"$.payload.extraction"}},"aisc":{aisc},"mine_stats":{mine},"excluded_hidden_aisc":"$.payload.hidden_scope.instances","company":{{"status":"{company_status}","quoted_keys":[{}],"missing_filed_keys":[{}]}},"reserve_series":[{}],"cutoffs":[{}]}}"#,
+        r#"{{"scope":"gate_eligible names only the input lane. Paths address the submitted JSON. Source support describes extraction or quotation only. A reserve computation depends on its declared basis and rounding. Empty lists have no selected rows.","gate_verdict":null,"workbooks":{{"status":"{workbooks}","evidence":"$.payload.sources","counts":"$.payload.extraction"}},"aisc":{aisc},"visible_aisc":"$.payload.identity_ledger.instances","mine_stats":{mine},"excluded_hidden_aisc":"$.payload.hidden_scope.instances","company":{{"status":"{company_status}","quoted_keys":[{}],"citations":[{}],"missing_filed_keys":[{}]}},"reserve_series":[{}],"cutoffs":[{}]}}"#,
         company.join(","),
+        citations.join(","),
         missing.join(","),
         series.join(","),
         cutoffs.join(",")
@@ -482,6 +500,48 @@ fn child_path(path: &str, key: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn scope_links_each_quotation_to_its_own_section() {
+        let report = json::parse(
+            br#"{"lane":"public","issuer":"barrick","through":null,
+            "company_figures":{"figures":[{"id":"company_example"}]},
+            "filed_company_figures":[{"id":"fy2025_company_gold_sold"}]}"#,
+        )
+        .unwrap();
+        let scope = section_support(&report);
+        let parsed = json::parse(scope.as_bytes()).unwrap();
+        let quoted = parsed.get("company").unwrap();
+        assert_eq!(
+            quoted.get("status").and_then(Json::as_str),
+            Some("conditional")
+        );
+        let cited = quoted.get("citations").and_then(Json::as_array).unwrap();
+        assert_eq!(cited.len(), 2);
+        for (row, key, path) in [
+            (
+                &cited[0],
+                "company_example",
+                "$.payload.company_figures.figures[0]",
+            ),
+            (
+                &cited[1],
+                "fy2025_company_gold_sold",
+                "$.payload.filed_company_figures[0]",
+            ),
+        ] {
+            assert_eq!(row.get("key").and_then(Json::as_str), Some(key));
+            assert_eq!(row.get("evidence").and_then(Json::as_str), Some(path));
+        }
+        assert_eq!(
+            quoted
+                .get("missing_filed_keys")
+                .and_then(Json::as_array)
+                .unwrap()
+                .len(),
+            3
+        );
+    }
 
     #[test]
     fn comparison_preserves_scalar_tokens_and_ordered_population() {
