@@ -2,7 +2,7 @@
 //! the existing exact recovery-bound engine. The policy supplies no weight overrides.
 //! Determinism: Exact
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 use fmine_claim::UuTerm;
@@ -22,7 +22,7 @@ pub(crate) const USAGE: &str =
     "decide coverage-bounds --coverage <smu-worksheet.toml> --input <policy.toml>";
 const SCHEMA: &str = "fmine.coverage-bounds.v1";
 const NO_CLAIM: &str = "Conditional exact recovery bounds for one declared domain, element and route. The policy assumes that the hull of the declared tested intervals applies to the covered bands and that recovery is additive on contained metal. Coverage gives neither recovery measurements of those bands nor evidence of representative sampling, calibrated probabilities, disclosure eligibility or operating authority.";
-pub(crate) const ROBOT_DOCS_JSON: &str = r#"{"command":"decide coverage-bounds --coverage <smu-worksheet.toml> --input <policy.toml>","schema":"fmine.coverage-bounds.v1","coverage":"Same finite SMU worksheet admitted by plant coverage. The policy must name its population ID, revision, domain, route and element.","header":["schema","model_key","question","coverage_id","coverage_revision","domain","route","metal","transfer_basis","additivity_basis","untested_bound_basis","untested_lower","untested_upper","threshold"],"testwork":["origin_id","lower","upper","available_ns"],"uu":["id","description","trigger","downside_usd_m"],"rule":"Recovery fractions and the threshold are quoted exact decimals or n/d. Dates are signed integer UTC Unix nanoseconds. Each used origin must have a declared interval available by the coverage cut. Copies share one origin and cannot tighten its hull. Out-of-range origins supply no tested recovery.","output":"Contains both source worksheets and digests, covered and uncovered bands, and the existing exact recovery card with stable/unstable verdict and decisive test condition. Weights come from contained metal; no manual override.","example":"tests/decisions/geomet_coverage_bounds.toml"}"#;
+pub(crate) const ROBOT_DOCS_JSON: &str = r#"{"command":"decide coverage-bounds --coverage <smu-worksheet.toml> --input <policy.toml>","schema":"fmine.coverage-bounds.v1","coverage":"Same finite SMU worksheet admitted by plant coverage. The policy must name its population ID, revision, domain, route and element.","header":["schema","model_key","question","coverage_id","coverage_revision","domain","route","metal","transfer_basis","additivity_basis","untested_bound_basis","untested_lower","untested_upper","threshold"],"testwork":["origin_id","lower","upper","available_ns"],"correction":["origin_id","lower","upper","available_ns","supersedes","vintage_rank","reviewer_role"],"uu":["id","description","trigger","downside_usd_m"],"rule":"Recovery fractions and the threshold are quoted exact decimals or n/d. Dates are signed integer UTC Unix nanoseconds. Each used origin must have a declared interval available by the coverage cut. Copies share one origin and cannot tighten its hull. Out-of-range origins supply no tested recovery.","correction_rule":"An optional [[correction]] has a unique new ID and supersedes a covered [[testwork]] origin. Its availability must be between the original and the cut inclusive. Highest positive integer rank wins, taking the hull across ties. A declared reviewer role grants no authority.","output":"Contains both source worksheets and digests, covered and uncovered bands, and the existing exact recovery card with stable/unstable verdict and decisive test condition. Weights come from contained metal; no manual override.","example":"tests/decisions/geomet_coverage_bounds.toml"}"#;
 
 pub(crate) fn parse(words: &[String]) -> Result<(PathBuf, PathBuf), String> {
     let [verb, mode, first_flag, first_path, second_flag, second_path] = words else {
@@ -126,46 +126,103 @@ fn load_card(
             format!("domain {domain_id} is absent from the coverage worksheet"),
         )
     })?;
-    let origins: BTreeSet<_> = domain
+    let covered: BTreeSet<_> = domain
         .bands
         .iter()
         .flat_map(|band| band.tested_sample_ids.iter().map(String::as_str))
-        .chain(
-            domain
-                .out_of_smu_range_sample_ids
-                .iter()
-                .map(String::as_str),
-        )
         .collect();
+    let physical =
+        |id: &str| covered.contains(id) || domain.out_of_smu_range_sample_ids.contains(id);
+    let mut originals = BTreeMap::new();
+    let mut corrections = BTreeSet::new();
     let mut samples = Vec::new();
     let mut unknown = None;
     for row in &doc.rows {
         let f = &row.fields;
         match row.table.as_str() {
-            "testwork" => {
-                fields(
-                    f,
-                    &["origin_id", "lower", "upper", "available_ns"],
-                    row.line,
-                )?;
+            "testwork" | "correction" => {
                 let origin = text(f, "origin_id")?;
-                if !origins.contains(origin) {
-                    return Err(bad(
-                        RefusalCode::BasisMismatch105,
-                        format!("testwork origin {origin} is absent from the selected coverage"),
-                    ));
-                }
+                let available_at_ns = integer(f, "available_ns")?;
+                let (relation, relation_status) = if row.table == "correction" {
+                    let reviewer_role = text(f, "reviewer_role").map_err(|_| {
+                        bad(
+                            RefusalCode::MissingHumanToken304,
+                            "correction requires a reviewer role",
+                        )
+                    })?;
+                    fields(
+                        f,
+                        &[
+                            "origin_id",
+                            "lower",
+                            "upper",
+                            "available_ns",
+                            "supersedes",
+                            "vintage_rank",
+                            "reviewer_role",
+                        ],
+                        row.line,
+                    )?;
+                    let target = text(f, "supersedes")?;
+                    if physical(origin) || !corrections.insert(origin) || !covered.contains(target)
+                    {
+                        return Err(bad(
+                            RefusalCode::BasisMismatch105,
+                            format!(
+                                "correction {origin} needs a distinct ID and a covered original, got {target}"
+                            ),
+                        ));
+                    }
+                    let vintage_rank = u64::try_from(integer(f, "vintage_rank")?)
+                        .ok()
+                        .filter(|rank| *rank > 0)
+                        .ok_or_else(|| {
+                            bad(
+                                RefusalCode::UndeclaredUnitBasisOrTz107,
+                                "vintage_rank must be positive",
+                            )
+                        })?;
+                    (
+                        OriginRelation::SupersedingPublication {
+                            supersedes: OriginId::parse(target)?,
+                            vintage_rank,
+                        },
+                        RelationStatus::Reviewed {
+                            reviewer_role: reviewer_role.into(),
+                        },
+                    )
+                } else {
+                    fields(
+                        f,
+                        &["origin_id", "lower", "upper", "available_ns"],
+                        row.line,
+                    )?;
+                    if !physical(origin) {
+                        return Err(bad(
+                            RefusalCode::BasisMismatch105,
+                            format!(
+                                "testwork origin {origin} is absent from the selected coverage"
+                            ),
+                        ));
+                    }
+                    let latest = originals.entry(origin).or_insert(available_at_ns);
+                    *latest = (*latest).max(available_at_ns);
+                    (
+                        OriginRelation::UnknownDependence,
+                        RelationStatus::ProposedAssertion,
+                    )
+                };
                 samples.push(TestworkSample {
                     sample_id: origin.into(),
                     origin_id: OriginId::parse(origin)?,
-                    relation: OriginRelation::UnknownDependence,
-                    relation_status: RelationStatus::ProposedAssertion,
+                    relation,
+                    relation_status,
                     recovery: Interval {
                         lower: fraction(f, "lower")?,
                         upper: fraction(f, "upper")?,
                     },
                     evidence_class: EvidenceClass::Assumed,
-                    available_at_ns: integer(f, "available_ns")?,
+                    available_at_ns,
                     anchor: SourceAnchor::new(
                         &source.artifact_path,
                         source.artifact_sha256,
@@ -203,6 +260,23 @@ fn load_card(
                 return Err(bad(
                     RefusalCode::UndeclaredUnitBasisOrTz107,
                     format!("unsupported table {table} at line {}", row.line),
+                ));
+            }
+        }
+    }
+    // The physical observation still has to exist at the cut, regardless of policy row order.
+    for sample in &samples {
+        if let OriginRelation::SupersedingPublication { supersedes, .. } = &sample.relation {
+            let Some(original_time) = originals.get(supersedes.as_str()) else {
+                return Err(bad(
+                    RefusalCode::NotObservable202,
+                    format!("missing original testwork for {supersedes}"),
+                ));
+            };
+            if sample.available_at_ns < *original_time {
+                return Err(bad(
+                    RefusalCode::StaleAnchor502,
+                    format!("correction {} predates {supersedes}", sample.origin_id),
                 ));
             }
         }

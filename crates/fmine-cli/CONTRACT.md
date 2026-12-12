@@ -810,6 +810,11 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
   tested and untested metal shares, preserves the transfer and additive recovery assumptions, and
   retains both worksheets and the existing recovery card. Tested recovery for unknown or unavailable
   origins cannot enter the card. The command is conditional decision support on declared inputs.
+  An optional `[[correction]]` uses the testwork interval and date fields with a unique new
+  `origin_id`, a `supersedes` pointing to a covered physical testwork origin, a positive integer
+  `vintage_rank` and a declared `reviewer_role`. Availability must be at or after every original
+  reading and no later than the coverage cut. Only the highest rank contributes, taking the hull
+  of ties. All source rows remain cited. A role is a worksheet assertion and grants no authority.
 - DESIGN (bd-o1oq): Repeated `partial_holdback` rows identify lots eligible for independent
   proportional splits. JSON and Markdown retain each minimum or infeasibility and the exact
   recovered and forgone quantities. All splits tied for the highest lower recovered-grams bound

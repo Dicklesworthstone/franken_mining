@@ -160,6 +160,99 @@ fn same_origin_and_uncovered_testwork_do_not_tighten_the_card() {
 }
 
 #[test]
+fn a_reviewed_correction_changes_the_choice_without_changing_coverage() {
+    let correction = r#"
+[[correction]]
+origin_id = "report-b"
+supersedes = "core-01"
+vintage_rank = 2
+reviewer_role = "metallurgist"
+lower = "1/2"
+upper = "1/2"
+available_ns = 200
+"#;
+    let policy = format!("{POLICY}{correction}");
+    let original = report(&execute(COVERAGE, POLICY));
+    let current = report(&execute(COVERAGE, &policy));
+    let result = card_result(&current);
+    for path in [
+        &["coverage", "source", "sha256"][..],
+        &["tested_bands"],
+        &["untested_bands"],
+    ] {
+        assert_eq!(get(&current, path), get(&original, path));
+    }
+    assert_eq!(get(&current, &["canonical_test_origins"]).u64(), Some(1));
+    let claim = get(&current, &["card", "result"]);
+    assert_eq!(get(claim, &["evidence"]).as_str(), Some("assumed"));
+    assert_eq!(get(claim, &["confidentiality"]).as_str(), Some("Internal"));
+    assert_eq!(
+        get(&current, &["card", "disclosure_eligible"]).as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        get(result, &["untested_metal_fraction", "lower"]).as_str(),
+        Some("3/7")
+    );
+    assert_eq!(get(result, &["recovery", "lower"]).as_str(), Some("16/35"));
+    assert_eq!(get(result, &["recovery", "upper"]).as_str(), Some("47/70"));
+    assert_eq!(get(result, &["stability"]).as_str(), Some("stable_stop"));
+    let anchors = get(&current, &["card", "inputs", "anchors"])
+        .as_array()
+        .expect("anchors");
+    for id in ["core-01", "report-b"] {
+        assert!(anchors.iter().any(|a| {
+            get(a, &["locator"])
+                .as_str()
+                .is_some_and(|s| s.contains(id))
+        }));
+    }
+    let other = correction
+        .replace("report-b", "report-a")
+        .replace("1/2", "9/10");
+    let tied = report(&execute(COVERAGE, &format!("{policy}{other}")));
+    assert_eq!(
+        get(card_result(&tied), &["stability"]).as_str(),
+        Some("unstable")
+    );
+    assert_eq!(get(&tied, &["canonical_test_origins"]).u64(), Some(1));
+    let older = other.replace("rank = 2", "rank = 1");
+    let reversed = POLICY.replace("[[testwork]]", &format!("{older}{correction}[[testwork]]"));
+    for text in [format!("{policy}{older}"), reversed] {
+        assert_eq!(card_result(&report(&execute(COVERAGE, &text))), result);
+    }
+    for (from, to, code) in [
+        ("report-b", "core-02", "FMINE-REF-105"),
+        ("core-01", "core-02", "FMINE-REF-105"),
+        ("metallurgist", " ", "FMINE-REF-304"),
+        ("reviewer_role = \"metallurgist\"", "", "FMINE-REF-304"),
+        ("rank = 2", "rank = 0", "FMINE-REF-107"),
+        ("ns = 200", "ns = 199", "FMINE-REF-502"),
+        ("ns = 200", "ns = 201", "FMINE-REF-502"),
+    ] {
+        let bad = format!("{POLICY}{}", correction.replace(from, to));
+        assert_eq!(
+            execute(COVERAGE, &bad).refusal.expect("refuse").code,
+            code,
+            "{from}"
+        );
+    }
+    let absent = policy.replacen("core-01", "core-02", 1);
+    assert_eq!(
+        execute(COVERAGE, &absent).refusal.expect("base").code,
+        "FMINE-REF-202"
+    );
+    let repeated = format!("{policy}{correction}");
+    assert_eq!(
+        execute(COVERAGE, &repeated)
+            .refusal
+            .expect("duplicate")
+            .code,
+        "FMINE-REF-105"
+    );
+}
+
+#[test]
 fn wholly_untested_feed_uses_the_declared_interval_and_target() {
     let (coverage, _) = COVERAGE.split_once("[[test]]").expect("test rows");
     let (header, testwork) = POLICY.split_once("[[testwork]]").expect("test policy");
