@@ -880,6 +880,14 @@ fn barrick_footing_packets_keep_both_vintages_and_known_values() {
             })
             .expect("known footing");
         assert_eq!(p.findings.len(), 2);
+        // FACT (E822). Read separately from Q2 2024 in both workbooks. Include Porgera's
+        // upstream TCC lines as well as the subtotal used in the AISC footing.
+        let (column, expected): (char, &[i64]) = match subject {
+            "Kibali" => ('O', &[107, -36, 1, 0, 0, 0, 70]),
+            "Porgera" => ('L', &[14, -2, -1, 0, 0, 0, 11, 0, 0, 0, 0, 1, 0, 13]),
+            _ => unreachable!(),
+        };
+        assert_eq!(p.operands.len(), expected.len() * 2);
         for file in ["Barrick_Q3_2024_AISC.xlsx", "Barrick_Q2_2025_AISC.xlsx"] {
             let at = format!("{file}:Q2 2024!{total}");
             assert_eq!(p.operands[&at].value, OperandValue::Int(printed));
@@ -892,6 +900,17 @@ fn barrick_footing_packets_keep_both_vintages_and_known_values() {
                 p.operands[&at].sha256,
                 Digest32(source.workbook.sha256).to_hex()
             );
+            for (offset, value) in expected.iter().enumerate() {
+                let cell = format!("{file}:Q2 2024!{column}{}", offset + 5);
+                let operand = &p.operands[&cell];
+                assert_eq!(operand.value, OperandValue::Int(*value), "{cell}");
+                assert_eq!(operand.sha256, p.operands[&at].sha256);
+            }
+            assert_eq!(p.findings.iter().filter(|f| f.at == at).count(), 1);
+            let locator = format!("Q2 2024!{total}");
+            assert!(p.closing_documents.iter().any(|d| d.document == file
+                && d.locator.as_deref() == Some(locator.as_str())
+                && !d.would_show.is_empty()));
         }
         assert!(
             p.to_json()

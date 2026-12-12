@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use fmine_public::PublicAssuranceReport;
-use fmine_public::aisc::{IdentityInstance, IdentityState};
+use fmine_public::aisc::{ExplanationBasis, IdentityInstance, IdentityState};
 use fmine_public::mine_ledger::State;
 
 use crate::{ReportSection, assure_markdown::text};
@@ -53,27 +53,40 @@ pub(super) fn sections(report: &PublicAssuranceReport) -> Vec<ReportSection> {
         );
         match state {
             IdentityState::Consistent { .. } => {}
-            IdentityState::Explained { rule, .. } => explanations.push(format!(
-                "{finding} — {}. Rule: {rule}. {}. Operands: {}.",
-                state.label(),
-                state.detail(),
-                operand_locations(instance)
-            )),
+            IdentityState::Explained { rule, basis, .. } => {
+                let review = match basis {
+                    ExplanationBasis::Stated { .. } => "Issuer statement cited",
+                    ExplanationBasis::Reconstructed => "OPEN for issuer confirmation of the reconstructed rule",
+                };
+                explanations.push(format!(
+                    "{finding} — {}. Rule: {rule}. {}. Operands: {}. {review}.",
+                    state.label(),
+                    state.detail(),
+                    operand_locations(instance)
+                ));
+            }
             IdentityState::IssuerDiscrepancy(cert) => discrepancies.push(format!(
-                "{finding} — {}. Component cells: {}. Alternate construction consistent: {}.",
+                "OPEN — {finding} — {}. Component cells: {}. Alternate construction consistent: {}. \
+                 Request a corrected reconciliation or an issuer explanation of this total and its component lines.",
                 state.detail(),
                 cert.line_cells.join(", "),
                 cert.alternate_consistent
             )),
-            IdentityState::Undecidable { .. } => undecidable.push(format!(
-                "{finding} — {}. Operands: {}.",
-                state.detail(),
-                operand_locations(instance)
-            )),
+            IdentityState::Undecidable { why, missing_fact, closing_document } => {
+                let request = closing_document.as_deref().unwrap_or("the issuer calculation supporting this rate");
+                undecidable.push(format!(
+                    "OPEN — {finding} — {}. Request {request} to establish {missing_fact}. Operands: {}.",
+                    why.text(),
+                    operand_locations(instance)
+                ));
+            }
             IdentityState::Refused { .. }
             | IdentityState::RefusedAt { .. }
             | IdentityState::NotPublished { .. } => {
                 let mut reason = state.detail();
+                if !matches!(state, IdentityState::NotPublished { .. }) {
+                    reason.push_str(". OPEN pending a source schedule that resolves the refusal");
+                }
                 if let Some(status) = report.public_claims.all_zero_status(instance) {
                     use std::fmt::Write as _;
                     let _ = write!(
@@ -109,7 +122,7 @@ pub(super) fn sections(report: &PublicAssuranceReport) -> Vec<ReportSection> {
     append(
         &mut sections,
         "AISC undecidable identities",
-        "Each open question names the missing fact and any registered document that could resolve it.",
+        "Each request identifies missing evidence. A requested document does not establish a resolution.",
         undecidable,
     );
     append(
@@ -170,8 +183,13 @@ fn mine_findings(report: &PublicAssuranceReport) -> Vec<String> {
     let mut rows = Vec::new();
     for instance in &report.mine_ledger.instances {
         let finding = match &instance.state {
-            State::Discrepancy => "printed operands conflict under the declared identity".into(),
-            State::Unresolved(need) => format!("undecidable; missing fact {}", need.code()),
+            State::Discrepancy => {
+                "OPEN — request an issuer reconciliation of the conflicting printed operands".into()
+            }
+            State::Unresolved(need) => format!(
+                "OPEN — request a supporting calculation for {}",
+                need.code()
+            ),
             _ => continue,
         };
         let operands = instance
@@ -197,13 +215,13 @@ fn mine_findings(report: &PublicAssuranceReport) -> Vec<String> {
             "the component also contains an individually infeasible identity"
         };
         rows.push(format!(
-            "Joint conflict {} — {scope}. Component cells: {}.",
+            "OPEN — Joint conflict {} — {scope}. Request an issuer reconciliation across the connected identities. Component cells: {}.",
             component.id,
             component.cells.join(", ")
         ));
     }
     for (at, reason) in &report.mine_ledger.indeterminate {
-        rows.push(format!("Joint assessment unresolved at {at} — {reason}"));
+        rows.push(format!("OPEN — Joint assessment unresolved at {at} — {reason}. Review the source schedule and calculation limits."));
     }
     rows
 }

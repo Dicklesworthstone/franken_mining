@@ -22,6 +22,9 @@ It performs zero filesystem I/O, zero network I/O, zero clocks, and zero threads
 - `RenderedReport`: canonical LF-terminated UTF-8 Markdown (`FD-FMD-00` plain-Markdown fallback without diagrams), `markdown_sha256`, `markdown_blake3`, `canonical_inputs_digest`, `ReportAuthorityFlags` (all four `INV-002` flags unconditionally `false`), and summary counts.
 - `render_report_metadata_json`: deterministic single-line JSON envelope carrying all digests, counts, renderer tag, `no_claim`, and the four `INV-002` `false` flags.
 - Emits no new `Claim`s and holds zero authority or control write paths (`INV-002`, `INV-011`).
+- DESIGN (BD-066). The M0 summary marks unresolved discrepancies OPEN and requests the closing
+  evidence. A document request cannot close a finding. Issuer statements remain distinct from
+  reconstructed inclusion rules. A sign-flip witness alone cannot establish an issuer correction.
 - DESIGN (BD-330.S1): `assure_markdown` renders the optional checked company quotations with their
   printed tokens and qualifiers, full labels, filed-page hashes, cross-citations and separate digest.
   It retains the reader-agreement and identity-certificate limitations without changing the receipt.

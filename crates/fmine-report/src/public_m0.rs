@@ -407,6 +407,23 @@ mod tests {
         };
         assert_eq!(section("AISC discrepancies").notes.len(), n_iii);
         assert_eq!(section("AISC undecidable identities").notes.len(), n_iv);
+        for heading in ["AISC discrepancies", "AISC undecidable identities"] {
+            for row in &section(heading).notes {
+                assert!(row.starts_with("OPEN") && row.contains("Request "), "{row}");
+                assert!(!row.contains("closed by"), "{row}");
+            }
+        }
+        let explained = &section("AISC explained identities").notes;
+        assert!(
+            explained
+                .iter()
+                .any(|r| r.contains("OPEN for issuer confirmation"))
+        );
+        assert!(
+            explained
+                .iter()
+                .any(|r| r.contains("Issuer statement cited") && !r.contains("OPEN"))
+        );
         for instance in &assurance.instances {
             let heading = match instance.state.code() {
                 "iii" => "AISC discrepancies",
