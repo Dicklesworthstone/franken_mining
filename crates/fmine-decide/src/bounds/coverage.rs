@@ -560,19 +560,33 @@ fn aggregate_tested_recovery(
     referenced_sample_ids: &BTreeSet<String>,
     all_samples: &[TestworkSample],
 ) -> CoverageResult<OriginAggregation> {
-    let mut by_sample_id: BTreeMap<&str, Vec<&TestworkSample>> = BTreeMap::new();
-    let mut by_origin_id: BTreeMap<&OriginId, Vec<&TestworkSample>> = BTreeMap::new();
+    let mut by_sample_id: BTreeMap<&str, Vec<&OriginId>> = BTreeMap::new();
+    let mut links: BTreeMap<&OriginId, Vec<&OriginId>> = BTreeMap::new();
+    let mut preparations = BTreeMap::new();
     for sample in all_samples {
         interval(sample.recovery, true)?;
         validate_anchor(&sample.anchor, &sample.sample_id)?;
         by_sample_id
             .entry(sample.sample_id.as_str())
             .or_default()
-            .push(sample);
-        by_origin_id
-            .entry(&sample.origin_id)
-            .or_default()
-            .push(sample);
+            .push(&sample.origin_id);
+        // A preparation links its analytical replicates, even when the band names only
+        // one reading. A shared systematic error alone does not establish the same sample.
+        let linked = match &sample.relation {
+            OriginRelation::TechnicalReplicate { sample_id }
+                if matches!(sample.relation_status, RelationStatus::Reviewed { .. }) =>
+            {
+                preparations.insert(sample_id, &sample.origin_id)
+            }
+            OriginRelation::PublicationCopy { of_origin }
+            | OriginRelation::RepeatedReading { of_origin } => Some(of_origin),
+            OriginRelation::SupersedingPublication { supersedes, .. } => Some(supersedes),
+            _ => None,
+        };
+        if let Some(other) = linked {
+            links.entry(other).or_default().push(&sample.origin_id);
+            links.entry(&sample.origin_id).or_default().push(other);
+        }
     }
 
     if referenced_sample_ids.is_empty() {
@@ -591,7 +605,7 @@ fn aggregate_tested_recovery(
 
     // Collect every sample directly referenced by a covered band, plus any origin-linked copy,
     // repeated reading, superseding publication, or replicate referencing those origins.
-    let mut seed_origins: BTreeSet<OriginId> = BTreeSet::new();
+    let mut pending = Vec::new();
     for sid in referenced_sample_ids {
         let rows = by_sample_id.get(sid.as_str()).ok_or_else(|| {
             bad(
@@ -599,167 +613,85 @@ fn aggregate_tested_recovery(
                 format!("covered band references tested sample '{sid}' missing from TestworkSet"),
             )
         })?;
-        for row in rows {
-            seed_origins.insert(row.origin_id.clone());
-            match &row.relation {
-                OriginRelation::PublicationCopy { of_origin }
-                | OriginRelation::RepeatedReading { of_origin } => {
-                    seed_origins.insert(of_origin.clone());
-                }
-                OriginRelation::SupersedingPublication { supersedes, .. } => {
-                    seed_origins.insert(supersedes.clone());
-                }
-                _ => {}
-            }
-        }
+        pending.extend_from_slice(rows);
     }
 
-    // Expand closed set of relevant rows: any row whose origin or target origin is in seed_origins.
-    let mut relevant: Vec<&TestworkSample> = Vec::new();
-    let mut changed = true;
-    while changed {
-        changed = false;
-        for sample in all_samples {
-            let matches_origin = seed_origins.contains(&sample.origin_id)
-                || referenced_sample_ids.contains(&sample.sample_id)
-                || match &sample.relation {
-                    OriginRelation::PublicationCopy { of_origin }
-                    | OriginRelation::RepeatedReading { of_origin } => {
-                        seed_origins.contains(of_origin)
-                    }
-                    OriginRelation::SupersedingPublication { supersedes, .. } => {
-                        seed_origins.contains(supersedes)
-                    }
-                    _ => false,
-                };
-            if matches_origin {
-                if seed_origins.insert(sample.origin_id.clone()) {
-                    changed = true;
-                }
-                if let OriginRelation::PublicationCopy { of_origin }
-                | OriginRelation::RepeatedReading { of_origin } = &sample.relation
-                    && seed_origins.insert(of_origin.clone())
-                {
-                    changed = true;
-                }
-                if let OriginRelation::SupersedingPublication { supersedes, .. } = &sample.relation
-                    && seed_origins.insert(supersedes.clone())
-                {
-                    changed = true;
-                }
-            }
-        }
-    }
-    for sample in all_samples {
-        if seed_origins.contains(&sample.origin_id)
-            || referenced_sample_ids.contains(&sample.sample_id)
+    let mut selected = BTreeSet::new();
+    while let Some(origin) = pending.pop() {
+        if selected.insert(origin)
+            && let Some(neighbours) = links.get(origin)
         {
-            relevant.push(sample);
+            pending.extend_from_slice(neighbours);
         }
     }
-    if relevant.is_empty() {
-        return Err(bad(
-            RefusalCode::NotObservable202,
-            "no testwork samples matched the domain's covered bands",
-        ));
-    }
+    let relevant: Vec<_> = all_samples
+        .iter()
+        .filter(|sample| selected.contains(&sample.origin_id))
+        .collect();
 
-    // Validate all copy/repeated-reading/supersession targets exist in the testwork set.
+    // A reviewed edge affects every row of an origin. Never let a conflicting row
+    // silently replace an original reading or select a parent by insertion order.
     let present_origins: BTreeSet<&OriginId> = relevant.iter().map(|s| &s.origin_id).collect();
-    for sample in &relevant {
-        match &sample.relation {
-            OriginRelation::PublicationCopy { of_origin }
-            | OriginRelation::RepeatedReading { of_origin } => {
-                if !present_origins.contains(of_origin) {
-                    return Err(bad(
-                        RefusalCode::NoClaimInDomain201,
-                        format!(
-                            "sample {} references absent canonical origin {}",
-                            sample.sample_id, of_origin
-                        ),
-                    ));
-                }
-                if of_origin == &sample.origin_id {
-                    return Err(bad(
-                        RefusalCode::NoClaimInDomain201,
-                        format!(
-                            "sample {} has self-referential origin relation {}",
-                            sample.sample_id, of_origin
-                        ),
-                    ));
-                }
-            }
-            OriginRelation::SupersedingPublication { supersedes, .. } => {
-                if !present_origins.contains(supersedes) {
-                    return Err(bad(
-                        RefusalCode::NoClaimInDomain201,
-                        format!(
-                            "superseding sample {} references absent origin {}",
-                            sample.sample_id, supersedes
-                        ),
-                    ));
-                }
-                if supersedes == &sample.origin_id {
-                    return Err(bad(
-                        RefusalCode::NoClaimInDomain201,
-                        format!(
-                            "sample {} cannot supersede its own origin {}",
-                            sample.sample_id, supersedes
-                        ),
-                    ));
-                }
-            }
-            _ => {}
-        }
-    }
-
-    // Track superseded origins (for reviewed SupersedingPublication rows; keep superseded anchors).
-    let mut superseded_origins: BTreeSet<&OriginId> = BTreeSet::new();
-    let mut supersession_edges: BTreeMap<&OriginId, &OriginId> = BTreeMap::new();
+    let mut lineage = BTreeMap::new();
     let mut max_vintage_for_target: BTreeMap<&OriginId, u64> = BTreeMap::new();
     for sample in &relevant {
-        if let (
+        let edge = match &sample.relation {
+            OriginRelation::PublicationCopy { of_origin }
+            | OriginRelation::RepeatedReading { of_origin } => Some((of_origin, None)),
             OriginRelation::SupersedingPublication {
                 supersedes,
                 vintage_rank,
-            },
-            RelationStatus::Reviewed { .. },
-        ) = (&sample.relation, &sample.relation_status)
+            } => Some((supersedes, Some(*vintage_rank))),
+            _ => None,
+        };
+        if let Some((target, _)) = edge
+            && (target == &sample.origin_id || !present_origins.contains(target))
         {
-            superseded_origins.insert(supersedes);
-            supersession_edges.insert(&sample.origin_id, supersedes);
-            let entry = max_vintage_for_target.entry(supersedes).or_insert(0);
-            if *vintage_rank > *entry {
-                *entry = *vintage_rank;
-            }
+            return Err(bad(
+                RefusalCode::NoClaimInDomain201,
+                format!(
+                    "sample {} has an absent or self-referential origin {target}",
+                    sample.sample_id
+                ),
+            ));
+        }
+        let reviewed =
+            edge.filter(|_| matches!(sample.relation_status, RelationStatus::Reviewed { .. }));
+        if let Some(previous) = lineage.insert(&sample.origin_id, reviewed)
+            && previous != reviewed
+        {
+            return Err(bad(
+                RefusalCode::NoClaimInDomain201,
+                format!(
+                    "conflicting testwork lineage for origin {}",
+                    sample.origin_id
+                ),
+            ));
+        }
+        if let Some((target, Some(rank))) = reviewed {
+            let latest = max_vintage_for_target.entry(target).or_default();
+            *latest = (*latest).max(rank);
         }
     }
-    for &start in supersession_edges.keys() {
+
+    // A correction of a copy can close a cycle even if each edge type alone is acyclic.
+    let mut checked = BTreeSet::new();
+    for &start in lineage.keys() {
         let mut cur = start;
         let mut seen = BTreeSet::new();
-        while let Some(&next) = supersession_edges.get(cur) {
+        while !checked.contains(cur)
+            && let Some(&Some((next, _))) = lineage.get(cur)
+        {
             if !seen.insert(cur) {
                 return Err(bad(
                     RefusalCode::NoClaimInDomain201,
-                    format!("cyclic supersession relation detected starting at {start}"),
+                    format!("cyclic testwork lineage at origin {cur}"),
                 ));
             }
             cur = next;
         }
+        checked.extend(seen);
     }
-
-    // Collapse PublicationCopy / RepeatedReading chains onto canonical root origins.
-    let parent_map: BTreeMap<&OriginId, &OriginId> = relevant
-        .iter()
-        .filter_map(|s| match (&s.relation, &s.relation_status) {
-            (
-                OriginRelation::PublicationCopy { of_origin }
-                | OriginRelation::RepeatedReading { of_origin },
-                RelationStatus::Reviewed { .. },
-            ) => Some((&s.origin_id, of_origin)),
-            _ => None,
-        })
-        .collect();
 
     let mut canonical_groups: BTreeMap<String, Vec<&TestworkSample>> = BTreeMap::new();
     let mut deduplicated_copy_count = 0usize;
@@ -767,54 +699,23 @@ fn aggregate_tested_recovery(
 
     for sample in &relevant {
         anchors.push(sample.anchor.clone());
-        if superseded_origins.contains(&sample.origin_id) {
-            deduplicated_copy_count += 1;
-            continue;
-        }
-        if let (
-            OriginRelation::SupersedingPublication {
-                supersedes,
-                vintage_rank,
-            },
-            RelationStatus::Reviewed { .. },
-        ) = (&sample.relation, &sample.relation_status)
-            && max_vintage_for_target
-                .get(supersedes)
-                .is_some_and(|max_r| vintage_rank < max_r)
-        {
+        let inactive = match lineage.get(&sample.origin_id) {
+            Some(Some((_, None))) => true, // Reviewed copy or repeated reading.
+            Some(Some((target, Some(rank)))) => max_vintage_for_target
+                .get(target)
+                .is_some_and(|latest| rank < latest),
+            _ => false,
+        };
+        if inactive || max_vintage_for_target.contains_key(&sample.origin_id) {
             deduplicated_copy_count += 1;
             continue;
         }
 
-        // Resolve canonical root (with cycle detection).
-        let mut cursor = &sample.origin_id;
-        let mut visited = BTreeSet::new();
-        let mut is_collapsed_copy = false;
-        while let Some(&next) = parent_map.get(cursor) {
-            if !visited.insert(cursor) {
-                return Err(bad(
-                    RefusalCode::NoClaimInDomain201,
-                    format!(
-                        "cyclic origin relation detected starting at {}",
-                        sample.origin_id
-                    ),
-                ));
-            }
-            cursor = next;
-            is_collapsed_copy = true;
-        }
-        if is_collapsed_copy {
-            deduplicated_copy_count += 1;
-            // Reviewed PublicationCopy / RepeatedReading adds zero new origin; its conservative
-            // hull contribution cannot narrow the canonical origin's interval.
-            continue;
-        }
-
-        let group_key = match &sample.relation {
-            OriginRelation::TechnicalReplicate { sample_id } => {
+        let group_key = match (&sample.relation, &sample.relation_status) {
+            (OriginRelation::TechnicalReplicate { sample_id }, RelationStatus::Reviewed { .. }) => {
                 format!("replicate:{}", sample_id.as_str())
             }
-            _ => format!("origin:{}", cursor.as_str()),
+            _ => format!("origin:{}", sample.origin_id.as_str()),
         };
         canonical_groups.entry(group_key).or_default().push(sample);
     }
@@ -1236,6 +1137,107 @@ mod tests {
             card.to_json()
                 .contains("degenerate contained-metal interval 2/5")
         );
+    }
+
+    #[test]
+    fn reviewed_lineage_cannot_erase_a_wide_original_or_hide_a_mixed_cycle() {
+        let ids = BTreeSet::from(["A".to_owned()]);
+        let original = sample("A", "wide", OriginRelation::NewObservation, iv(4, 9, 10), 1);
+        let narrow = sample(
+            "B",
+            "other",
+            OriginRelation::NewObservation,
+            iv(8, 8, 10),
+            1,
+        );
+        let copy = sample(
+            "copy",
+            "wide",
+            OriginRelation::PublicationCopy {
+                of_origin: narrow.origin_id.clone(),
+            },
+            narrow.recovery,
+            2,
+        );
+        let mut rows = [original, narrow, copy];
+        for _ in 0..2 {
+            assert!(matches!(
+                aggregate_tested_recovery(&ids, &rows),
+                Err(r) if r.code == "FMINE-REF-201"
+            ));
+            rows.reverse();
+        }
+        rows[1].relation = OriginRelation::SupersedingPublication {
+            supersedes: rows[0].origin_id.clone(),
+            vintage_rank: 2,
+        };
+        rows[2].sample_id = "A".into();
+        assert!(matches!(
+            aggregate_tested_recovery(&ids, &rows[1..]),
+            Err(r) if r.code == "FMINE-REF-201"
+        ));
+    }
+
+    #[test]
+    fn only_reviewed_corrections_replace_recovery_and_preserve_history() {
+        let ids = BTreeSet::from(["A".to_owned()]);
+        let original = sample("A", "old", OriginRelation::NewObservation, iv(4, 9, 10), 1);
+        let correction = |id, rank, recovery| {
+            sample(
+                id,
+                id,
+                OriginRelation::SupersedingPublication {
+                    supersedes: original.origin_id.clone(),
+                    vintage_rank: rank,
+                },
+                recovery,
+                2,
+            )
+        };
+        let mut rows = [
+            correction("B", 2, iv(6, 8, 10)),
+            correction("C", 3, iv(7, 8, 10)),
+            original,
+        ];
+        let current = aggregate_tested_recovery(&ids, &rows).unwrap();
+        assert_eq!(current.recovery, iv(7, 8, 10));
+        assert_eq!(current.anchors, [anchor("A"), anchor("B"), anchor("C")]);
+        assert_eq!(current.canonical_origin_count, 1);
+        rows[0].relation_status = RelationStatus::ProposedAssertion;
+        rows[1].relation_status = RelationStatus::ProposedAssertion;
+        let proposed = aggregate_tested_recovery(&ids, &rows).unwrap();
+        assert_eq!(proposed.recovery, iv(4, 9, 10));
+        assert_eq!(proposed.canonical_origin_count, 3);
+        assert_eq!(proposed.anchors, current.anchors);
+    }
+
+    #[test]
+    fn same_sample_replicates_contribute_their_full_hull_and_sources() {
+        let ids = BTreeSet::from(["A".to_owned()]);
+        let replicate = OriginRelation::TechnicalReplicate {
+            sample_id: BatchGroupId::parse("prep-1").unwrap(),
+        };
+        let mut rows = [
+            sample("A", "first", replicate.clone(), iv(8, 9, 10), 1),
+            sample("B", "second", replicate, iv(4, 7, 10), 2),
+            sample(
+                "C",
+                "unrelated",
+                OriginRelation::NewObservation,
+                iv(0, 1, 1),
+                3,
+            ),
+        ];
+        rows[1].evidence_class = EvidenceClass::Assumed;
+        for _ in 0..2 {
+            let got = aggregate_tested_recovery(&ids, &rows).unwrap();
+            assert_eq!(got.recovery, iv(4, 9, 10));
+            assert_eq!(got.evidence, EvidenceClass::Assumed);
+            assert_eq!(got.raw_sample_count, 2);
+            assert_eq!(got.canonical_origin_count, 1);
+            assert_eq!(got.anchors, [anchor("A"), anchor("B")]);
+            rows.reverse();
+        }
     }
 
     #[test]
