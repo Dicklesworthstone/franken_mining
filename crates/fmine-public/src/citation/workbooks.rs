@@ -31,6 +31,7 @@ pub(super) struct RegisteredCatalog<'a> {
     pub workbooks: BTreeSet<&'a str>,
     pub documents: BTreeMap<&'a str, (&'a str, u64, u64)>,
     pub recovery: Option<Json>,
+    pub source_cutoffs: Option<Option<Json>>,
     pub headlines: Option<Agreement>,
     pub checked_quotes: BTreeSet<String>,
 }
@@ -278,17 +279,40 @@ impl WorkbookCitationAudit {
                 }
             }
         }
+        let parse_section = |json: String| {
+            fmine_io::omf::json::parse(json.as_bytes()).map_err(|detail| {
+                Refusal::new(fmine_evidence::RefusalCode::UncitedOutput508, detail)
+            })
+        };
+        if let Some(actual) = payload.get("source_cutoffs") {
+            // DESIGN (bd-oqh9). Cache only the trusted reconstruction, including recipe absence.
+            // Every submitted record must still compare equal, down to the exact fractions and Claims.
+            if catalog.source_cutoffs.is_none() {
+                let readings =
+                    crate::transcribe::load_transcription_report_all_periods(profile, root)?;
+                let appendix =
+                    crate::transcribe::load_cutoff_appendix(root, profile, readings.as_ref())?;
+                catalog.source_cutoffs = Some(
+                    appendix
+                        .map(|a| parse_section(a.report.to_json()))
+                        .transpose()?,
+                );
+            }
+            if catalog.source_cutoffs.as_ref().and_then(Option::as_ref) != Some(actual) {
+                self.findings.push(finding(
+                    &format!("{path}.source_cutoffs"),
+                    "source_cutoffs_mismatch",
+                    "",
+                ));
+            }
+        }
         let expected = &mut catalog.recovery;
         let Some(actual) = payload.get("recovery").filter(|v| !matches!(v, Json::Null)) else {
             return Ok(());
         };
         if expected.is_none() {
             let report = crate::recovery::run_public(root, &profile.issuer, None)?;
-            *expected = Some(
-                fmine_io::omf::json::parse(report.to_json().as_bytes()).map_err(|detail| {
-                    Refusal::new(fmine_evidence::RefusalCode::UncitedOutput508, detail)
-                })?,
-            );
+            *expected = Some(parse_section(report.to_json())?);
         }
         if expected.as_ref() != Some(actual) {
             self.findings.push(finding(

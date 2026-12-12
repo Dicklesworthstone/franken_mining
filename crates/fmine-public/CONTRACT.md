@@ -510,6 +510,11 @@ The public lane of M0 (`fmine assure public`).
     rule, canonical rational or numeric representation, and sorted Claim anchors. It recounts the
     quarter outcomes. Issuer-checked saved JSON and NDJSON also require an exact reconstruction
     of the appendix from registered inputs. A structural check alone cannot establish arithmetic parity.
+  - DESIGN (bd-oqh9). For every submitted `source_cutoffs` section, the issuer citation check
+    rebuilds the technical-report rows from the local cutoff definitions, verified PDFs and
+    all-period readings. Missing recipes, different results and stale Claims fail the comparison.
+    NDJSON reuses the reconstruction and checks every line. Without the section the audit does
+    not load a cutoff registry. Reference arithmetic in `published_cutoffs` remains separate.
 - `key` (BD-332.S2/S3): projects visible AISC arithmetic operands and Mine Stats reads into source-anchored
   `Claim<PublicValue>` values. Subject, period, release, basis, scope, unit and semantic line belong to the key;
   coordinates remain citations. The raw readers and numerical identity ledgers retain their existing behavior.

@@ -198,18 +198,16 @@ impl Fixture {
     }
 
     fn invoke(&self, extra: &[&str]) -> (i32, String) {
+        let mut args = vec!["check", "tables", "--definitions", "cutoffs.toml"];
+        args.extend_from_slice(extra);
+        Self::run(&self.root, &args)
+    }
+
+    fn run(root: &std::path::Path, args: &[&str]) -> (i32, String) {
         let output = Command::new(env!("CARGO_BIN_EXE_fmine"))
-            .args([
-                "check",
-                "tables",
-                "--issuer",
-                "synthetic",
-                "--definitions",
-                "cutoffs.toml",
-            ])
-            .args(extra)
-            .arg("--workspace")
-            .arg(&self.root)
+            .args(args)
+            .args(["--issuer", "synthetic", "--workspace"])
+            .arg(root)
             .output()
             .expect("execute actual fmine binary");
         assert!(
@@ -409,15 +407,7 @@ fn public_assurance_carries_checked_cutoff_rows_and_keeps_bounded_replay() {
     let mut profile = std::fs::read_to_string(&registry).unwrap();
     profile.push_str(&documents);
     std::fs::write(&registry, profile).unwrap();
-    let run = |args: &[&str]| {
-        let output = Command::new(env!("CARGO_BIN_EXE_fmine"))
-            .args(args)
-            .args(["--issuer", "synthetic", "--workspace"])
-            .arg(&f.root)
-            .output()
-            .unwrap();
-        (output.status.code().unwrap(), String::from_utf8(output.stdout).unwrap())
-    };
+    let run = |args: &[&str]| Fixture::run(&f.root, args);
     let public = ["assure", "public", "--json"];
     let historical = ["assure", "public", "--through", "2030Q2", "--json"];
     let (code, original) = run(&public);
@@ -450,11 +440,30 @@ fn public_assurance_carries_checked_cutoff_rows_and_keeps_bounded_replay() {
     assert_eq!(code, 0, "{markdown}");
     assert!(markdown.contains("## Source-bound published cut-offs"));
     assert!(markdown.contains("Mine.pdf"));
-    std::fs::write(f.root.join("saved.json"), output).unwrap();
+    std::fs::write(f.root.join("saved.json"), &output).unwrap();
     let (code, replay) = run(&["assure", "replay", "saved.json", "--json"]);
     assert_eq!(code, 0, "{replay}");
     assert!(replay.contains("\"matches\":true"));
 
+    let audit = ["check", "citations", "saved.json", "--json"];
+    let (code, checked) = run(&audit);
+    assert_eq!(code, 0, "{checked}");
+    let changed = output.replacen(r#""computed":"2.000000""#, r#""computed":"9.000000""#, 1);
+    assert_ne!(output, changed);
+    std::fs::write(f.root.join("changed.json"), &changed).unwrap();
+    let (code, rejected) = run(&["check", "citations", "changed.json", "--json"]);
+    assert_ne!(code, 0, "{rejected}");
+    assert!(rejected.contains("FMINE-REF-508") && rejected.contains("source_cutoffs_mismatch"));
+    let stream = format!("{}\n{}\n", output.trim(), changed.trim());
+    std::fs::write(f.root.join("mixed.ndjson"), stream).unwrap();
+    let (code, mixed) = run(&["check", "citations", "mixed.ndjson", "--ndjson", "--json"]);
+    assert_ne!(code, 0, "{mixed}");
+    assert!(mixed.contains("line[2]:$.payload.source_cutoffs"), "{mixed}");
+    assert!(!mixed.contains("line[1]:$.payload.source_cutoffs"));
+    std::fs::rename(&path, f.root.join("retained.toml")).unwrap();
+    let (code, absent) = run(&audit);
+    assert_ne!(code, 0, "{absent}");
+    assert!(absent.contains("source_cutoffs_mismatch"));
     std::fs::write(&path, "unknown").unwrap();
     let (code, malformed) = run(&public);
     assert_eq!(code, 3, "{malformed}");
@@ -475,6 +484,9 @@ fn public_assurance_carries_checked_cutoff_rows_and_keeps_bounded_replay() {
     assert_eq!(rows.len(), 1);
     assert_eq!(rows[0].get("status").and_then(Json::as_str), Some("refused"));
     assert_eq!(rows[0].get("claims"), Some(&Json::Null));
+    let (code, stale) = run(&audit);
+    assert_ne!(code, 0, "{stale}");
+    assert!(stale.contains("source_cutoffs_mismatch"));
 
     let pdf = f.root.join("documents/Mine.pdf");
     std::fs::write(&pdf, b"altered document bytes").unwrap();
@@ -542,31 +554,9 @@ fn cutoff_cli_as_of_requires_a_date_and_pdf_definitions() {
         output.contains("check tables --as-of requires --definitions and YYYY-MM-DD"),
         "{output}"
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_fmine"))
-        .args([
-            "check",
-            "tables",
-            "--issuer",
-            "synthetic",
-            "--as-of",
-            "2025-03-01",
-            "--json",
-            "--workspace",
-        ])
-        .arg(&fixture.root)
-        .output()
-        .unwrap();
-    assert_eq!(
-        output.status.code(),
-        Some(2),
-        "{}",
-        String::from_utf8_lossy(&output.stdout)
-    );
-    assert!(
-        String::from_utf8(output.stdout)
-            .unwrap()
-            .contains("--definitions")
-    );
+    let (exit, output) = Fixture::run(&fixture.root, &["check", "tables", "--as-of", "2025-03-01", "--json"]);
+    assert_eq!(exit, 2, "{output}");
+    assert!(output.contains("--definitions"), "{output}");
     let (exit, output) = fixture.invoke(&["--through", "2024Q4", "--as-of", "2025-03-01"]);
     assert_eq!(exit, 2, "{output}");
     assert!(

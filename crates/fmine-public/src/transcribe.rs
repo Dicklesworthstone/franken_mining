@@ -15,13 +15,15 @@ use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 
-use fmine_core::hash::sha256;
+use fmine_core::hash::{Digest32, sha256};
 use fmine_evidence::{Refusal, RefusalCode};
+use fmine_metrics::cutoff::source::{self, SourceReport};
 use fmine_numerics::exact_feas::discover::{
     Fit, Printed, TieDiscovery, TieFinding, TieRefusal, discover_tie_conventions,
 };
 use fmine_numerics::exact_feas::{Convention, Rat};
 use fmine_registry::sources::is_date;
+use fmine_registry::table_identities::parse_table_identities;
 use fmine_registry::transcriptions::{
     Accepted, Agreement, Decimal, Locator, Token, agree, agree_all_periods,
     load_optional_transcriptions, load_optional_transcriptions_all_periods,
@@ -60,6 +62,78 @@ pub struct TranscriptionReport {
     pub agreement: Agreement,
     /// `None` when no quantity is printed by two documents; `Err` names why the discovery was refused.
     pub tie: Option<Result<TieOutcome, String>>,
+}
+
+/// The registry and its digest also bind issuance to the recipe used for the calculation.
+pub struct CutoffAppendix {
+    pub registry: String,
+    pub sha256: Digest32,
+    pub report: SourceReport,
+}
+
+/// DESIGN (bd-oqh9). Assurance and saved citations use the same local definitions and
+/// authenticated all-period readings. A submitted document never selects a recipe.
+pub fn load_cutoff_appendix(
+    root: &Path,
+    profile: &IssuerProfile,
+    transcriptions: Option<&TranscriptionReport>,
+) -> Result<Option<CutoffAppendix>, Refusal> {
+    if profile.through.is_some() {
+        return Ok(None);
+    }
+    let registry = format!("registries/cutoff_definitions/{}.toml", profile.issuer);
+    let path = root.join(&registry);
+    if std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(None);
+    }
+    let (text, anchor) = fmine_io::source::read(&path, "cutoff definitions", 4 * 1024 * 1024)?;
+    let refuse = |reason| {
+        Refusal::new(
+            RefusalCode::NotObservable202,
+            format!("{registry}: {reason}"),
+        )
+    };
+    let definitions = parse_table_identities(&text, &profile.issuer, &profile.documents)
+        .map_err(|e| refuse(e.to_string()))?;
+    if definitions.cutoffs.is_empty()
+        || !definitions.identities.is_empty()
+        || !definitions.reserve_rows.is_empty()
+        || !definitions.geo_checks.is_empty()
+    {
+        return Err(refuse(
+            "expected only cutoff and cutoff_input declarations".into(),
+        ));
+    }
+    let mut documents = Vec::new();
+    let mut readings = Vec::new();
+    if let Some(t) = transcriptions {
+        for d in &profile.documents {
+            if t.documents
+                .iter()
+                .any(|verified| verified.file == d.file && verified.sha256 == d.sha256)
+            {
+                documents.push(d.clone());
+            }
+        }
+        let agreement = &t.agreement;
+        // DESIGN. A pending competing locator cannot be ignored when choosing the source operand.
+        for r in &agreement.accepted {
+            if !agreement.single_reader.iter().any(|(loc, _)| {
+                loc.doc == r.locator.doc
+                    && agreement
+                        .rejected_quantities
+                        .get(loc)
+                        .is_none_or(|keys| keys.is_empty() || keys.contains(&r.quantity))
+            }) {
+                readings.push(r.clone());
+            }
+        }
+    }
+    Ok(Some(CutoffAppendix {
+        registry,
+        sha256: Digest32(anchor.artifact_sha256),
+        report: source::assess(&definitions.cutoffs, &readings, &documents),
+    }))
 }
 
 /// Checks the cited documents' bytes, refusing with every missing or altered file named.
