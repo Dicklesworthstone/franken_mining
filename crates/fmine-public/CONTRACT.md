@@ -27,6 +27,11 @@ The public lane of M0 (`fmine assure public`).
   exact arithmetic on the supplied locators. Findings name the submitted JSON path. A match
   establishes the supplied equation and source values within the registry, with membership and
   accounting roles still supplied by the caller.
+  - DESIGN (bd-p45y). Locator sorting in challenge packets preserves equation order by role.
+    Residuals start with the total. Rate intervals start with ounces sold and the numerator.
+    Only canonical AISC operand locations inherit the ledger's exact stored zero behind a dash,
+    including original and comparative identities and their packet operands. Explicit displayed
+    citations still require a numerical display.
   For Barrick's flat 2023–2025 reserve quotations, issuer checks bind the value, page, basis and
   printed qualification to agreed readings of the registered Circular. These PDF quotations do
   not increase the number of verified workbook cells (BD-330.S1).
@@ -702,7 +707,8 @@ The public lane of M0 (`fmine assure public`).
   RateMiss, ShareBasis, ExplanationBasis, DEFAULT_MISSING_FACT, SHARE_MISSING_FACT, RowAnchor, AnchorRule,
   ConsistentBasis, MemberWeighting, WeightedMember, REGION_MISSING_FACT (BD-331.S4),
   ROW_ANCHORS (the seven rows `locate_table` anchors on, BD-339.S4), locate_table,
-  ledger_for_table, rate_holds, rate_range, admitted_rates, KernelIndeterminate, feasible_share,
+  ledger_for_table, rate_holds, rate_range, implied_rate_text (outward-rounded display only), admitted_rates,
+  KernelIndeterminate, feasible_share,
   feasible_share_text, find_share_footnote, find_qtd_sheet, confirm_share_label, reconstruction_holds,
   match_subject, cell_text,
   OneCellCheck, OneCellOutcome, OneCellVerdict, FailGroup, implied_ounces, one_cell_checks, one_cell_verdict}`

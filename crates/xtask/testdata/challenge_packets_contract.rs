@@ -907,6 +907,25 @@ fn barrick_footing_packets_keep_both_vintages_and_known_values() {
                 assert_eq!(operand.sha256, p.operands[&at].sha256);
             }
             assert_eq!(p.findings.iter().filter(|f| f.at == at).count(), 1);
+            let checks: &[_] = match subject {
+                "Kibali" => &[("O21", 868, 81, 70, 72), ("O23", 1086, 81, 89, 91)],
+                "Porgera" => &[("L23", 1079, 12, 13, 12)],
+                _ => unreachable!(),
+            };
+            assert_eq!(p.comparisons.len(), checks.len() * 2);
+            for &(cell, r, q, n, alt) in checks {
+                let c = &p.comparisons[&format!("{file}:Q2 2024!{cell}")];
+                assert_eq!(c.footing, at);
+                assert_eq!(
+                    (c.printed.r, c.printed.q, c.printed.n, c.alternative),
+                    (r, q, n, alt)
+                );
+                assert_eq!(c.rounded_once, [true, subject == "Porgera"]);
+                assert_eq!(c.component_sum, [true, true]);
+                for key in [&c.ounces, &c.rate] {
+                    assert_eq!(p.rate_operands[key].sha256, p.operands[&at].sha256);
+                }
+            }
             let locator = format!("Q2 2024!{total}");
             assert!(p.closing_documents.iter().any(|d| d.document == file
                 && d.locator.as_deref() == Some(locator.as_str())

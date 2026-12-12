@@ -6,7 +6,7 @@ mod tests {
         MinimalCell, MinimalSheet, MinimalStyles, Workbook, build_minimal_xlsx_styled,
     };
 
-    fn arithmetic_source() -> crate::LoadedSource {
+    pub(super) fn arithmetic_source() -> crate::LoadedSource {
         let number = |cell: &str, raw: &str, xf| {
             (
                 cell.into(),
@@ -69,7 +69,7 @@ mod tests {
         .unwrap()
     }
 
-    fn audit_equation(books: &Sources<'_>, object: &Json) -> WorkbookCitationAudit {
+    pub(super) fn audit_equation(books: &Sources<'_>, object: &Json) -> WorkbookCitationAudit {
         let mut audit = WorkbookCitationAudit::default();
         let catalog = RegisteredCatalog {
             workbooks: books.keys().copied().collect(),

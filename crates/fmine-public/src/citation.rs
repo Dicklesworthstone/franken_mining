@@ -232,10 +232,12 @@ pub fn extracted(o: &Operand, sha_of: &dyn Fn(&str) -> String) -> Cited {
 /// and `range_hi` for a rate. None when the state was decided before any arithmetic.
 #[must_use]
 pub fn derived(i: &IdentityInstance) -> Vec<(&'static str, Cited)> {
+    // DESIGN (bd-p45y). Packet presentation sorts by locator. Equations use role order:
+    // the total precedes its subtrahends, and ounces precede the rate numerator.
     let cells = |roles: &[OperandRole]| -> Vec<String> {
-        i.operands
+        roles
             .iter()
-            .filter(|o| roles.contains(&o.role))
+            .flat_map(|role| i.operands.iter().filter(move |o| o.role == *role))
             .map(locator)
             .collect()
     };
@@ -271,7 +273,7 @@ pub fn derived(i: &IdentityInstance) -> Vec<(&'static str, Cited)> {
             } else {
                 counted
             };
-            let mut range_in = cells(&[OperandRole::Numerator, OperandRole::Ounces]);
+            let mut range_in = cells(&[OperandRole::Ounces, OperandRole::Numerator]);
             range_in.extend(
                 k_in.iter()
                     .filter(|c| !range_in.contains(c))

@@ -15,7 +15,8 @@ use fmine_evidence::{Refusal, RefusalCode};
 use fmine_io::xlsx::{CellValue, parse_a1_ref};
 
 use fmine_public::aisc::{
-    self, ExplanationBasis, IdentityInstance, IdentityState, OperandRole, OperandValue,
+    self, Calc, ExplanationBasis, IdentityFamily, IdentityInstance, IdentityState, OperandRole,
+    OperandValue, RateMiss,
 };
 use fmine_public::citation::{self, Cited};
 use fmine_public::consistency::{
@@ -130,6 +131,75 @@ impl PacketKind {
                 "track_record_outcome",
                 "external_quotation_without_packet",
             ],
+        }
+    }
+}
+
+/// INFERENCE (BD-349.S2). Test both candidate numerators independently against one printed
+/// rate. A fit under either construction is never a correction or a joint consistency claim.
+#[derive(Debug, Clone)]
+struct RateComparison {
+    footing: String,
+    rate: String,
+    ounces: String,
+    numerator: String,
+    printed: RateMiss,
+    alternative: i64,
+    summed: Vec<String>,
+    counted: Vec<String>,
+    rounded_once: [bool; 2],
+    component_sum: [bool; 2],
+}
+
+impl RateComparison {
+    fn to_json(&self) -> String {
+        let derived = |v: i64, rule, inputs: &[String]| {
+            Cited::Derived {
+                v: v.to_string(),
+                rule,
+                inputs: inputs.to_vec(),
+            }
+            .to_json()
+        };
+        let fits = |[printed, alternative]: [bool; 2]| {
+            format!(r#"{{"admits_printed":{printed},"admits_alternative":{alternative}}}"#)
+        };
+        format!(
+            "{{\"basis\":\"inference_unscored\",\"footing\":{},\"rate\":{},\"ounces\":{},\
+             \"printed_numerator\":{},\"alternative_numerator\":{},\"numeric_line_count\":{},\
+             \"rounded_once\":{},\"component_sum\":{}}}",
+            js(&self.footing),
+            js(&self.rate),
+            js(&self.ounces),
+            js(&self.numerator),
+            derived(self.alternative, citation::COMPONENT_SUM, &self.summed),
+            derived(self.printed.k, citation::COUNT, &self.counted),
+            fits(self.rounded_once),
+            fits(self.component_sum),
+        )
+    }
+
+    fn write_markdown(&self, out: &mut String) {
+        let RateMiss { n, k, q, r } = self.printed;
+        let _ = writeln!(
+            out,
+            "\n- {} prints {r} USD/oz on {q} koz ({}). The numerator is {}. The alternative replaces the disputed total at {} with its line sum.",
+            md(&self.rate),
+            md(&self.ounces),
+            md(&self.numerator),
+            md(&self.footing)
+        );
+        for (index, amount) in [n, self.alternative].into_iter().enumerate() {
+            let fit = |yes| if yes { "admits" } else { "excludes" };
+            let _ = writeln!(
+                out,
+                "  - {} {amount} million USD. Rounded once {} {} the rate. Component sum ({k} numeric lines) {} {} the rate.",
+                ["Printed", "Alternative"][index],
+                aisc::implied_rate_text(amount, 1, q),
+                fit(self.rounded_once[index]),
+                aisc::implied_rate_text(amount, k, q),
+                fit(self.component_sum[index])
+            );
         }
     }
 }
@@ -253,6 +323,8 @@ pub struct ChallengePacket {
     construction: &'static str,
     findings: Vec<Finding>,
     operands: BTreeMap<String, PacketOperand>,
+    rate_operands: BTreeMap<String, PacketOperand>,
+    comparisons: BTreeMap<String, RateComparison>,
     transcription_evidence: Option<transcription::Evidence>,
     closing_documents: BTreeSet<ClosingDocument>,
 }
@@ -299,6 +371,23 @@ impl ChallengePacket {
     }
 
     fn body_json(&self) -> String {
+        let rates = if self.comparisons.is_empty() {
+            String::new()
+        } else {
+            format!(
+                ",\"other_printed_evidence\":{{\"operands\":[{}],\"rate_comparisons\":[{}]}}",
+                self.rate_operands
+                    .values()
+                    .map(PacketOperand::to_json)
+                    .collect::<Vec<_>>()
+                    .join(","),
+                self.comparisons
+                    .values()
+                    .map(RateComparison::to_json)
+                    .collect::<Vec<_>>()
+                    .join(",")
+            )
+        };
         format!(
             "{{\"schema\":\"fmine.challenge_packet.v1\",\"rules_version\":{},\"issuer\":{},\
              \"lane\":{},\"source_root\":{},\"source_anchor\":{},\"kind\":{},\"subject\":{},\
@@ -307,7 +396,7 @@ impl ChallengePacket {
              \"built_by_role\":\"project:packet-builder\",\"human_check\":null,\"external_use_allowed\":false,\
              \"review_boundary\":{},\"no_affiliation\":{},\"no_claim\":{},\
              \"flags\":{{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}},\
-             \"findings\":[{}],\"operands\":[{}]{}}}",
+             \"findings\":[{}],\"operands\":[{}]{}{rates}}}",
             js(RULES_VERSION),
             js(&self.issuer),
             js(self.lane.as_str()),
@@ -380,7 +469,7 @@ impl ChallengePacket {
                 ));
             }
         }
-        for operand in self.operands.values() {
+        for operand in self.operands.values().chain(self.rate_operands.values()) {
             if operand.at.is_empty()
                 || operand.sha256.len() != 64
                 || !operand.sha256.bytes().all(|b| b.is_ascii_hexdigit())
@@ -470,7 +559,7 @@ impl ChallengePacket {
         } else {
             out.push_str("\nThe ledger states are retained. A joint conflict does not change an identity that was consistent alone.\n\n## Source operands\n\n| Locator | Value or token as printed | Stored text | Role | Claim | SHA-256 |\n| --- | --- | --- | --- | --- | --- |\n");
         }
-        for operand in self.operands.values() {
+        for operand in self.operands.values().chain(self.rate_operands.values()) {
             let claim = operand.claim.as_ref().map_or_else(
                 || "source context; no keyed Claim".to_string(),
                 |c| c.claim.claim_id.to_string(),
@@ -485,6 +574,12 @@ impl ChallengePacket {
                 md(&claim),
                 operand.sha256
             );
+        }
+        if !self.comparisons.is_empty() {
+            out.push_str("\n## Other printed evidence\n\nINFERENCE (unscored). Each comparison uses the same column and release. Rate ranges in USD/oz are rounded outward for display. The exact tests allow half a printed unit on the rate and ounces sold. They do not select a correction.\n");
+            for comparison in self.comparisons.values() {
+                comparison.write_markdown(&mut out);
+            }
         }
         if self.kind == PacketKind::TranscriptionConflict {
             out.push_str("\n## Transcription comparisons\n\nA numeric conflict means that no supported rounding assignment reconciles the agreed point assertions under their registered quantity key. Incompatible unit, basis or period labels instead leave arithmetic comparability unestablished. Transcription and quantity-key corrections remain alternatives; no issuer admission or disclosure status is inferred. Reader agreement is not an independent human review of this packet.\n\n");
@@ -668,6 +763,8 @@ fn packet_for<'a>(
             construction,
             findings: Vec::new(),
             operands: BTreeMap::new(),
+            rate_operands: BTreeMap::new(),
+            comparisons: BTreeMap::new(),
             transcription_evidence: None,
             closing_documents: BTreeSet::new(),
         })
@@ -1241,6 +1338,197 @@ fn add_vintage(
     Ok(())
 }
 
+// FACT (E822, W1 §14). Page references apply to this original quarter's filing only.
+// The packet requests an independent reading. A registry entry supplies no PDF values.
+fn filed_footing_request(
+    report: &PublicAssuranceReport,
+    period: &str,
+    subject: &str,
+    family: IdentityFamily,
+) -> Option<ClosingDocument> {
+    if report.lane != Lane::Public || report.issuer != "barrick" || period != "2024Q2" {
+        return None;
+    }
+    let filing = report
+        .workbook_filings
+        .get("Barrick_Q2_2024_Mine_Stats.xlsx")?;
+    if filing.pdf_sha256 != "3ddfc7dcbc1721f7c54bea7f309979d29972ffbee98348a71644c4edcadcdd24" {
+        return None;
+    }
+    let (row, request) = match (subject, family) {
+        ("Kibali", IdentityFamily::TccFooting) => (
+            "p.64, Kibali, By-product credits",
+            "the original credit sign and cash cost total for comparison with the later workbooks, the partner disclosure and an issuer explanation of the sign",
+        ),
+        ("Porgera", IdentityFamily::AiscFooting) => (
+            "p.63, Porgera, Sustaining capital leases",
+            "the original lease amount and sustaining cost total for comparison with the later workbooks",
+        ),
+        _ => return None,
+    };
+    Some(ClosingDocument {
+        document: "Barrick_Q2_2024_MD-A.pdf".into(),
+        locator: Some(format!(
+            "{row}, three months ended June 2024, SHA-256 {}",
+            filing.pdf_sha256
+        )),
+        would_show: request.into(),
+    })
+}
+
+/// DESIGN (BD-349.S2). Replay only the challenged column from its labelled table. Neither
+/// cost rate needs the ownership adjustment used by the separate cost-of-sales identity.
+fn compare_rates(
+    packet: &mut ChallengePacket,
+    report: &PublicAssuranceReport,
+    footing: &IdentityInstance,
+    anchor: &str,
+) -> Result<(), Refusal> {
+    use IdentityFamily::{AiscFooting, AiscPerOunce, TccFooting, TccPerOunce};
+    let IdentityState::IssuerDiscrepancy(certificate) = &footing.state else {
+        return Ok(());
+    };
+    let sheet = report
+        .sources
+        .iter()
+        .find(|s| s.file_name == footing.file && s.kind == SourceKind::AiscReconciliation)
+        .and_then(|s| s.workbook.sheet(&footing.sheet))
+        .ok_or_else(|| input_refusal(format!("missing reconciliation for {anchor}")))?;
+    let subjects = [&footing.subject];
+    let table = aisc::locate_table(sheet, &subjects)
+        .map_err(unusable)?
+        .ok_or_else(|| unusable(format!("no reconciliation table for {anchor}")))?;
+    let mut column = Vec::new();
+    aisc::ledger_for_table(
+        &footing.file,
+        sheet,
+        &table,
+        &subjects,
+        &BTreeMap::new(),
+        &mut |_, _, _| None,
+        &mut column,
+        &mut Vec::new(),
+    );
+    column.retain(|i| i.column == footing.column);
+    let mut linked = false;
+    for i in &column {
+        let mut matches = report.instances.iter().filter(|j| {
+            j.file == i.file
+                && j.sheet == i.sheet
+                && j.column == i.column
+                && j.subject == i.subject
+                && j.family == i.family
+        });
+        if !matches!(
+            i.family,
+            TccFooting | AiscFooting | TccPerOunce | AiscPerOunce
+        ) {
+            continue;
+        }
+        let same = |j: &IdentityInstance| {
+            let ordered = |item: &IdentityInstance| {
+                let mut operands = item.operands.clone();
+                operands.sort_by_key(|o| (citation::locator(o), o.role.as_str()));
+                operands
+            };
+            i.cell == j.cell && i.calc == j.calc && ordered(i) == ordered(j)
+        };
+        if !matches.next().is_some_and(same) || matches.next().is_some() {
+            return Err(unusable(format!(
+                "ambiguous or changed rate inputs for {anchor}"
+            )));
+        }
+        if i.family == footing.family {
+            let mut state = i.state.clone();
+            if let IdentityState::IssuerDiscrepancy(c) = &mut state {
+                c.line_cells.sort();
+            }
+            if state != footing.state {
+                return Err(unusable(format!(
+                    "changed footing certificate for {anchor}"
+                )));
+            }
+            linked = true;
+        }
+    }
+    if !linked {
+        return Err(unusable(format!("no matching footing for {anchor}")));
+    }
+    let aisc_agrees = column
+        .iter()
+        .any(|i| i.family == AiscFooting && matches!(i.state, IdentityState::Consistent { .. }));
+    for rate in &column {
+        let upstream = match (footing.family, rate.family) {
+            (TccFooting, TccPerOunce) | (AiscFooting, AiscPerOunce) => false,
+            (TccFooting, AiscPerOunce) if aisc_agrees => true,
+            _ => continue,
+        };
+        let Calc::Rate(printed) = rate.calc else {
+            continue;
+        };
+        if matches!(
+            rate.state,
+            IdentityState::Refused { .. } | IdentityState::RefusedAt { .. }
+        ) {
+            continue;
+        }
+        let alternative = printed
+            .n
+            .checked_sub(certificate.residual)
+            .ok_or_else(|| unusable(format!("rate numerator out of range at {anchor}")))?;
+        let test = |k| {
+            let at = |n| {
+                aisc::rate_holds(n, k, printed.q, printed.r, (1, 1))
+                    .map_err(|e| unusable(format!("indeterminate rate test at {anchor} ({})", e.0)))
+            };
+            Ok::<_, Refusal>([at(printed.n)?, at(alternative)?])
+        };
+        let cells = |instance: &IdentityInstance, role| {
+            instance
+                .operands
+                .iter()
+                .filter(|o| o.role == role)
+                .map(citation::locator)
+                .collect::<Vec<_>>()
+        };
+        let one = |role| {
+            cells(rate, role)
+                .pop()
+                .ok_or_else(|| unusable(format!("missing rate operand at {anchor}")))
+        };
+        let counted = cells(rate, OperandRole::Counted);
+        let comparison = RateComparison {
+            footing: anchor.to_string(),
+            rate: one(OperandRole::Rate)?,
+            ounces: one(OperandRole::Ounces)?,
+            numerator: one(OperandRole::Numerator)?,
+            printed,
+            alternative,
+            // Replacing a TCC subtotal in an agreeing AISC footing expands both blocks.
+            // For a disputed AISC subtotal itself, TCC remains the published line.
+            summed: if upstream {
+                counted.clone()
+            } else {
+                cells(footing, OperandRole::Line)
+            },
+            counted,
+            rounded_once: test(1)?,
+            component_sum: test(printed.k)?,
+        };
+        for operand in &rate.operands {
+            let at = citation::locator(operand);
+            if !packet.operands.contains_key(&at) && !packet.rate_operands.contains_key(&at) {
+                let read = read_operand(report, &at, operand.role.as_str(), Some(&operand.value))?;
+                packet.rate_operands.insert(at, read);
+            }
+        }
+        packet
+            .comparisons
+            .insert(comparison.rate.clone(), comparison);
+    }
+    Ok(())
+}
+
 fn add_aisc(
     groups: &mut BTreeMap<GroupKey, ChallengePacket>,
     report: &PublicAssuranceReport,
@@ -1301,6 +1589,13 @@ fn add_aisc(
     let anchor = format!("{}:{}!{}", instance.file, instance.sheet, instance.cell);
     if !packet.operands.contains_key(&anchor) {
         add_operand(packet, read_operand(report, &anchor, "anchor", None)?)?;
+    }
+    compare_rates(packet, report, &instance, &anchor)?;
+    if kind == PacketKind::FootingDiscrepancy
+        && let Some(request) =
+            filed_footing_request(report, &period, &instance.subject, instance.family)
+    {
+        packet.closing_documents.insert(request);
     }
     packet.closing_documents.insert(ClosingDocument {
         document,
@@ -1534,5 +1829,182 @@ fn add_component(
 }
 
 #[cfg(test)]
-#[path = "../../xtask/testdata/challenge_packets_contract.rs"]
-mod tests;
+mod tests {
+    include!("../../xtask/testdata/challenge_packets_contract.rs");
+
+    #[test]
+    #[ignore = "requires the registered public workbook corpus"]
+    fn barrick_challenge_export_replays_every_citation_and_rejects_a_changed_sum() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let report = fmine_public::run_barrick_m0_assurance(&root).unwrap();
+        let json = crate::challenge_envelope(&report).unwrap().to_json();
+        let profile = fmine_public::sources::load_issuer_profile(&root, "barrick").unwrap();
+        let clean = citation::audit_workbook_citations(&json, profile.clone(), &root).unwrap();
+        assert_eq!(clean.workbooks.len(), report.sources.len());
+        assert!(clean.matching_cell_values > 0 && clean.matching_derivations > 0);
+        assert_eq!(
+            clean.findings.first(),
+            None,
+            "{} findings",
+            clean.findings.len()
+        );
+        let changed = json.replacen(
+            r#""alternative_numerator":{"v":91,"#,
+            r#""alternative_numerator":{"v":90,"#,
+            1,
+        );
+        assert_ne!(json, changed);
+        let audit = citation::audit_workbook_citations(&changed, profile, &root).unwrap();
+        assert_eq!(audit.findings.len(), 1);
+        assert_eq!(audit.findings[0].kind, "derived_value_mismatch");
+        assert!(audit.findings[0].path.ends_with(".alternative_numerator.v"));
+    }
+
+    #[test]
+    fn closing_rows_are_specific_to_the_original_filed_quarter() {
+        let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let profile = fmine_public::sources::load_issuer_profile(&root, "barrick").unwrap();
+        let mut report = assess(&profile, Lane::Public, vec![]);
+        let kibali = |r: &PublicAssuranceReport| {
+            filed_footing_request(r, "2024Q2", "Kibali", IdentityFamily::TccFooting)
+        };
+        assert!(kibali(&report).is_none());
+        report.workbook_filings = profile.workbook_filings;
+        let request = kibali(&report).unwrap();
+        assert!(
+            request
+                .locator
+                .unwrap()
+                .starts_with("p.64, Kibali, By-product credits")
+        );
+        let porgera =
+            |period| filed_footing_request(&report, period, "Porgera", IdentityFamily::AiscFooting);
+        assert!(
+            porgera("2024Q2")
+                .unwrap()
+                .locator
+                .unwrap()
+                .starts_with("p.63, Porgera, Sustaining capital leases")
+        );
+        assert!(porgera("2025Q2").is_none());
+        report
+            .workbook_filings
+            .get_mut("Barrick_Q2_2024_Mine_Stats.xlsx")
+            .unwrap()
+            .pdf_sha256 = "f".repeat(64);
+        assert!(kibali(&report).is_none());
+    }
+
+    // FACT (E822). Two Q2 2024 comparative columns, reduced to labelled numeric rows.
+    // The invented headers and shifted rows exercise lookup independently of the public files.
+    #[test]
+    fn published_rate_alternatives_depend_on_construction_and_denominator() {
+        let mut profile = synthetic::synthetic_profile();
+        profile.subjects = vec!["Site A".into(), "Site B".into()];
+        profile.reconstructions.clear();
+        let mut cells = vec![
+            ("D2".into(), MinimalCell::Text("Site A".into())),
+            ("F2".into(), MinimalCell::Text("Site B".into())),
+        ];
+        for (i, (label, d, f)) in [
+            ("Cost of sales applicable to gold production", 107, 14),
+            ("Depreciation", -36, -2),
+            ("By-product credits", 1, -1),
+            ("Adjustment A", 0, 0),
+            ("Adjustment B", 0, 0),
+            ("Adjustment C", 0, 0),
+            ("Total cash costs", 70, 11),
+            ("Adjustment D", 0, 0),
+            ("Adjustment E", 0, 0),
+            ("Minesite sustaining", 16, 0),
+            ("Adjustment F", 2, 0),
+            ("Adjustment G", 1, 1),
+            ("Adjustment H", 0, 0),
+            ("All-in sustaining costs", 89, 13),
+            ("Ounces sold", 81, 12),
+            ("Cost of sales per ounce", 1313, 1132),
+            ("Total cash costs per ounce", 868, 941),
+            ("All-in sustaining costs per ounce", 1086, 1079),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let row = i + 7;
+            cells.push((format!("A{row}"), MinimalCell::Text(label.into())));
+            cells.push((format!("D{row}"), MinimalCell::Number(f64::from(d))));
+            cells.push((format!("F{row}"), MinimalCell::Number(f64::from(f))));
+        }
+        let sheet = MinimalSheet {
+            name: "Q2 2030".into(),
+            hidden: false,
+            cells,
+        };
+        let mut source = mine_source("example.xlsx", "2030Q2", vec![sheet]);
+        source.kind = SourceKind::AiscReconciliation;
+        let report = assess(&profile, Lane::Synthetic, vec![source]);
+        let packets = packets_from_report(&report).unwrap();
+        let mut rates = packets
+            .iter()
+            .flat_map(|p| p.comparisons.values())
+            .collect::<Vec<_>>();
+        rates.sort_by_key(|c| c.rate.as_str());
+        assert_eq!(rates.len(), 3);
+        for (c, (n, alt, q, r, k, both)) in rates.iter().zip([
+            (70, 72, 81, 868, 6, false),
+            (89, 91, 81, 1086, 12, false),
+            (13, 12, 12, 1079, 12, true),
+        ]) {
+            assert_eq!(c.printed, RateMiss { n, k, q, r });
+            assert_eq!(c.alternative, alt);
+            assert_eq!(c.rounded_once, [true, both]);
+            assert_eq!(c.component_sum, [true, true]);
+        }
+        assert_eq!(rates[1].summed.len(), 12);
+        assert_eq!(rates[2].summed.len(), 7);
+        let env = crate::challenge_envelope(&report).unwrap();
+        let json = env.to_json();
+        assert!(json.contains("\"alternative_numerator\":{\"v\":91,"));
+        assert_eq!(json.matches("\"basis\":\"inference_unscored\"").count(), 3);
+        assert_eq!(citation::uncited(&json), vec![]);
+        let md = env.rendered_markdown.unwrap();
+        assert!(md.contains("[852.760, 875.777] admits"));
+        assert!(md.contains("[877.300, 900.622] excludes"));
+        assert!(md.contains("example.xlsx"));
+    }
+
+    #[test]
+    fn rate_inputs_and_decisions_are_bound_to_their_own_release() {
+        let mut report = run_synthetic_assurance(&[]).unwrap();
+        let packets = packets_from_report(&report).unwrap();
+        let mut packet = known_packet(&packets).clone();
+        assert_eq!(packet.comparisons.len(), 2);
+        packet.comparisons.values_mut().next().unwrap().rounded_once[0] = false;
+        assert_eq!(packet.validate().unwrap_err().code, "FMINE-REF-505");
+        let rate = report
+            .instances
+            .iter_mut()
+            .find(|i| i.subject == "Site B" && i.family == IdentityFamily::TccPerOunce)
+            .unwrap();
+        let Calc::Rate(ref mut calculation) = rate.calc else {
+            panic!()
+        };
+        calculation.q += 1;
+        assert_eq!(
+            packets_from_report(&report).unwrap_err().code,
+            "FMINE-REF-208"
+        );
+        let two = identity_transition_fixture(&[119, 120, 121]);
+        let packets = packets_from_report(&two).unwrap();
+        let comparisons = packets
+            .iter()
+            .flat_map(|p| p.comparisons.values())
+            .collect::<Vec<_>>();
+        // Both footings disagree in releases 1 and 3. No downstream combination is admissible.
+        assert_eq!(comparisons.len(), 4);
+        for c in comparisons {
+            assert_eq!(c.rate.split(':').next(), c.footing.split(':').next());
+            assert!(!c.rate.starts_with("identity-1."));
+            assert_eq!(c.summed.len(), 2);
+        }
+    }
+}

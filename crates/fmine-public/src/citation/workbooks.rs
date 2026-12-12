@@ -956,11 +956,46 @@ fn is_hidden_scope_exception(path: &str) -> bool {
         .is_some_and(|(index, _)| is_canonical_index(index))
 }
 
+fn indexed_suffix<'a>(path: &'a str, prefix: &str) -> Option<&'a str> {
+    let (index, rest) = path.strip_prefix(prefix)?.split_once(']')?;
+    is_canonical_index(index).then_some(rest)
+}
+
+// DESIGN (bd-p45y). Challenge drafts retain original AISC operands directly and inside
+// each appearance of a transition. An arbitrary descendant of a packet is not an operand.
+fn packet_operand(path: &str) -> bool {
+    if indexed_suffix(path, ".operands[") == Some(".cited")
+        || indexed_suffix(path, ".other_printed_evidence.operands[") == Some(".cited")
+    {
+        return true;
+    }
+    let Some(evidence) =
+        indexed_suffix(path, ".findings[").and_then(|p| p.strip_prefix(".ledger_evidence"))
+    else {
+        return false;
+    };
+    let identity = [
+        ".current.identity",
+        ".previous.identity",
+        ".first_registered.identity",
+    ]
+    .into_iter()
+    .find_map(|prefix| evidence.strip_prefix(prefix))
+    .or_else(|| {
+        indexed_suffix(evidence, ".earliest_registered_assertions[")?.strip_prefix(".identity")
+    })
+    .unwrap_or(evidence);
+    indexed_suffix(identity, ".cited.operands[") == Some("")
+}
+
 fn is_aisc_identity_operand(path: &str) -> bool {
     let path = path
         .strip_prefix("$.payload.")
         .or_else(|| path.strip_prefix("$."))
         .unwrap_or_default();
+    if let Some(packet) = indexed_suffix(path, "packets[") {
+        return packet_operand(packet);
+    }
     [
         "instances[",
         "identity_ledger.exceptions[",
@@ -1046,6 +1081,77 @@ fn compare_cell(
     } else {
         Err(("v", "source_value_mismatch"))
     }
+}
+
+#[test]
+fn packet_operands_replay_stored_zero_only_at_exact_aisc_paths() {
+    let source = tests::arithmetic_source();
+    let books = Sources::from([(source.file_name.as_str(), &source)]);
+    let digest = Digest32(source.workbook.sha256).to_hex();
+    let at = "arithmetic.xlsx:Figures!A6";
+    let citation = fmine_io::omf::json::parse(
+        format!(r#"{{"at":"{at}","sha256":"{digest}","v":0}}"#).as_bytes(),
+    )
+    .unwrap();
+    for path in [
+        "$.packets[0].operands[1].cited",
+        "$.payload.packets[2].other_printed_evidence.operands[0].cited",
+        "$.payload.packets[100].findings[0].ledger_evidence.cited.operands[1]",
+        "$.packets[0].findings[0].ledger_evidence.current.identity.cited.operands[10]",
+        "$.packets[0].findings[0].ledger_evidence.previous.identity.cited.operands[3]",
+        "$.packets[0].findings[1].ledger_evidence.first_registered.identity.cited.operands[0]",
+        "$.packets[0].findings[1].ledger_evidence.earliest_registered_assertions[1].identity.cited.operands[0]",
+    ] {
+        assert_eq!(
+            verify_number(&books, at, &citation, path, "0"),
+            Ok(()),
+            "{path}"
+        );
+        assert_eq!(
+            verify_number(&books, at, &citation, path, "1"),
+            Err(("v", "source_value_mismatch"))
+        );
+        for other in [
+            format!("{path}.other"),
+            path.replace("packets[", "packets[00"),
+            path.replace("operands", "figures"),
+        ] {
+            assert_eq!(
+                verify_number(&books, at, &citation, &other, "0"),
+                Err(("at", "source_displays_token"))
+            );
+        }
+    }
+}
+
+#[test]
+fn packet_order_does_not_reorder_subtraction_or_division() {
+    let mut report = crate::run_synthetic_assurance(&[]).unwrap();
+    let books = report
+        .sources
+        .iter()
+        .map(|s| (s.file_name.as_str(), s))
+        .collect();
+    let mut checked = BTreeSet::new();
+    for instance in &mut report.instances {
+        instance
+            .operands
+            .sort_by_key(|o| (super::locator(o), o.role.as_str()));
+        for (name, cited) in super::derived(instance) {
+            let mut object = fmine_io::omf::json::parse(cited.to_json().as_bytes()).unwrap();
+            if let Json::Object(fields) = &mut object {
+                fields.push(("name".into(), Json::String(name.into())));
+            }
+            let audit = tests::audit_equation(&books, &object);
+            assert_eq!(audit.findings, vec![], "{} {name}", instance.subject);
+            assert_eq!(audit.matching_derivations, 1);
+            checked.insert(name);
+        }
+    }
+    assert_eq!(
+        checked,
+        BTreeSet::from(["component_sum", "residual", "k", "range_lo", "range_hi"])
+    );
 }
 
 include!("../../../xtask/testdata/public_citation_workbooks_unit_tests.rs");

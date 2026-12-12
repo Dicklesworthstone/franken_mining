@@ -2360,6 +2360,12 @@ and a FIFO that must refuse before it can hold a journal lock indefinitely.
   Packet ids bind their content, and `packet_set_sha256` binds the deterministic ordered set separately from
   the unchanged assurance root. `human_check` is null and external use is hardwired false; generation cannot
   manufacture review or identify a culprit from a sign-flip witness or correction alternative.
+  - DESIGN (BD-349.S2). For a disputed footing, `other_printed_evidence` compares each available printed
+    cost rate on ounces sold with the printed numerator and its line-sum alternative. It binds the rate,
+    ounces, both numerators and the counted lines to one release, sheet and subject column. A TCC
+    alternative reaches AISC only through an independently agreeing AISC footing. The exact closed-box
+    tests report rounded-once and component-sum fits separately. Markdown ranges round outward. These
+    are unscored inferences. They change neither the original certificates nor the source state root.
   - Unresolved Mine Stats/AISC vintage changes and ownership or ambiguous-release conflicts also produce
     packets. Each finding retains first registered, immediately previous and current canonical Claims,
     both comparison states and any verified disclosure note. Grouping keeps period, unit, ownership,

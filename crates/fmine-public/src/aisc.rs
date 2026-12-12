@@ -2197,7 +2197,8 @@ fn floor(x: Rat) -> i128 {
 
 /// [`rate_range`] as `[lo, hi]` to three places, rounded outward so the text contains the exact range (display
 /// only).
-pub(crate) fn implied_rate_text(n: i64, k: i64, q: i64) -> String {
+#[must_use]
+pub fn implied_rate_text(n: i64, k: i64, q: i64) -> String {
     let milli = |x: Rat, up: bool| -> Option<String> {
         let thousand = Rat::from_integer(1000);
         let scaled = x.checked_mul(thousand).ok()?;
