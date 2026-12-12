@@ -749,6 +749,110 @@ fn builtin_replay_and_saved_fields_cannot_replace_the_selected_source() {
 }
 
 #[test]
+fn source_selectors_cannot_silently_replace_an_earlier_choice() {
+    let root = workspace();
+    for verb in [
+        &["assure", "public"][..],
+        &["assure", "challenges"],
+        &["report", "public"],
+        &["assure", "replay", "saved.json", "--challenges"],
+    ] {
+        for selection in [
+            &["--issuer", "absent", "--issuer", "synthetic"][..],
+            &[
+                "--issuer",
+                "synthetic",
+                "--through",
+                "2030Q2",
+                "--through",
+                "2030Q1",
+            ],
+            &["--synthetic", "--synthetic"],
+            &["--workspace", ".", "--workspace", ".", "--synthetic"],
+            &["--synthetic", "--workspace", "--challenges"],
+            &["--synthetic", "--workspace", " "],
+        ] {
+            let args = [verb, selection].concat();
+            let error = command(&root, &args);
+            assert_eq!(error.exit_code, 2, "{args:?}");
+        }
+    }
+}
+
+#[test]
+fn challenge_replay_distinguishes_cuts_even_when_the_same_workbooks_qualify() {
+    let root = workspace();
+    let packets = |quarter| {
+        let export = command(
+            &root,
+            &[
+                "assure",
+                "challenges",
+                "--issuer",
+                "synthetic",
+                "--through",
+                quarter,
+            ],
+        );
+        assert_eq!(export.exit_code, 0, "{}", export.to_json());
+        export
+    };
+    let original = packets("2030Q2");
+    let later = packets("2030Q3");
+    assert!(
+        original
+            .rendered_markdown
+            .as_deref()
+            .expect("packet brief")
+            .contains("Through quarter `2030Q2`")
+    );
+    let data = payload(&original);
+    let other = payload(&later);
+    assert_eq!(data.get("sources"), other.get("sources"));
+    assert_eq!(
+        data.get("packet_set_sha256"),
+        other.get("packet_set_sha256")
+    );
+    let saved = original.to_json();
+    let replay_at = |cut| {
+        replay(
+            &root,
+            &saved,
+            &["--challenges", "--issuer", "synthetic", "--through", cut],
+        )
+    };
+    assert_eq!(replay_at("2030Q2").exit_code, 0);
+    expect_mismatch(
+        replay_at("2030Q3"),
+        "$.payload.through",
+        "replayed_value_mismatch",
+    );
+    assert_eq!(data.get("through").and_then(Json::as_str), Some("2030Q2"));
+    assert_eq!(
+        replay(&root, &saved, &["--challenges", "--issuer", "synthetic"]).exit_code,
+        8
+    );
+    let unbounded = command(&root, &["assure", "challenges", "--issuer", "synthetic"]);
+    assert_eq!(unbounded.exit_code, 0);
+    assert!(payload(&unbounded).get("through").is_none());
+    expect_mismatch(
+        replay(
+            &root,
+            &unbounded.to_json(),
+            &[
+                "--challenges",
+                "--issuer",
+                "synthetic",
+                "--through",
+                "2030Q2",
+            ],
+        ),
+        "$.payload.through",
+        "missing_assurance_field",
+    );
+}
+
+#[test]
 fn rejects_malformed_inputs_and_ambiguous_source_selectors() {
     let root = workspace();
     for flags in [

@@ -1396,6 +1396,10 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     A match returns the packet set digest and keeps external use disabled. Table and HTML
     appendices belong to public reports only. A numeric citation check alone cannot verify the
     packet's nonnumeric decisions.
+    DESIGN (bd-qb0n). An explicit quarter is recorded in the challenge envelope's `payload.through`
+    and Markdown. Unbounded exports omit the field. The packet digest covers the array, so two cuts
+    can share that digest and still fail full replay. An older export without a cutoff cannot verify
+    a bounded run. Assurance, challenge and report commands reject repeated source selectors.
   - `check citations <citations.json> [--issuer <issuer>] [--ndjson]` audits a complete assurance envelope,
     a streaming newline-delimited JSON record sequence (`--ndjson`, schema `fmine.citation-check.ndjson.v1`,
     16 MiB per line, unbounded stream length; `NB-4`, `bd-8vsj`), or a

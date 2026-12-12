@@ -1783,12 +1783,18 @@ pub fn parse_args(
             }
             "--workspace" => {
                 i += 1;
-                let val = args.get(i).ok_or("missing value for --workspace")?;
+                let val = args
+                    .get(i)
+                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                    .ok_or("missing value for --workspace")?;
                 workspace = PathBuf::from(val);
             }
             "--issuer" => {
                 i += 1;
-                let val = args.get(i).ok_or("missing value for --issuer")?;
+                let val = args
+                    .get(i)
+                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                    .ok_or("missing value for --issuer")?;
                 issuer = Some(val.clone());
             }
             "--through" => {
@@ -2184,14 +2190,15 @@ pub fn parse_args(
             } else if !matches!(mode, Some("public" | "challenges" | "replay")) {
                 return Err("expected 'fmine assure public', 'assure challenges' or 'assure replay' with an explicit source selector".into());
             }
+            // A producer and its replay must agree on exactly one source selection.
+            for flag in ["--issuer", "--workspace", "--synthetic", "--through"] {
+                if args.iter().filter(|arg| arg.as_str() == flag).count() > 1 {
+                    return Err(format!("{flag} may be supplied only once"));
+                }
+            }
             if definitions.is_some() || html_definitions.is_some() {
                 if synthetic || through.is_some() {
                     return Err("assurance source appendices require --issuer without --synthetic or --through".into());
-                }
-                for flag in ["--issuer", "--workspace", "--synthetic", "--through"] {
-                    if args.iter().filter(|arg| arg.as_str() == flag).count() > 1 {
-                        return Err(format!("{flag} may be supplied only once"));
-                    }
                 }
                 let issuer = issuer.ok_or("assurance source appendices require --issuer")?;
                 if !is_issuer_name(&issuer) || !registry_path(&workspace, &issuer).is_file() {
@@ -2240,13 +2247,6 @@ pub fn parse_args(
                     return Err("assurance source appendices require definitions".into());
                 };
                 return Ok((command, format, workspace));
-            }
-            if replay {
-                for flag in ["--issuer", "--synthetic", "--through", "--workspace"] {
-                    if args.iter().filter(|arg| arg.as_str() == flag).count() > 1 {
-                        return Err(format!("{flag} may be supplied only once"));
-                    }
-                }
             }
             let registered = || registered_issuers(&workspace).join(", ");
             let selected = match (issuer.as_deref(), synthetic) {
@@ -2973,8 +2973,13 @@ fn challenge_envelope(report: &fmine_public::PublicAssuranceReport) -> Result<En
         })
         .collect::<Vec<_>>()
         .join(",");
+    // The same sources can qualify at multiple cuts. Bind the requested quarter
+    // in the envelope while keeping the digest of the packet array independent.
+    let through = report.through.as_deref().map_or_else(String::new, |cut| {
+        format!(r#""through":{},"#, json_string(cut))
+    });
     let payload = format!(
-        "{{\"schema\":\"fmine.challenge_packets.v1\",\"issuer\":\"{}\",\"lane\":\"{}\",\
+        "{{\"schema\":\"fmine.challenge_packets.v1\",\"issuer\":\"{}\",\"lane\":\"{}\",{through}\
          \"source_state_root\":\"{}\",\"packet_set_sha256\":\"{digest}\",\"sources\":[{sources_json}],\"count\":{},\"packets\":{packet_set}}}",
         escape_json(&report.issuer),
         report.lane.as_str(),
@@ -2993,8 +2998,12 @@ fn challenge_envelope(report: &fmine_public::PublicAssuranceReport) -> Result<En
             .collect(),
     );
     env.rendered_markdown = Some(format!(
-        "# Evidence challenge packets\n\n{}\n\nSource state root: `{}`\n\nPacket set SHA-256: `{digest}`\n\n{}",
+        "# Evidence challenge packets\n\n{}\n\n{}Source state root: `{}`\n\nPacket set SHA-256: `{digest}`\n\n{}",
         packet::REVIEW_BOUNDARY,
+        report
+            .through
+            .as_deref()
+            .map_or_else(String::new, |cut| format!("Through quarter `{cut}`\n\n")),
         report.ledger_anchor.state_root.to_hex(),
         packets
             .iter()
