@@ -459,6 +459,53 @@ amount_minor = 50000
 }
 
 #[test]
+fn doctor_counts_require_scoped_distinct_members() {
+    use fmine_public::citation::uncited;
+    let good = r#"{"schema_version":"fmine.env.v1","verb":"doctor","payload":{
+        "budgets":{"present":true,"telemetry_only":true,"crates_checked":2,"total_actual_loc":11,
+        "crate_loc":[{"crate":"one","actual_loc":6},{"crate":"two","actual_loc":5}]},
+        "forecasts":{"present":true,"manifests":2,"manifest_paths":["a/manifest.toml","b/manifest.toml"]}}}"#;
+    let empty = r#"{"schema_version":"fmine.env.v1","verb":"doctor","payload":{
+        "budgets":{"present":false,"telemetry_only":true,"crates_checked":0,"total_actual_loc":0,"crate_loc":[]},
+        "forecasts":{"present":false,"manifests":0,"manifest_paths":[]}}}"#;
+    for clean in [good, empty] {
+        assert_eq!(uncited(clean), []);
+    }
+    for (from, to, path) in [
+        ("loc\":11", "loc\":12", "budgets.total_actual_loc"),
+        ("loc\":6", "loc\":5", "budgets.total_actual_loc"),
+        ("checked\":2", "checked\":1", "budgets.crates_checked"),
+        ("\"two\"", "\"one\"", "budgets.crate_loc[1]"),
+        (
+            "loc\":6",
+            "loc\":18446744073709551615",
+            "budgets.total_actual_loc",
+        ),
+        (
+            "loc\":6",
+            "loc\":6,\"rogue\":9",
+            "budgets.crate_loc[0].rogue",
+        ),
+        ("manifests\":2", "manifests\":3", "forecasts.manifests"),
+        ("b/manifest", "a/manifest", "forecasts.manifest_paths[1]"),
+        ("b/manifest", "../manifest", "forecasts.manifest_paths[1]"),
+        ("manifest_paths", "files", "forecasts.manifest_paths"),
+        ("forecasts", "outside", "outside.manifests"),
+        ("budgets", "outside", "outside.total_actual_loc"),
+        ("doctor", "assure public", "budgets.crate_loc[0].actual_loc"),
+    ] {
+        let findings = uncited(&good.replacen(from, to, 1));
+        assert!(
+            findings
+                .iter()
+                .any(|f| f.path == format!("$.payload.{path}")),
+            "{from}: {findings:?}"
+        );
+    }
+    assert!(!uncited(&empty.replace("manifests\":0", "manifests\":1")).is_empty());
+}
+
+#[test]
 fn assure_public_pre_emission_citation_gate_refuses_injected_uncited_numbers() {
     let root = workspace_root();
     let clean = fmine_cli::execute_command(&fmine_cli::CliCommand::AssureSynthetic, &root);

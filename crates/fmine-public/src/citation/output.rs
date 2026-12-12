@@ -175,6 +175,67 @@ fn is_ledger_state_counts(path: &str) -> bool {
 }
 
 impl<'a> Audit<'a> {
+    // DESIGN (bd-xh5p). Check the two diagnostic populations against their
+    // submitted members. This does not authenticate the host filesystem.
+    fn doctor_population(&mut self, section: &Json, path: &str) {
+        let budgets = path == "$.payload.budgets";
+        let (members, count) = if budgets {
+            ("crate_loc", "crates_checked")
+        } else {
+            ("manifest_paths", "manifests")
+        };
+        let mut seen = BTreeSet::new();
+        let mut total = Some(0u64);
+        let Some(rows) = section.get(members).and_then(Json::as_array) else {
+            self.flag(&format!("{path}.{members}"), "invalid_metadata_value", "");
+            return;
+        };
+        let present = section.get("present");
+        if !(present == Some(&Json::Bool(true))
+            || (rows.is_empty() && present == Some(&Json::Bool(false))))
+            || (budgets && section.get("telemetry_only") != Some(&Json::Bool(true)))
+        {
+            self.flag(&format!("{path}.{members}"), "invalid_metadata_value", "");
+        }
+        for (i, row) in rows.iter().enumerate() {
+            let valid = if budgets {
+                let loc = row.get("actual_loc").and_then(canonical_u64_num);
+                total = total.and_then(|sum| sum.checked_add(loc?));
+                loc.is_some()
+                    && row.get("crate").and_then(Json::as_str).is_some_and(|name| {
+                        !name.is_empty()
+                            && name
+                                .bytes()
+                                .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+                            && seen.insert(name)
+                    })
+            } else {
+                row.as_str().is_some_and(|name| {
+                    name.split('/').next_back() == Some("manifest.toml")
+                        && !name.contains(['\\', ':', '\0'])
+                        && name.split('/').all(|s| !matches!(s, "" | "." | ".."))
+                        && seen.insert(name)
+                })
+            };
+            if !valid {
+                self.flag(
+                    &format!("{path}.{members}[{i}]"),
+                    "invalid_metadata_value",
+                    "",
+                );
+            }
+        }
+        if section.get(count).and_then(canonical_u64_num) != Some(seen.len() as u64) {
+            self.flag(&format!("{path}.{count}"), "count_mismatch", "");
+        }
+        if budgets
+            && (total.is_none()
+                || section.get("total_actual_loc").and_then(canonical_u64_num) != total)
+        {
+            self.flag(&format!("{path}.total_actual_loc"), "count_mismatch", "");
+        }
+    }
+
     fn flag(&mut self, path: &str, kind: &'static str, at: &str) {
         self.findings.push(finding(path, kind, at));
     }
@@ -596,6 +657,11 @@ impl<'a> Audit<'a> {
                 }
             }
             Json::Object(fields) => {
+                if self.verb == Some("doctor")
+                    && matches!(path, "$.payload.budgets" | "$.payload.forecasts")
+                {
+                    self.doctor_population(value, path);
+                }
                 // DESIGN (BD-329.S1): in these state maps, v identifies a refusal count.
                 let has_value = value.get("v").is_some()
                     && !is_ledger_state_counts(path)
@@ -1215,6 +1281,14 @@ impl<'a> Audit<'a> {
     ) -> bool {
         match self.verb {
             Some("doctor") => {
+                if key == "actual_loc"
+                    && parent_path
+                        .strip_prefix("$.payload.budgets.crate_loc[")
+                        .and_then(|s| s.strip_suffix(']'))
+                        .is_some_and(is_canonical_index)
+                {
+                    return canonical_u64_num(field).is_some();
+                }
                 if next == "$.payload.findings_count" {
                     let Some(got) = canonical_u64_num(field) else {
                         return false;
@@ -1235,6 +1309,8 @@ impl<'a> Audit<'a> {
                         | "$.payload.refusals_count"
                         | "$.payload.verbs_count"
                         | "$.payload.budgets.crates_checked"
+                        | "$.payload.budgets.total_actual_loc"
+                        | "$.payload.forecasts.manifests"
                         | "$.payload.lifts.entries"
                         | "$.payload.pins.foundations"
                         | "$.payload.forecasts.rules_files"

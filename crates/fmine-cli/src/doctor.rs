@@ -585,11 +585,11 @@ fn diagnose_budgets(workspace_root: &Path, findings: &mut Vec<String>) -> String
         Ok(s) => s,
         Err(msg) => {
             findings.push(format!("budgets: {msg}"));
-            return "{\"present\":false,\"telemetry_only\":true,\"crates_checked\":0,\"total_actual_loc\":0,\"warn_80_pct\":[],\"over_planned\":[],\"over_ceiling\":[]}"
+            return "{\"present\":false,\"telemetry_only\":true,\"crates_checked\":0,\"total_actual_loc\":0,\"crate_loc\":[],\"warn_80_pct\":[],\"over_planned\":[],\"over_ceiling\":[]}"
                 .to_string();
         }
     };
-    let mut checked = 0usize;
+    let mut crate_loc = Vec::new();
     let mut warn_80 = Vec::new();
     let mut over_planned = Vec::new();
     let mut over_ceiling = Vec::new();
@@ -598,7 +598,11 @@ fn diagnose_budgets(workspace_root: &Path, findings: &mut Vec<String>) -> String
         if !row.crate_dir_exists {
             continue;
         }
-        checked += 1;
+        crate_loc.push(format!(
+            "{{\"crate\":\"{}\",\"actual_loc\":{}}}",
+            escape_json(&row.name),
+            row.actual_loc
+        ));
         if row.over_ceiling {
             over_ceiling.push(format!("\"{}\"", escape_json(&row.name)));
         } else if row.over_planned {
@@ -609,8 +613,10 @@ fn diagnose_budgets(workspace_root: &Path, findings: &mut Vec<String>) -> String
     }
 
     format!(
-        "{{\"present\":true,\"telemetry_only\":true,\"crates_checked\":{checked},\"total_actual_loc\":{},\"warn_80_pct\":[{}],\"over_planned\":[{}],\"over_ceiling\":[{}]}}",
+        "{{\"present\":true,\"telemetry_only\":true,\"crates_checked\":{},\"total_actual_loc\":{},\"crate_loc\":[{}],\"warn_80_pct\":[{}],\"over_planned\":[{}],\"over_ceiling\":[{}]}}",
+        crate_loc.len(),
         scan.total_actual,
+        crate_loc.join(","),
         warn_80.join(","),
         over_planned.join(","),
         over_ceiling.join(",")
@@ -650,24 +656,46 @@ pub(crate) fn diagnose_forecasts(workspace_root: &Path) -> String {
 
 fn diagnose_forecasts_with_findings(workspace_root: &Path, findings: &mut Vec<String>) -> String {
     let dir = workspace_root.join("forecasts");
-    let Ok(entries) = std::fs::read_dir(&dir) else {
-        return "{\"present\":false,\"rules_files\":0,\"tsr_proofs\":0,\"records\":0,\"manifests\":0}"
+    if !dir.is_dir() {
+        return "{\"present\":false,\"rules_files\":0,\"tsr_proofs\":0,\"records\":0,\"manifests\":0,\"manifest_paths\":[]}"
             .to_string();
-    };
+    }
     let mut rules_files = 0usize;
     let mut tsr_proofs = 0usize;
     let mut records = 0usize;
-    let mut manifests = 0usize;
-    let mut stack = vec![dir];
+    let mut manifests = Vec::new();
+    let mut stack = vec![dir.clone()];
     while let Some(cur) = stack.pop() {
         let Ok(rd) = std::fs::read_dir(&cur) else {
+            findings.push(format!(
+                "forecasts: unreadable directory '{}'",
+                cur.display()
+            ));
             continue;
         };
-        for entry in rd.flatten() {
+        for entry in rd {
+            let Ok(entry) = entry else {
+                findings.push(format!(
+                    "forecasts: unreadable entry in '{}'",
+                    cur.display()
+                ));
+                continue;
+            };
             let p = entry.path();
-            if p.is_dir() {
+            let Ok(kind) = entry.file_type() else {
+                findings.push(format!("forecasts: unknown entry type '{}'", p.display()));
+                continue;
+            };
+            if kind.is_dir() {
                 stack.push(p);
-            } else if let Some(name) = p.file_name().and_then(|n| n.to_str()) {
+            } else if kind.is_symlink() {
+                findings.push(format!(
+                    "forecasts: excluded symbolic link '{}'",
+                    p.display()
+                ));
+            } else if kind.is_file()
+                && let Some(name) = p.file_name().and_then(|n| n.to_str())
+            {
                 if name.ends_with(".rules.toml") || name == "rules.toml" {
                     rules_files += 1;
                 } else if name.ends_with(".tsr") {
@@ -675,7 +703,16 @@ fn diagnose_forecasts_with_findings(workspace_root: &Path, findings: &mut Vec<St
                 } else if name == "record.toml" || name == "forecasts.csv" {
                     records += 1;
                 } else if name == "manifest.toml" {
-                    manifests += 1;
+                    let Some(relative) = p.strip_prefix(&dir).ok().and_then(Path::to_str) else {
+                        findings.push("forecasts: manifest path is not representable".to_owned());
+                        continue;
+                    };
+                    let relative = relative.replace(std::path::MAIN_SEPARATOR, "/");
+                    if relative.contains(['\\', ':']) {
+                        findings.push("forecasts: non-portable manifest path".to_owned());
+                        continue;
+                    }
+                    manifests.push(format!("\"{}\"", escape_json(&relative)));
                     match std::fs::read_to_string(&p) {
                         Ok(txt) if !txt.trim().is_empty() => {}
                         Ok(_) => {
@@ -690,9 +727,11 @@ fn diagnose_forecasts_with_findings(workspace_root: &Path, findings: &mut Vec<St
             }
         }
     }
-    let _ = entries;
+    manifests.sort();
     format!(
-        "{{\"present\":true,\"rules_files\":{rules_files},\"tsr_proofs\":{tsr_proofs},\"records\":{records},\"manifests\":{manifests}}}"
+        "{{\"present\":true,\"rules_files\":{rules_files},\"tsr_proofs\":{tsr_proofs},\"records\":{records},\"manifests\":{},\"manifest_paths\":[{}]}}",
+        manifests.len(),
+        manifests.join(",")
     )
 }
 

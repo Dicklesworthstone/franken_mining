@@ -61,9 +61,10 @@ pub const MAX_EVIDENCE_LINKS: usize = 1024;
 ///
 /// Direct struct assembly is disallowed so callers cannot forge an authority claim:
 ///
-/// ```compile_fail
+/// ```compile_fail,E0451
+/// let attempted_claim = true;
 /// let _ = fmine_evidence::NoClaimBoundary {
-///     reserve_disclosure_claim: true,
+///     reserve_disclosure_claim: attempted_claim,
 ///     execution_authorized: false,
 ///     geotechnical_signoff: false,
 ///     regulatory_compliance_claim: false,

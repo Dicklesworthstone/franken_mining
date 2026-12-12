@@ -22,6 +22,10 @@
 //!    id (`FMINE-REF-304`) and discloses the recorded id in `initialize` once configured.
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
+#[path = "pilot/socket.rs"]
+mod socket;
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 mod onu6_e2e {
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
@@ -59,6 +63,35 @@ mod onu6_e2e {
     impl Drop for TempDirGuard {
         fn drop(&mut self) {
             let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn long_socket_paths_are_private_and_isolated() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::os::unix::net::{SocketAddr, UnixListener, UnixStream};
+        let limit = (1..=256)
+            .find(|n| SocketAddr::from_pathname("a".repeat(*n)).is_err())
+            .expect("finite sun_path");
+        let fit = format!("{}é", "a".repeat(limit - 3));
+        assert!(SocketAddr::from_pathname(&fit).is_ok());
+        assert!(SocketAddr::from_pathname(format!("{fit}x")).is_err());
+        let root = std::env::temp_dir().join("é".repeat(limit));
+        let (left, right) = std::thread::scope(|scope| {
+            let other = scope.spawn(|| TempDirGuard(super::socket::private_dir(&root).unwrap()));
+            (
+                TempDirGuard(super::socket::private_dir(&root).unwrap()),
+                other.join().unwrap(),
+            )
+        });
+        assert_ne!(left.0, right.0);
+        let mut listeners = Vec::new();
+        for dir in [&left.0, &right.0] {
+            assert_eq!(dir.metadata().unwrap().permissions().mode() & 0o777, 0o700);
+            let path = dir.join("s");
+            assert!(UnixStream::connect(&path).is_err());
+            listeners.push(UnixListener::bind(&path).unwrap());
+            UnixStream::connect(path).unwrap();
         }
     }
 
@@ -297,19 +330,19 @@ mod onu6_e2e {
         //    - CELL-PILOT-NGM (Venture("NGM")): synthetic cited claim + prompt-injection doc ancestor
         //    - CELL-PILOT-MNPI (Mnpi("W-PILOT-Q4")): embargoed exploration claim
         //    - CELL-PILOT-KIBALI (Venture("KIBALI")): other-venture claim
-        let dir = std::env::temp_dir().join(format!(
-            "fmine_bd_onu6_{}_{}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        fs::create_dir_all(&dir).expect("create temp dir");
+        let fmined_bin = locate_workspace_bin("fmined").expect("build the fmined sibling first");
+        let fmine_bin = locate_workspace_bin("fmine").expect("build the fmine sibling first");
+        eprintln!(
+            "pilot siblings: {} and {}",
+            fmined_bin.display(),
+            fmine_bin.display()
+        );
+        let dir = super::socket::private_dir(&std::env::temp_dir()).expect("private pilot dir");
         let _guard = TempDirGuard(dir.clone());
 
         let ledger_dir = dir.join("pilot_data");
         fs::create_dir_all(&ledger_dir).expect("create pilot_data dir");
-        let sock_path = dir.join("fmined.sock");
+        let sock_path = dir.join("s");
 
         let ngm_cell = "CELL-PILOT-NGM";
         let mnpi_cell = "CELL-PILOT-MNPI";
@@ -456,8 +489,6 @@ mod onu6_e2e {
             server_sock.serve_until_shutdown().expect("serve fmined");
         });
 
-        let fmined_bin = locate_workspace_bin("fmined");
-
         // 2. AC 4: RISK-17 decision id gate refuses startup when omitted.
         let no_r17_cfg = McpServerConfig::pilot_read_only(root.clone(), None)
             .bind_caveated_token(&keyring, &agent_mac, &labels, now_ns)
@@ -466,7 +497,7 @@ mod onu6_e2e {
             catalog.clone(),
             no_r17_cfg,
             InProcessSessionCliExecutor {
-                fmined_bin: fmined_bin.clone(),
+                fmined_bin: Some(fmined_bin.clone()),
             },
         )
         .err()
@@ -488,7 +519,7 @@ mod onu6_e2e {
             catalog.clone(),
             pilot_cfg.clone(),
             InProcessSessionCliExecutor {
-                fmined_bin: fmined_bin.clone(),
+                fmined_bin: Some(fmined_bin.clone()),
             },
         )
         .expect("boot pilot read-only MCP server");
@@ -676,10 +707,8 @@ mod onu6_e2e {
         direct_ngm_argv.push(agent_tok_path.display().to_string());
         direct_ngm_argv.push("--now-ns".to_string());
         direct_ngm_argv.push(now_ns.to_string());
-        if let Some(ref bin) = fmined_bin {
-            direct_ngm_argv.push("--fmined-bin".to_string());
-            direct_ngm_argv.push(bin.display().to_string());
-        }
+        direct_ngm_argv.push("--fmined-bin".to_string());
+        direct_ngm_argv.push(fmined_bin.display().to_string());
         let (direct_ngm_out, direct_ngm_exit) = fmine_cli::run(&direct_ngm_argv, &root);
         assert_eq!(direct_ngm_exit, 0);
         let direct_ngm_env = parse_json(direct_ngm_out.trim()).expect("parse direct ngm json");
@@ -689,12 +718,9 @@ mod onu6_e2e {
             "live fmined MCP claim trace must equal direct CLI byte-for-byte"
         );
 
-        // Also verify live `SubprocessFmineExecutor` against built `fmine` binary if present.
-        if let Some(fmine_bin) = locate_workspace_bin("fmine") {
-            let mut sub_exec = SubprocessFmineExecutor::new(fmine_bin);
-            if let Some(ref bin) = fmined_bin {
-                sub_exec = sub_exec.with_fmined_bin(bin.clone());
-            }
+        // Always compare against the actual CLI subprocess as well.
+        {
+            let sub_exec = SubprocessFmineExecutor::new(fmine_bin).with_fmined_bin(fmined_bin);
             let mcp_sub =
                 McpServer::new(catalog.clone(), pilot_cfg, sub_exec).expect("mcp subprocess");
             let sub_resp = parse_json(

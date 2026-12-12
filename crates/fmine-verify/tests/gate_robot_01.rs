@@ -11,6 +11,10 @@
 //! - Prompt-injection document stays inert JSON data with all four `INV-002` flags `false` (§30.4)
 
 #[cfg(all(unix, not(target_arch = "wasm32")))]
+#[path = "pilot/socket.rs"]
+mod socket;
+
+#[cfg(all(unix, not(target_arch = "wasm32")))]
 mod gate_robot_01 {
     use std::collections::{BTreeMap, BTreeSet};
     use std::fs;
@@ -595,15 +599,9 @@ mod gate_robot_01 {
         //    - CELL-ROBOT-NGM (Venture("NGM")): synthetic cited claim + prompt-injection doc ancestor
         //    - CELL-ROBOT-MNPI (Mnpi("W-ROBOT-Q4")): embargoed drill intercept claim
         //    - CELL-ROBOT-KIBALI (Venture("KIBALI")): other-venture walled valuation claim
-        // A compact name keeps the socket below the macOS limit under the default temp root.
-        let dir = std::env::temp_dir().join(format!(
-            "fm-gr1-{}-{:x}",
-            std::process::id(),
-            std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .map_or(0, |d| d.as_nanos())
-        ));
-        fs::create_dir_all(&dir).expect("create temp dir");
+        let daemon = locate_workspace_bin("fmined").expect("build the fmined sibling first");
+        eprintln!("robot daemon: {}", daemon.display());
+        let dir = super::socket::private_dir(&std::env::temp_dir()).expect("private pilot dir");
         let _guard = TempDirGuard(dir.clone());
 
         let ledger_dir = dir.join("pilot_data");
@@ -754,7 +752,7 @@ mod gate_robot_01 {
         });
 
         let catalog = load_workspace_mcp_catalog(&root).expect("load MCP catalog");
-        let fmined_bin = locate_workspace_bin("fmined");
+        let fmined_bin = Some(daemon);
         let ro_calls = Arc::new(AtomicUsize::new(0));
         let full_calls = Arc::new(AtomicUsize::new(0));
 
