@@ -633,8 +633,25 @@ fn aggregate_tested_recovery(
     // silently replace an original reading or select a parent by insertion order.
     let present_origins: BTreeSet<&OriginId> = relevant.iter().map(|s| &s.origin_id).collect();
     let mut lineage = BTreeMap::new();
-    let mut max_vintage_for_target: BTreeMap<&OriginId, u64> = BTreeMap::new();
+    let mut prep_for_origin = BTreeMap::new();
     for sample in &relevant {
+        if let RelationStatus::Reviewed { reviewer_role } = &sample.relation_status {
+            if reviewer_role.trim().is_empty() {
+                return Err(bad(
+                    RefusalCode::MissingHumanToken304,
+                    format!("missing reviewer role for origin {}", sample.origin_id),
+                ));
+            }
+            if let OriginRelation::TechnicalReplicate { sample_id } = &sample.relation
+                && let Some(prior) = prep_for_origin.insert(&sample.origin_id, sample_id)
+                && prior != sample_id
+            {
+                return Err(bad(
+                    RefusalCode::NoClaimInDomain201,
+                    format!("conflicting preparations for origin {}", sample.origin_id),
+                ));
+            }
+        }
         let edge = match &sample.relation {
             OriginRelation::PublicationCopy { of_origin }
             | OriginRelation::RepeatedReading { of_origin } => Some((of_origin, None)),
@@ -668,19 +685,18 @@ fn aggregate_tested_recovery(
                 ),
             ));
         }
-        if let Some((target, Some(rank))) = reviewed {
-            let latest = max_vintage_for_target.entry(target).or_default();
-            *latest = (*latest).max(rank);
-        }
     }
 
-    // A correction of a copy can close a cycle even if each edge type alone is acyclic.
-    let mut checked = BTreeSet::new();
+    // Resolve copies and corrections together. Competing branches replace the same
+    // original reading, even when the later correction names an intermediate vintage.
+    let mut resolved: BTreeMap<&OriginId, (&OriginId, Option<u64>)> = BTreeMap::new();
+    let mut latest: BTreeMap<&OriginId, u64> = BTreeMap::new();
     for &start in lineage.keys() {
         let mut cur = start;
         let mut seen = BTreeSet::new();
-        while !checked.contains(cur)
-            && let Some(&Some((next, _))) = lineage.get(cur)
+        let mut chain = Vec::new();
+        while !resolved.contains_key(cur)
+            && let Some(&Some((next, rank))) = lineage.get(cur)
         {
             if !seen.insert(cur) {
                 return Err(bad(
@@ -688,9 +704,24 @@ fn aggregate_tested_recovery(
                     format!("cyclic testwork lineage at origin {cur}"),
                 ));
             }
+            chain.push((cur, rank));
             cur = next;
         }
-        checked.extend(seen);
+        let (root, mut prior) = *resolved.entry(cur).or_insert((cur, None));
+        for (origin, rank) in chain.into_iter().rev() {
+            if let Some(rank) = rank {
+                if prior.is_some_and(|p| rank <= p) {
+                    return Err(bad(
+                        RefusalCode::StaleAnchor502,
+                        format!("correction {origin} does not advance its target vintage"),
+                    ));
+                }
+                let newest = latest.entry(root).or_default();
+                *newest = (*newest).max(rank);
+                prior = Some(rank);
+            }
+            resolved.insert(origin, (root, prior));
+        }
     }
 
     let mut canonical_groups: BTreeMap<String, Vec<&TestworkSample>> = BTreeMap::new();
@@ -699,23 +730,23 @@ fn aggregate_tested_recovery(
 
     for sample in &relevant {
         anchors.push(sample.anchor.clone());
-        let inactive = match lineage.get(&sample.origin_id) {
-            Some(Some((_, None))) => true, // Reviewed copy or repeated reading.
-            Some(Some((target, Some(rank)))) => max_vintage_for_target
-                .get(target)
-                .is_some_and(|latest| rank < latest),
-            _ => false,
+        let Some(&(root, rank)) = resolved.get(&sample.origin_id) else {
+            return Err(bad(
+                RefusalCode::NoClaimInDomain201,
+                "unresolved testwork origin",
+            ));
         };
-        if inactive || max_vintage_for_target.contains_key(&sample.origin_id) {
+        let copy = matches!(lineage.get(&sample.origin_id), Some(Some((_, None))));
+        if copy || rank.as_ref() != latest.get(root) {
             deduplicated_copy_count += 1;
             continue;
         }
 
-        let group_key = match (&sample.relation, &sample.relation_status) {
-            (OriginRelation::TechnicalReplicate { sample_id }, RelationStatus::Reviewed { .. }) => {
-                format!("replicate:{}", sample_id.as_str())
-            }
-            _ => format!("origin:{}", sample.origin_id.as_str()),
+        // Equally recent alternatives retain their conservative hull, but cannot
+        // increase the number of tested preparations or independent observations.
+        let group_key = match prep_for_origin.get(root) {
+            Some(sample_id) => format!("replicate:{}", sample_id.as_str()),
+            None => format!("origin:{}", root.as_str()),
         };
         canonical_groups.entry(group_key).or_default().push(sample);
     }
@@ -1209,6 +1240,93 @@ mod tests {
         assert_eq!(proposed.recovery, iv(4, 9, 10));
         assert_eq!(proposed.canonical_origin_count, 3);
         assert_eq!(proposed.anchors, current.anchors);
+    }
+
+    #[test]
+    fn current_recovery_follows_the_newest_branch_and_keeps_its_preparation() {
+        let ids = BTreeSet::from(["first".to_owned()]);
+        let prep = OriginRelation::TechnicalReplicate {
+            sample_id: BatchGroupId::parse("prep").unwrap(),
+        };
+        let correction = |id, target, rank, value| {
+            sample(
+                id,
+                id,
+                OriginRelation::SupersedingPublication {
+                    supersedes: OriginId::parse(target).unwrap(),
+                    vintage_rank: rank,
+                },
+                iv(value, value, 10),
+                10,
+            )
+        };
+        let mut rows = [
+            sample("first", "A", prep.clone(), iv(1, 9, 10), 1),
+            sample("second", "B", prep, iv(7, 7, 10), 2),
+            correction("C", "A", 2, 3),
+            correction("D", "A", 3, 4),
+            correction("E", "C", 4, 8),
+        ];
+        for _ in 0..2 {
+            let got = aggregate_tested_recovery(&ids, &rows).unwrap();
+            assert_eq!(got.recovery, iv(7, 8, 10));
+            assert_eq!(got.canonical_origin_count, 1);
+            assert_eq!(got.anchors.len(), 5);
+            assert_eq!(got.deduplicated_copy_count, 3);
+            rows.reverse();
+        }
+        rows[3] = correction("D", "A", 4, 4);
+        let tied = aggregate_tested_recovery(&ids, &rows).unwrap();
+        assert_eq!(tied.recovery, iv(4, 8, 10));
+        assert_eq!(tied.canonical_origin_count, 1);
+        assert_eq!(tied.deduplicated_copy_count, 2);
+        rows[1].origin_id = rows[0].origin_id.clone();
+        rows[1].relation = OriginRelation::TechnicalReplicate {
+            sample_id: BatchGroupId::parse("other").unwrap(),
+        };
+        assert!(matches!(
+            aggregate_tested_recovery(&ids, &rows),
+            Err(r) if r.code == "FMINE-REF-201"
+        ));
+    }
+
+    #[test]
+    fn empty_review_and_stale_correction_cannot_override_an_observation() {
+        let ids = BTreeSet::from(["A".to_owned()]);
+        let mut rows = [
+            sample("A", "A", OriginRelation::NewObservation, iv(1, 9, 10), 1),
+            sample(
+                "B",
+                "B",
+                OriginRelation::SupersedingPublication {
+                    supersedes: OriginId::parse("A").unwrap(),
+                    vintage_rank: 3,
+                },
+                iv(4, 8, 10),
+                2,
+            ),
+            sample(
+                "C",
+                "C",
+                OriginRelation::SupersedingPublication {
+                    supersedes: OriginId::parse("B").unwrap(),
+                    vintage_rank: 2,
+                },
+                iv(8, 8, 10),
+                3,
+            ),
+        ];
+        assert!(matches!(
+            aggregate_tested_recovery(&ids, &rows),
+            Err(r) if r.code == "FMINE-REF-502"
+        ));
+        rows[1].relation_status = RelationStatus::Reviewed {
+            reviewer_role: "  ".into(),
+        };
+        assert!(matches!(
+            aggregate_tested_recovery(&ids, &rows[..2]),
+            Err(r) if r.code == "FMINE-REF-304"
+        ));
     }
 
     #[test]
