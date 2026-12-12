@@ -451,42 +451,29 @@ fn missing_stale_future_or_uncertain_trust_cannot_authorize_current_reuse() {
     let w = Workspace::new();
     w.issue("report.json", "sponsor", ISSUED, "owner.key", 0);
     let head = w.head().to_hex();
-    let absent_time = w.run(
-        &[
+    let check_untrusted = |pin: Option<&str>, clock: Option<(&str, &str)>, reason: &str| {
+        let mut args = vec![
             "reliance",
             "check",
             "report.json",
             "--journal",
             "reliance.log",
-            "--head",
-            &head,
-        ],
-        0,
-    );
-    status(&absent_time, "unknown", false);
-    assert!(
-        absent_time.contains("trusted_time_unavailable"),
-        "{absent_time}"
-    );
-    let absent_pin = w.run(
-        &[
-            "reliance",
-            "check",
-            "report.json",
-            "--journal",
-            "reliance.log",
-            "--now",
-            CHECKED,
-            "--uncertainty-ns",
-            "1",
-        ],
-        0,
-    );
-    status(&absent_pin, "unknown", false);
-    assert!(
-        absent_pin.contains("trusted_pin_unavailable"),
-        "{absent_pin}"
-    );
+        ];
+        if let Some(pin) = pin {
+            args.extend(["--head", pin]);
+        }
+        if let Some((now, uncertainty)) = clock {
+            args.extend(["--now", now, "--uncertainty-ns", uncertainty]);
+        }
+        let out = w.run(&args, 0);
+        status(&out, "unknown", false);
+        assert!(
+            out.contains(reason),
+            "expected {reason} for {args:?}: {out}"
+        );
+    };
+    check_untrusted(Some(&head), None, "trusted_time_unavailable");
+    check_untrusted(None, Some((CHECKED, "1")), "trusted_pin_unavailable");
 
     for (now, as_of, reason) in [
         (CREATED, None, "future_status_cut_or_clock_rollback"),
@@ -498,45 +485,16 @@ fn missing_stale_future_or_uncertain_trust_cannot_authorize_current_reuse() {
         status(&out, "unknown", false);
         assert!(out.contains(reason), "{out}");
     }
-    let uncertain = w.run(
-        &[
-            "reliance",
-            "check",
-            "report.json",
-            "--journal",
-            "reliance.log",
-            "--head",
-            &head,
-            "--now",
-            CHECKED,
-            "--uncertainty-ns",
-            "3",
-        ],
-        0,
+    check_untrusted(
+        Some(&head),
+        Some((CHECKED, "3")),
+        "clock_uncertainty_exceeds_policy",
     );
-    status(&uncertain, "unknown", false);
-    assert!(
-        uncertain.contains("clock_uncertainty_exceeds_policy"),
-        "{uncertain}"
+    check_untrusted(
+        Some(&Digest32([9; 32]).to_hex()),
+        Some((CHECKED, "1")),
+        "trusted_head_mismatch",
     );
-    let wrong_pin = w.run(
-        &[
-            "reliance",
-            "check",
-            "report.json",
-            "--journal",
-            "reliance.log",
-            "--head",
-            &Digest32([9; 32]).to_hex(),
-            "--now",
-            CHECKED,
-            "--uncertainty-ns",
-            "1",
-        ],
-        0,
-    );
-    status(&wrong_pin, "unknown", false);
-    assert!(wrong_pin.contains("trusted_head_mismatch"), "{wrong_pin}");
     w.export("report.json", "stale-copy.json", "2030-01-01T00:01:02Z", 3);
     assert!(!w.path("stale-copy.json").exists());
 
@@ -562,24 +520,12 @@ fn missing_stale_future_or_uncertain_trust_cannot_authorize_current_reuse() {
         "current",
         true,
     );
-    let stale_pin = w.run(
-        &[
-            "reliance",
-            "check",
-            "report.json",
-            "--journal",
-            "reliance.log",
-            "--head",
-            &head,
-            "--now",
-            "2030-01-01T00:01:04Z",
-            "--uncertainty-ns",
-            "1",
-        ],
-        0,
+    // The old head becomes stale only after the refresh above.
+    check_untrusted(
+        Some(&head),
+        Some(("2030-01-01T00:01:04Z", "1")),
+        "trusted_head_mismatch",
     );
-    status(&stale_pin, "unknown", false);
-    assert!(stale_pin.contains("trusted_head_mismatch"), "{stale_pin}");
 }
 
 #[cfg(target_os = "linux")]
