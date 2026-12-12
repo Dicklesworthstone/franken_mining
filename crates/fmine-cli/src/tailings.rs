@@ -296,8 +296,9 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
     };
 
     let payload = format!(
-        "{{\"schema\":{},\"mode\":{},\"source\":{source_json},\"gistm\":{{\"company_id\":{},\"facility_count\":{},\"requirement_count\":{},\"total_cells\":{},\"resolved_cells\":{},\"unresolved_cells\":{},\"draft_capped_cells\":{},\"resolved_ratio\":{},\"meets_gate_free_01_resolution_bar\":{},\"cells\":[{cells_json}],\"digest_hex\":{}}},\"bbar_tarp\":{bbar_json}}}",
+        "{{\"schema\":{},{},\"mode\":{},\"source\":{source_json},\"gistm\":{{\"company_id\":{},\"facility_count\":{},\"requirement_count\":{},\"total_cells\":{},\"resolved_cells\":{},\"unresolved_cells\":{},\"draft_capped_cells\":{},\"resolved_ratio\":{},\"meets_gate_free_01_resolution_bar\":{},\"cells\":[{cells_json}],\"digest_hex\":{}}},\"bbar_tarp\":{bbar_json}}}",
         js(SCHEMA),
+        crate::authority_fields_json(),
         js(mode),
         js(&matrix_rep.company_id),
         matrix_rep.facility_count,

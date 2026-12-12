@@ -432,6 +432,11 @@ pub enum CliCommand {
 const FLAGS_JSON: &str = "{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\
                           \"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}";
 
+/// Standalone payloads carry the same immutable INV-002 members as their enclosing response.
+fn authority_fields_json() -> &'static str {
+    FLAGS_JSON.trim_matches(['{', '}'])
+}
+
 /// A command worth running next, and why (`next_actions`). An `fmine` command parses with [`parse_args`].
 /// A bundled script command starts with its path relative to the repository root.
 #[derive(Debug, Clone, PartialEq, Eq)]

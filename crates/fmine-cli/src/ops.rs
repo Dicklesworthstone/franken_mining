@@ -696,8 +696,9 @@ pub(super) fn execute_blast(input: &SliceInput, root: &Path) -> Envelope {
         .collect::<Vec<_>>()
         .join(",");
     let payload = format!(
-        "{{\"schema\":{},\"mode\":{},\"source\":{source_json},\"kuz_ram\":{{\"domain_id\":{},\"x50_cm\":{},\"x50_mm\":{},\"uniformity_index_n\":{},\"evidence_class\":{},\"digest_hex\":{}}},\"swebrec\":{{\"p20_mm\":{},\"p50_mm\":{},\"p80_mm\":{},\"passing_curve\":[{curve_json}],\"digest_hex\":{}}},\"ppv_site_law\":{{\"monitor_id\":{},\"sample_count\":{},\"site_constant_k\":{},\"attenuation_beta\":{},\"log_residual_sd\":{},\"r_squared_log\":{}}},\"charge_limit\":{{\"receptor_id\":{},\"policy_standard_label\":{},\"max_charge_per_delay_kg\":{},\"predicted_median_ppv_mm_per_s\":{},\"predicted_upper_ppv_mm_per_s\":{}}}}}",
+        "{{\"schema\":{},{},\"mode\":{},\"source\":{source_json},\"kuz_ram\":{{\"domain_id\":{},\"x50_cm\":{},\"x50_mm\":{},\"uniformity_index_n\":{},\"evidence_class\":{},\"digest_hex\":{}}},\"swebrec\":{{\"p20_mm\":{},\"p50_mm\":{},\"p80_mm\":{},\"passing_curve\":[{curve_json}],\"digest_hex\":{}}},\"ppv_site_law\":{{\"monitor_id\":{},\"sample_count\":{},\"site_constant_k\":{},\"attenuation_beta\":{},\"log_residual_sd\":{},\"r_squared_log\":{}}},\"charge_limit\":{{\"receptor_id\":{},\"policy_standard_label\":{},\"max_charge_per_delay_kg\":{},\"predicted_median_ppv_mm_per_s\":{},\"predicted_upper_ppv_mm_per_s\":{}}}}}",
         js(BLAST_SCHEMA),
+        crate::authority_fields_json(),
         js(mode),
         js(&kr.domain_id),
         fmt_f64(kr.x50_cm.value()),

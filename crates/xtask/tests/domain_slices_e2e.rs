@@ -245,6 +245,16 @@ fn all_11_domain_slices_synthetic_deterministic_and_inv002() {
             "{verb}: missing no_claim line in {out1}"
         );
         assert_inv002_all_false(&out1, verb);
+        if matches!(*verb, "ops blast" | "tailings gistm") {
+            let json = fmine_io::omf::json::parse(out1.as_bytes()).expect("valid JSON");
+            let payload = json.get("payload").expect("domain payload");
+            let flags = json.get("flags").unwrap().as_object().unwrap();
+            assert_eq!(flags.len(), 4);
+            for (name, flag) in flags {
+                assert_eq!(flag.as_bool(), Some(false), "{verb}.{name}");
+                assert_eq!(payload.get(name), Some(flag), "{verb}.{name}");
+            }
+        }
         for needle in *needles {
             assert!(
                 out1.contains(needle),
