@@ -13,8 +13,8 @@ use fmine_public::AssuranceCountFormat;
 use crate::{CliCommand, Envelope, execute_command_with_counts, json_string as js, to_doctor};
 
 pub(super) const VERB: &str = "assure replay";
-pub(super) const USAGE: &str = "assure replay <saved.json> (--issuer <issuer> [--through YYYYQn | --definitions <path> [--table-as-of YYYY-MM-DD] | --html-definitions <path> [--html-as-of YYYY-MM-DD] [--definitions <path> [--table-as-of YYYY-MM-DD]]] | --synthetic)";
-pub(super) const ROBOT_DOCS_JSON: &str = r#"{"command":"assure replay <saved.json> with explicit --issuer or --synthetic and the same optional --through, --definitions/--table-as-of, --html-definitions/--html-as-of selections","schema":"fmine.assurance-replay.v1","input":"Complete successful assure public JSON envelope, at most 256 MiB","selection":"The caller selects the current registry, through quarter or explicit table/HTML definitions and their separate evidence cuts, or the built-in synthetic fixture. Saved metadata cannot select the inputs.","comparison":"Every field must match; JSON whitespace and object order are immaterial, array order and number tokens must match exactly","result":"Both SHA-256 digests, matched anchor and certificate on success. The first differing path accompanies FMINE-REF-505. Missing or altered sources retain their assurance refusal.","scope":"Read-only reproducibility against the current assurance implementation and selected local inputs. No historical registry authentication, independent oracle, or authorization to reuse an issued report."}"#;
+pub(super) const USAGE: &str = "assure replay <saved.json> (--issuer <issuer> [--through YYYYQn | --definitions <path> [--table-as-of YYYY-MM-DD] | --html-definitions <path> [--html-as-of YYYY-MM-DD] [--definitions <path> [--table-as-of YYYY-MM-DD]]] | --synthetic) or assure replay <saved.json> --challenges (--issuer <issuer> [--through YYYYQn] | --synthetic)";
+pub(super) const ROBOT_DOCS_JSON: &str = r#"{"command":"assure replay <saved.json> with explicit --issuer or --synthetic and the same optional --through, --definitions/--table-as-of, --html-definitions/--html-as-of selections","schema":"fmine.assurance-replay.v1","input":"Complete successful assure public JSON envelope, at most 256 MiB","challenges":"Use --challenges for a complete assure challenges JSON envelope with --synthetic or --issuer and optional --through. No table or HTML appendices. A match returns the packet set digest and grants no review or external use.","selection":"The caller selects the current registry, through quarter or explicit table/HTML definitions and their separate evidence cuts, or the built-in synthetic fixture. Saved metadata cannot select the inputs.","comparison":"Every field must match; JSON whitespace and object order are immaterial, array order and number tokens must match exactly","result":"Both SHA-256 digests, matched anchor and certificate on success. The first differing path accompanies FMINE-REF-505. Missing or altered sources retain their assurance refusal.","scope":"Read-only reproducibility against the current assurance implementation and selected local inputs. No historical registry authentication, independent oracle, or authorization to reuse an issued report."}"#;
 
 const NO_CLAIM: &str = "Reproduces the saved public assurance report against the selected local inputs and current implementation. It establishes neither issuer truth, independent numerical agreement, original publication time, historical registry authenticity, nor permission to reuse an issued report. Reference appendices keep their existing evidence limits.";
 // FACT (2026Q3 registered workbook replay): the current complete JSON envelope is 87,646,882 bytes.
@@ -53,8 +53,19 @@ pub(super) fn execute(
     input: &Path,
     issuer: Option<&str>,
     through: Option<&str>,
+    challenges: bool,
     root: &Path,
 ) -> Envelope {
+    if challenges {
+        return execute_selected(
+            input,
+            &CliCommand::AssureChallenges {
+                issuer: issuer.map(str::to_owned),
+                through: through.map(str::to_owned),
+            },
+            root,
+        );
+    }
     let command = match issuer {
         Some(issuer) => CliCommand::AssurePublic {
             issuer: issuer.into(),
@@ -97,7 +108,16 @@ pub(super) fn execute_html(
 }
 
 fn execute_selected(input: &Path, command: &CliCommand, root: &Path) -> Envelope {
+    let challenges = matches!(command, CliCommand::AssureChallenges { .. });
+    let expected_verb = if challenges {
+        "assure challenges"
+    } else {
+        "assure public"
+    };
     let (issuer, through, tables, html) = match command {
+        CliCommand::AssureChallenges { issuer, through } => {
+            (issuer.as_deref(), through.as_deref(), None, None)
+        }
         CliCommand::AssurePublic { issuer, through } => {
             (Some(issuer.as_str()), through.as_deref(), None, None)
         }
@@ -133,12 +153,16 @@ fn execute_selected(input: &Path, command: &CliCommand, root: &Path) -> Envelope
     let saved = match json::parse(&saved_bytes) {
         Ok(saved)
             if saved.get("schema_version").and_then(Json::as_str) == Some("fmine.env.v1")
-                && saved.get("verb").and_then(Json::as_str) == Some("assure public")
+                && saved.get("verb").and_then(Json::as_str) == Some(expected_verb)
                 && saved.get("status").and_then(Json::as_str) == Some("ok") =>
         {
             saved
         }
-        Ok(_) => return invalid("expected a successful fmine.env.v1 assure public envelope"),
+        Ok(_) => {
+            return invalid(&format!(
+                "expected a successful fmine.env.v1 {expected_verb} envelope"
+            ));
+        }
         Err(error) => return invalid(&format!("saved JSON: {error}")),
     };
 
@@ -251,7 +275,21 @@ fn execute_selected(input: &Path, command: &CliCommand, root: &Path) -> Envelope
     }
     // DESIGN (bd-3sbi). Derive scope only after the complete comparison. Neither
     // a saved verdict field nor an equal ledger root can authorize an appendix.
-    if matched && let Some(report) = saved.get("payload") {
+    if challenges {
+        payload.pop();
+        payload.push_str(r#","replayed_verb":"assure challenges","external_use_allowed":false"#);
+        if matched {
+            let digest = saved
+                .get("payload")
+                .and_then(|p| p.get("packet_set_sha256"))
+                .and_then(Json::as_str);
+            let Some(digest) = digest else {
+                return invalid("missing packet set digest");
+            };
+            payload.push_str(&format!(r#","packet_set_sha256":{}"#, js(digest)));
+        }
+        payload.push('}');
+    } else if matched && let Some(report) = saved.get("payload") {
         payload.pop();
         payload.push_str(",\"section_support\":");
         payload.push_str(&section_support(report));
@@ -268,7 +306,11 @@ fn execute_selected(input: &Path, command: &CliCommand, root: &Path) -> Envelope
     } else {
         Envelope::ok(VERB, payload, to_doctor())
     };
-    envelope.no_claim = Some(NO_CLAIM);
+    envelope.no_claim = Some(if challenges {
+        "Replays internal challenge packets against caller-selected inputs. A match does not establish issuer truth, independent review or permission for external use."
+    } else {
+        NO_CLAIM
+    });
     envelope
 }
 

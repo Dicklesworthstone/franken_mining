@@ -206,6 +206,7 @@ pub enum CliCommand {
         input: PathBuf,
         issuer: Option<String>,
         through: Option<String>,
+        challenges: bool,
     },
     /// Replay a complete report including its explicitly selected declared-table appendix.
     AssureReplayTables {
@@ -704,7 +705,7 @@ fn verb_hint(args: &[String]) -> &'static str {
                 loop {
                     match args.get(next).map(String::as_str) {
                         Some("--format" | "--workspace" | "--issuer" | "--through") => next += 2,
-                        Some("--json" | "--synthetic") => next += 1,
+                        Some("--json" | "--synthetic" | "--challenges") => next += 1,
                         Some("challenges") => return "assure challenges",
                         Some("issue") => return "assure issue",
                         Some("replay") => return assure_replay::VERB,
@@ -1732,6 +1733,7 @@ pub fn parse_args(
     let mut explicit_json = false;
     let mut issuer: Option<String> = None;
     let mut synthetic = false;
+    let mut replay_challenges = false;
     let mut through = None;
     let mut site = None;
     let mut price_subject = None;
@@ -1798,6 +1800,8 @@ pub fn parse_args(
                 through = Some(val.clone());
             }
             "--synthetic" => synthetic = true,
+            "--challenges" if !replay_challenges => replay_challenges = true,
+            "--challenges" => return Err("--challenges may be supplied only once".into()),
             "--discover" => discover = true,
             "--quarterly-releases" => quarterly_releases = true,
             "--site" => {
@@ -2033,6 +2037,16 @@ pub fn parse_args(
     }
     if discover && positional[0] != "lint" {
         return Err("--discover requires 'lint'".to_string());
+    }
+    if replay_challenges
+        && (positional[0] != "assure"
+            || positional.get(1).map(String::as_str) != Some("replay")
+            || definitions.is_some()
+            || html_definitions.is_some())
+    {
+        return Err(
+            "--challenges requires 'assure replay' without table or HTML appendices".into(),
+        );
     }
     let assurance_tables = positional[0] == "assure"
         && matches!(
@@ -2290,6 +2304,7 @@ pub fn parse_args(
                     input: PathBuf::from(input),
                     issuer,
                     through,
+                    challenges: replay_challenges,
                 }
             } else if challenges {
                 match selected {
@@ -3232,7 +3247,14 @@ fn execute_command_with_counts(
             input,
             issuer,
             through,
-        } => assure_replay::execute(input, issuer.as_deref(), through.as_deref(), workspace_root),
+            challenges,
+        } => assure_replay::execute(
+            input,
+            issuer.as_deref(),
+            through.as_deref(),
+            *challenges,
+            workspace_root,
+        ),
         CliCommand::AssureReplayTables {
             input,
             issuer,

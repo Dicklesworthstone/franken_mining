@@ -1385,6 +1385,12 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     citations. The review points to unresolved identities, absent company quotations, reserve series
     and individual reference, source and declared-table cut-offs. An input lane cannot grant an
     independent verdict. `gate_verdict` remains null. A changed verdict is a replay mismatch.
+  - DESIGN (bd-j4h4). `assure replay <saved.json> --challenges` requires the same explicit
+    `--issuer` and optional `--through`, or `--synthetic`, used by `assure challenges`. The full
+    envelope must match, including rate verdicts, packet order, review fields and source locators.
+    A match returns the packet set digest and keeps external use disabled. Table and HTML
+    appendices belong to public reports only. A numeric citation check alone cannot verify the
+    packet's nonnumeric decisions.
   - `check citations <citations.json> [--issuer <issuer>] [--ndjson]` audits a complete assurance envelope,
     a streaming newline-delimited JSON record sequence (`--ndjson`, schema `fmine.citation-check.ndjson.v1`,
     16 MiB per line, unbounded stream length; `NB-4`, `bd-8vsj`), or a

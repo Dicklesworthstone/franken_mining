@@ -557,10 +557,83 @@ fn registered_report_replays_with_digests_and_exact_mismatch_paths() {
 }
 
 #[test]
+fn challenge_replay_recomputes_decisions_and_never_supplies_review() {
+    let root = workspace();
+    let export = command(&root, &["assure", "challenges", "--synthetic"]);
+    assert_eq!(export.exit_code, 0, "{}", export.to_json());
+    let data = payload(&export);
+    let packets = data.get("packets").unwrap().as_array().unwrap();
+    let index = packets
+        .iter()
+        .position(|p| p.get("other_printed_evidence").is_some())
+        .expect("synthetic rate dispute");
+    let saved = export.to_json();
+    let selection = ["--challenges", "--synthetic"];
+    let ok = replay(&root, &format!("{saved}\n"), &selection);
+    assert_eq!(ok.exit_code, 0, "{}", ok.to_json());
+    let receipt = payload(&ok);
+    assert_eq!(receipt.get("matches"), Some(&Json::Bool(true)));
+    assert!(receipt.get("section_support").is_none());
+    assert_eq!(
+        receipt.get("external_use_allowed"),
+        Some(&Json::Bool(false))
+    );
+    assert_eq!(
+        receipt.get("packet_set_sha256").and_then(Json::as_str),
+        Some(data.get("packet_set_sha256").unwrap().as_str().unwrap())
+    );
+    for (from, to, path) in [
+        (
+            r#""rounded_once":{"admits_printed":true"#,
+            r#""rounded_once":{"admits_printed":false"#,
+            format!(
+                "$.payload.packets[{index}].other_printed_evidence.rate_comparisons[0].rounded_once.admits_printed"
+            ),
+        ),
+        (
+            r#""external_use_allowed":false"#,
+            r#""external_use_allowed":true"#,
+            "$.payload.packets[0].external_use_allowed".into(),
+        ),
+        (
+            r#""human_check":null"#,
+            r#""human_check":"confirmed""#,
+            "$.payload.packets[0].human_check".into(),
+        ),
+    ] {
+        let edited = saved.replacen(from, to, 1);
+        assert_ne!(edited, saved);
+        let result = replay(&root, &edited, &selection);
+        assert!(payload(&result).get("packet_set_sha256").is_none());
+        expect_mismatch(result, &path, "replayed_value_mismatch");
+    }
+    let public = original(&root, &["--synthetic"]).to_json();
+    for (text, flags) in [
+        (&public, selection.as_slice()),
+        (&saved, &["--synthetic"][..]),
+    ] {
+        let error = replay(&root, text, flags);
+        assert_eq!(error.refusal.unwrap().code, "FMINE-REF-202");
+    }
+}
+
+#[test]
 fn registered_replay_keeps_the_callers_scope_and_checks_selected_workbooks() {
     let root = workspace();
     let selection = ["--issuer", "synthetic", "--through", "2030Q1"];
     let saved = original(&root, &selection).to_json();
+    let mut args = vec!["assure", "challenges"];
+    args.extend(selection);
+    let packets = command(&root, &args);
+    assert_eq!(packets.exit_code, 0, "{}", packets.to_json());
+    let packets = packets.to_json();
+    let mut bounded = vec!["--challenges"];
+    bounded.extend(selection);
+    assert_eq!(replay(&root, &packets, &bounded).exit_code, 0);
+    assert_eq!(
+        replay(&root, &packets, &["--challenges", "--issuer", "synthetic"]).exit_code,
+        8
+    );
     let profile = fmine_public::load_issuer_profile(&root, "synthetic").expect("profile");
     let change = |quarter| {
         let source = profile
@@ -583,6 +656,7 @@ fn registered_replay_keeps_the_callers_scope_and_checks_selected_workbooks() {
     );
     assert_eq!(payload(&latest).get("through"), Some(&Json::Null));
     change("2030Q2");
+    assert_eq!(replay(&root, &packets, &bounded).exit_code, 0);
     assert_eq!(replay(&root, &saved, &selection).exit_code, 0);
     let full_scope = replay(&root, &saved, &["--issuer", "synthetic"]);
     assert_eq!(
@@ -594,6 +668,9 @@ fn registered_replay_keeps_the_callers_scope_and_checks_selected_workbooks() {
     );
 
     change("2030Q1");
+    let refused = replay(&root, &packets, &bounded);
+    assert_eq!(refused.refusal.unwrap().code, "FMINE-REF-505");
+    assert_eq!(refused.payload_json, "null");
     let forged = saved.replacen(r#""through":"2030Q1""#, r#""through":null"#, 1);
     assert_ne!(forged, saved);
     let refused = replay(&root, &forged, &selection);
@@ -674,6 +751,29 @@ fn builtin_replay_and_saved_fields_cannot_replace_the_selected_source() {
 #[test]
 fn rejects_malformed_inputs_and_ambiguous_source_selectors() {
     let root = workspace();
+    for flags in [
+        vec!["--challenges"],
+        vec!["--challenges", "--synthetic", "--challenges"],
+        vec!["--challenges", "--issuer", "absent"],
+        vec![
+            "--challenges",
+            "--issuer",
+            "synthetic",
+            "--definitions",
+            "t",
+        ],
+        vec![
+            "--challenges",
+            "--issuer",
+            "synthetic",
+            "--html-definitions",
+            "h",
+        ],
+    ] {
+        let mut words = vec!["assure", "replay", "saved.json"];
+        words.extend(flags);
+        assert_eq!(command(&root, &words).exit_code, 2, "{words:?}");
+    }
     for words in [
         vec!["assure", "replay", "saved.json"],
         vec!["assure", "replay", "--synthetic"],
