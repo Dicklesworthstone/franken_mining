@@ -152,6 +152,26 @@ fn missing_registered_workbook_changes_doctor_health_until_restored() {
     assert_eq!(check_doctor(root, &[], "\"healthy\":true"), clean);
 }
 
+#[cfg(unix)]
+#[test]
+fn forecast_members_are_relative_sorted_and_do_not_follow_links() {
+    let ws = build_clean_temp_workspace("manifest-members");
+    let root = ws.0.join("forecasts");
+    for name in ["z", "a"] {
+        fs::create_dir_all(root.join(name)).unwrap();
+        fs::write(root.join(name).join("manifest.toml"), "").unwrap();
+    }
+    std::os::unix::fs::symlink(&root, root.join("cycle")).unwrap();
+    let (out, code) = run_doctor(&ws.0, &[]);
+    assert_eq!(code, 0);
+    assert_eq!(run_doctor(&ws.0, &[]).0, out);
+    assert_has(
+        &out,
+        r#""healthy":false|"findings_count":3|"manifests":2,"manifest_paths":["a/manifest.toml","z/manifest.toml"]|excluded symbolic link"#,
+    );
+    assert!(fmine_public::citation::uncited(&out).is_empty());
+}
+
 #[test]
 fn test_doctor_finds_seeded_faults() {
     let guard = build_clean_temp_workspace("seeded");

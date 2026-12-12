@@ -769,6 +769,95 @@ mod tests {
             ),
             ("windows-sys", (&["windows-link"][..], "MIT OR Apache-2.0")),
             ("windows-link", (&[][..], "MIT OR Apache-2.0")),
+            // FACT (bd-fd2z). fmine-fa-bridge enables only zeroize on ed25519-dalek.
+            // Include target-specific backends and proc macros in the all-target bill,
+            // even when the host build selects the serial backend.
+            (
+                "ed25519-dalek",
+                (
+                    &["curve25519-dalek", "ed25519", "sha2", "subtle", "zeroize"][..],
+                    "BSD-3-Clause",
+                ),
+            ),
+            (
+                "curve25519-dalek",
+                (
+                    &[
+                        "cfg-if",
+                        "cpufeatures",
+                        "curve25519-dalek-derive",
+                        "digest",
+                        "fiat-crypto",
+                        "rustc_version",
+                        "subtle",
+                        "zeroize",
+                    ][..],
+                    "BSD-3-Clause",
+                ),
+            ),
+            (
+                "curve25519-dalek-derive",
+                (&["proc-macro2", "quote", "syn"][..], "MIT/Apache-2.0"),
+            ),
+            ("cfg-if", (&[][..], "MIT OR Apache-2.0")),
+            ("cpufeatures", (&["libc"][..], "MIT OR Apache-2.0")),
+            (
+                "fiat-crypto",
+                (&[][..], "MIT OR Apache-2.0 OR BSD-1-Clause"),
+            ),
+            ("rustc_version", (&["semver"][..], "MIT OR Apache-2.0")),
+            ("semver", (&[][..], "MIT OR Apache-2.0")),
+            ("subtle", (&[][..], "BSD-3-Clause")),
+            ("zeroize", (&[][..], "Apache-2.0 OR MIT")),
+            ("ed25519", (&["signature"][..], "Apache-2.0 OR MIT")),
+            ("signature", (&[][..], "Apache-2.0 OR MIT")),
+            (
+                "sha2",
+                (
+                    &["cfg-if", "cpufeatures", "digest"][..],
+                    "MIT OR Apache-2.0",
+                ),
+            ),
+            (
+                "digest",
+                (&["block-buffer", "crypto-common"][..], "MIT OR Apache-2.0"),
+            ),
+            (
+                "block-buffer",
+                (&["generic-array"][..], "MIT OR Apache-2.0"),
+            ),
+            (
+                "crypto-common",
+                (&["generic-array", "typenum"][..], "MIT OR Apache-2.0"),
+            ),
+            ("generic-array", (&["typenum", "version_check"][..], "MIT")),
+            ("typenum", (&[][..], "MIT OR Apache-2.0")),
+            ("version_check", (&[][..], "MIT/Apache-2.0")),
+            ("proc-macro2", (&["unicode-ident"][..], "MIT OR Apache-2.0")),
+            ("quote", (&["proc-macro2"][..], "MIT OR Apache-2.0")),
+            (
+                "syn",
+                (
+                    &["proc-macro2", "quote", "unicode-ident"][..],
+                    "MIT OR Apache-2.0",
+                ),
+            ),
+            (
+                "unicode-ident",
+                (&[][..], "(MIT OR Apache-2.0) AND Unicode-3.0"),
+            ),
+        ]);
+        // DESIGN. A new manifest edge must not silently select the other version in
+        // the workspace lock. Bind the reviewed crypto stack and ambiguous names.
+        let versions = BTreeMap::from([
+            ("ed25519-dalek", "2.2.0"),
+            ("curve25519-dalek", "4.1.3"),
+            ("block-buffer", "0.10.4"),
+            ("cpufeatures", "0.2.17"),
+            ("crypto-common", "0.1.7"),
+            ("digest", "0.10.7"),
+            ("sha2", "0.10.9"),
+            ("syn", "2.0.119"),
         ]);
         for (&pkg, &(edges, _license)) in &pinned_registry {
             deps.insert(
@@ -818,6 +907,9 @@ mod tests {
             assert_eq!(got, want, "edges of {name}");
         }
         for c in &bom.components {
+            if let Some(version) = versions.get(c.name.as_str()) {
+                assert_eq!(c.version, *version, "reviewed version of {}", c.name);
+            }
             let expected_license = match &c.origin {
                 Origin::Path(_) => "LicenseRef-MIT-OpenAI-Anthropic-Rider",
                 Origin::CratesIo { .. } => pinned_registry

@@ -656,7 +656,11 @@ pub(crate) fn diagnose_forecasts(workspace_root: &Path) -> String {
 
 fn diagnose_forecasts_with_findings(workspace_root: &Path, findings: &mut Vec<String>) -> String {
     let dir = workspace_root.join("forecasts");
-    if !dir.is_dir() {
+    let first_finding = findings.len();
+    if dir.is_symlink() || !dir.is_dir() {
+        if dir.is_symlink() || dir.exists() {
+            findings.push("forecasts: expected a directory without a symbolic link".to_owned());
+        }
         return "{\"present\":false,\"rules_files\":0,\"tsr_proofs\":0,\"records\":0,\"manifests\":0,\"manifest_paths\":[]}"
             .to_string();
     }
@@ -728,6 +732,7 @@ fn diagnose_forecasts_with_findings(workspace_root: &Path, findings: &mut Vec<St
         }
     }
     manifests.sort();
+    findings[first_finding..].sort();
     format!(
         "{{\"present\":true,\"rules_files\":{rules_files},\"tsr_proofs\":{tsr_proofs},\"records\":{records},\"manifests\":{},\"manifest_paths\":[{}]}}",
         manifests.len(),
