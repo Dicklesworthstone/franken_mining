@@ -4,6 +4,13 @@
 # strict NDJSON event, captures a SHA-256-verified CrashPack on failure, and renders summary.md
 # strictly from events.ndjson.
 
+# DESIGN (bd-074). Use file-backed heredocs on macOS. Bash 5.3 blocked in
+# heredoc_write before it launched Python in both self_test.sh and m0_public.sh.
+if [[ "$OSTYPE" == darwin* && -z "${BASH_COMPAT:-}" ]] &&
+    (( BASH_VERSINFO[0] > 5 || (BASH_VERSINFO[0] == 5 && BASH_VERSINFO[1] >= 1) )); then
+    BASH_COMPAT=5.0
+fi
+
 E2E_HARNESS_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 E2E_REPO_ROOT="$(cd "$E2E_HARNESS_DIR/../.." && pwd)"
 E2E_HARNESS_PY="$E2E_HARNESS_DIR/harness.py"

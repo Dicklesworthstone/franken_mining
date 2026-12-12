@@ -17,6 +17,7 @@
 # Usage:
 #   tests/e2e/m0_public.sh --synthetic [--run-dir <dir>]
 #   tests/e2e/m0_public.sh --issuer barrick [--through 2026Q2|2026Q3] [--run-dir <dir>]
+#   Either mode accepts --binary-sha256 HEX to require a nominated build. Otherwise pin the local bytes.
 set -euo pipefail
 
 SELF_DIR="$(cd "$(dirname "$0")" && pwd)"
@@ -28,9 +29,15 @@ ISSUER=""
 THROUGH=""
 OUT_RUN_DIR=""
 STEP_TIMEOUT="120"
+EXPECTED_SHA=""
 
 while [ "$#" -gt 0 ]; do
     case "$1" in
+        --binary-sha256)
+            [ -n "${2:-}" ] || { echo "m0_public.sh: --binary-sha256 requires a value" >&2; exit 2; }
+            EXPECTED_SHA="$2"
+            shift 2
+            ;;
         --synthetic)
             MODE="synthetic"
             ISSUER=""
@@ -91,6 +98,11 @@ if [ -n "$ISSUER" ]; then
 fi
 
 e2e_init "$SUITE_NAME" "$RUN_DIR"
+if [ -z "$EXPECTED_SHA" ]; then
+    EXPECTED_SHA="$(python3 -I -c 'import hashlib, sys
+with open(sys.argv[1], "rb") as f:
+    print(hashlib.file_digest(f, "sha256").hexdigest())' "$E2E_FMINE_BIN")"
+fi
 
 ASSURE_JSON="$SCRATCH/assure_run_1.json"
 CITATION_JSON="$SCRATCH/citation_check.json"
@@ -113,6 +125,7 @@ fi
 # 1. Double-run byte-identical assurance (`GATE-BULL-01` rerun clause)
 # ------------------------------------------------------------------------------
 e2e_step "assure_public_run_1" 0 ok - \
+    --assert-binary-sha256 "$EXPECTED_SHA" \
     --cwd "$E2E_REPO_ROOT" \
     --timeout "$STEP_TIMEOUT" \
     --want-cert 1 \
@@ -121,6 +134,7 @@ e2e_step "assure_public_run_1" 0 ok - \
 RUN1_DIGEST="$E2E_LAST_DIGEST"
 
 e2e_step "assure_public_run_2_rerun" 0 ok - \
+    --assert-binary-sha256 "$EXPECTED_SHA" \
     --cwd "$E2E_REPO_ROOT" \
     --timeout "$STEP_TIMEOUT" \
     --want-cert 1 \
@@ -131,6 +145,7 @@ e2e_step "assure_public_run_2_rerun" 0 ok - \
 # 2. Independent citation check (`BD-329` / `FMINE-REF-508`, uncited == 0)
 # ------------------------------------------------------------------------------
 e2e_step "check_citations" 0 ok - \
+    --assert-binary-sha256 "$EXPECTED_SHA" \
     --cwd "$E2E_REPO_ROOT" \
     --timeout "$STEP_TIMEOUT" \
     --want-cert 0 \
@@ -218,6 +233,7 @@ if [ "$MODE" = "real" ] && [ -n "$THROUGH" ]; then
 fi
 
 e2e_step "refuse_missing_registered_file" 5 refused FMINE-REF-506 \
+    --assert-binary-sha256 "$EXPECTED_SHA" \
     --cwd "$E2E_REPO_ROOT" \
     --timeout "$STEP_TIMEOUT" \
     --want-cert 0 \
@@ -226,6 +242,7 @@ e2e_step "refuse_missing_registered_file" 5 refused FMINE-REF-506 \
     -- "${NEG_ARGS[@]}" --workspace "$MISSING_WS"
 
 e2e_step "refuse_altered_registered_file" 8 refused FMINE-REF-505 \
+    --assert-binary-sha256 "$EXPECTED_SHA" \
     --cwd "$E2E_REPO_ROOT" \
     --timeout "$STEP_TIMEOUT" \
     --want-cert 0 \
@@ -290,6 +307,8 @@ assert alt["exit_code"] == 8 and alt["refusal_code"] == "FMINE-REF-505"
 
 m0 = run_rows[0]
 assert m0 == m0_run_stdout
+assert all(r["binary_sha256"] == m0["binary_sha256"] for r in step_rows)
+assert m0["assurance_sha256"] == s1["digest"]
 assert m0["lane"] == mode
 assert m0["uncited_count"] == 0
 assert len(file_rows) == m0["files_logged"] and len(file_rows) >= 2
@@ -335,6 +354,7 @@ out = {
     "vintage_comparisons_logged": len(cv_rows),
     "uncited_count": m0["uncited_count"],
     "rerun_digest": s1["digest"],
+    "binary_sha256": m0["binary_sha256"],
     "state_root": m0["state_root"],
     "anchor": m0["anchor"],
     "certificate": m0["certificate"],

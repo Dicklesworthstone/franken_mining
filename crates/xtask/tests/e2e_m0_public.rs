@@ -73,4 +73,17 @@ fn test_bd074_m0_public_e2e_synthetic_double_run_citations_and_refusals() {
         stdout.contains("\"uncited_count\":0"),
         "expected uncited_count == 0 in:\n{stdout}"
     );
+    let sha = fmine_core::hash::sha256(&std::fs::read(&fmine_bin).expect("fmine bytes")).to_hex();
+    assert!(stdout.contains(&format!(r#""binary_sha256":"{sha}""#)));
+
+    let wrong = Command::new("bash")
+        .arg(root.join("tests/e2e/m0_public.sh"))
+        .args(["--synthetic", "--binary-sha256", &"0".repeat(64)])
+        .current_dir(&root)
+        .env("FMINE_BIN", &fmine_bin)
+        .output()
+        .expect("exercise rejected binary digest");
+    assert_eq!(wrong.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&wrong.stderr).contains("binary sha256 mismatch"));
+    assert!(wrong.stdout.is_empty());
 }

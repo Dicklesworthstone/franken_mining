@@ -40,7 +40,7 @@ def utc_now() -> str:
     )
 
 
-def load_json_no_dup(path: Path) -> dict[str, Any]:
+def load_json_no_dup(path: Path, digest: str) -> dict[str, Any]:
     def hook(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
         obj: dict[str, Any] = {}
         for k, v in pairs:
@@ -49,7 +49,10 @@ def load_json_no_dup(path: Path) -> dict[str, Any]:
             obj[k] = v
         return obj
 
-    parsed = json.loads(path.read_text(encoding="utf-8"), object_pairs_hook=hook)
+    data = path.read_bytes()
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError(f"{path}: bytes differ from measured step stdout")
+    parsed = json.loads(data.decode("utf-8"), object_pairs_hook=hook)
     if not isinstance(parsed, dict):
         raise ValueError(f"{path}: root JSON value must be an object")
     return parsed
@@ -103,8 +106,16 @@ def main(argv: list[str]) -> int:
 
     run_dir = Path(ns.run_dir)
     log_path = run_dir / "events.ndjson"
-    assure_env = load_json_no_dup(Path(ns.assure_json))
-    citation_env = load_json_no_dup(Path(ns.citation_json))
+    steps = [json.loads(line) for line in log_path.read_text(encoding="utf-8").splitlines()]
+    first, second, citations = steps
+    if [s["step"] for s in steps] != ["assure_public_run_1", "assure_public_run_2_rerun", "check_citations"]:
+        raise ValueError("expected both assurance runs and the citation check")
+    if not all(s["ok"] and s["binary_sha256"] == first["binary_sha256"] for s in steps):
+        raise ValueError("M0 steps require a single successful binary")
+    if first["digest"] != second["digest"]:
+        raise ValueError("assurance run digests differ")
+    assure_env = load_json_no_dup(Path(ns.assure_json), first["digest"])
+    citation_env = load_json_no_dup(Path(ns.citation_json), citations["digest"])
 
     # Validate top-level envelopes & INV-002 no-claim flags.
     for label, env in (("assure", assure_env), ("citation", citation_env)):
@@ -124,6 +135,8 @@ def main(argv: list[str]) -> int:
     cit_payload = citation_env.get("payload")
     if not isinstance(cit_payload, dict):
         raise AssertionError("citation envelope missing object payload")
+    if cit_payload.get("input", {}).get("sha256") != first["digest"]:
+        raise ValueError("citation check covered different assurance bytes")
 
     findings = cit_payload.get("findings")
     if not isinstance(findings, list):
@@ -456,6 +469,8 @@ def main(argv: list[str]) -> int:
     wb_ver = cit_payload.get("workbook_verification")
     run_record = {
         "event": "m0_run",
+        "binary_sha256": first["binary_sha256"],
+        "assurance_sha256": first["digest"],
         "lane": normalized_lane,
         "payload_lane": payload_lane,
         "issuer": payload.get("issuer"),

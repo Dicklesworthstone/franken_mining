@@ -568,6 +568,13 @@ def cmd_run_step(ns: argparse.Namespace) -> int:
     if not binary.is_file():
         print(f"e2e harness error: binary not found: {binary}", file=sys.stderr)
         return 2
+    if ns.assert_binary_sha256 is not None:
+        # DESIGN (bd-074). Hash the same absolute path the step executes, even with --cwd.
+        binary = binary.absolute()
+        binary_sha = sha256_file(binary)
+        if binary_sha != ns.assert_binary_sha256:
+            print(f"e2e harness error: binary sha256 mismatch, measured {binary_sha}", file=sys.stderr)
+            return 2
 
     fmine_args = list(ns.cmd)
     if fmine_args and fmine_args[0] == "--":
@@ -626,6 +633,8 @@ def cmd_run_step(ns: argparse.Namespace) -> int:
         )
         if timed_out:
             problems.insert(0, f"step timed out after {timeout_secs}s")
+        if ns.assert_binary_sha256 is not None and sha256_file(binary) != binary_sha:
+            problems.append("binary sha256 changed during step")
         if ns.assert_stdout_sha256 and stdout_digest != ns.assert_stdout_sha256:
             problems.append(
                 f"stdout sha256 {stdout_digest} != expected {ns.assert_stdout_sha256}"
@@ -711,6 +720,8 @@ def cmd_run_step(ns: argparse.Namespace) -> int:
         "problems": problems,
         "crashpack": crashpack_path,
     }
+    if ns.assert_binary_sha256 is not None:
+        record["binary_sha256"] = binary_sha
     append_ndjson(log_path, record)
 
     if ns.digest_out:
@@ -1111,6 +1122,7 @@ def build_parser() -> argparse.ArgumentParser:
     r.add_argument("--want-refusal", default="-")
     r.add_argument("--want-cert", default=None)
     r.add_argument("--assert-stdout-sha256", default=None)
+    r.add_argument("--assert-binary-sha256", default=None)
     r.add_argument("--digest-out", default=None)
     r.add_argument("--stdout-out", default=None)
     r.add_argument("--git-sha", default=None)
