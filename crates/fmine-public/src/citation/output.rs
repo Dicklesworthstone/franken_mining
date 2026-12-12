@@ -19,6 +19,7 @@ use crate::aisc::IdentityFamily;
 use crate::{HIDDEN_SCOPE, STATE_CODES, js};
 
 mod consistency;
+mod recovery;
 mod summaries;
 
 pub(super) use summaries::parse_share_mismatch_reason;
@@ -97,11 +98,20 @@ pub(super) fn findings_with_verb(
         verb,
         sources: BTreeMap::new(),
         documents: BTreeMap::new(),
+        recovery_values: BTreeSet::new(),
         ms_stats: None,
         vintage_cache: BTreeMap::new(),
         findings: Vec::new(),
     };
     audit.read_sources(path);
+    if let Some(section) = payload.get("recovery").filter(|v| !matches!(v, Json::Null)) {
+        let base = format!("{path}.recovery");
+        if let Some(checked) = recovery::checked_values(section, &base, &audit.sources) {
+            audit.recovery_values = checked;
+        } else {
+            audit.flag(&base, "invalid_recovery_citations", "");
+        }
+    }
     audit.check_identity_groups(path);
     audit.check_construction_counts(path);
     audit.check_diagnostic_counts(path);
@@ -149,6 +159,8 @@ struct Audit<'a> {
     sources: BTreeMap<&'a str, &'a str>,
     /// Escaped document names map to their digest and declared page count.
     documents: BTreeMap<String, (&'a str, u64)>,
+    // Only these exact leaf paths have already passed the recovery-specific citation checks.
+    recovery_values: BTreeSet<String>,
     ms_stats: Option<Option<BTreeMap<&'a str, summaries::FileClaimStats>>>,
     vintage_cache: BTreeMap<&'static str, Option<summaries::RecomputedVintages>>,
     findings: Vec<CitationFinding>,
@@ -666,7 +678,7 @@ impl<'a> Audit<'a> {
                 let has_value = value.get("v").is_some()
                     && !is_ledger_state_counts(path)
                     && !summaries::is_mine_stats_ledger_family(path);
-                if has_value {
+                if has_value && !self.recovery_values.contains(path) {
                     self.citation(value, path);
                 }
                 for (key, field) in fields {

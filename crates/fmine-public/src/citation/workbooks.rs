@@ -8,7 +8,7 @@ use fmine_core::Digest32;
 use fmine_evidence::Refusal;
 use fmine_io::omf::json::Json;
 use fmine_io::xlsx::{CellValue, ExtractedCell, Sheet};
-use fmine_registry::transcriptions::Locator;
+use fmine_registry::transcriptions::{Accepted, Agreement, Locator, Token};
 use fmine_units::ExactQty;
 
 use super::output::{
@@ -30,6 +30,9 @@ use crate::sources::{IssuerProfile, SourceKind};
 pub(super) struct RegisteredCatalog<'a> {
     pub workbooks: BTreeSet<&'a str>,
     pub documents: BTreeMap<&'a str, (&'a str, u64, u64)>,
+    pub recovery: Option<Json>,
+    pub headlines: Option<Agreement>,
+    pub checked_quotes: BTreeSet<String>,
 }
 
 /// Files verified by the loader, extracted numbers that match the cell, and structural or workbook findings.
@@ -81,7 +84,7 @@ pub fn audit_workbook_citations(
     } else {
         load_registered_sources(&profile, root)?
     };
-    let catalog = RegisteredCatalog {
+    let mut catalog = RegisteredCatalog {
         workbooks: known_workbooks.iter().map(String::as_str).collect(),
         documents: profile
             .documents
@@ -93,7 +96,9 @@ pub fn audit_workbook_citations(
                 )
             })
             .collect(),
+        ..Default::default()
     };
+    audit.check_sections(value, path, &profile, root, &mut catalog)?;
     let mut registered = Sources::new();
     for source in &books {
         registered.insert(source.file_name.as_str(), source);
@@ -149,7 +154,152 @@ pub(super) fn audit_value_with_loaded(
     audit.findings.dedup();
 }
 
+/// FACT (BD-330.S1). The Circular qualifies the gold headline as approximate.
+/// The rounded GEO headline uses a different basis and a different page.
+fn matches_headline(profile: &IssuerProfile, row: &Json, r: &Accepted) -> Option<bool> {
+    let (page, basis, metal, qualification, prefix, column) = match r.quantity.as_str() {
+        "rr_gold_headline" => (
+            47,
+            "attributable_gold_ex_ad",
+            "gold",
+            "approximate",
+            "close to ",
+            "three-year rolling average, close to (%)",
+        ),
+        "rr_geo_headline" => (
+            48,
+            "attributable_geo_ex_ad",
+            "gold_equivalent_at_reserve_prices",
+            "rounded",
+            "",
+            "past three years, attributable GEO (%)",
+        ),
+        _ => return None,
+    };
+    let doc = profile.documents.iter().find(|d| d.file == r.locator.doc)?;
+    let value = row.get("value")?;
+    let label = row.get("label")?;
+    let filed = row.get("filed_page")?;
+    let Token::Point(point) = r.value else {
+        return None;
+    };
+    let Json::Number(n) = value.get("v")? else {
+        return None;
+    };
+    let at = r.locator.to_string();
+    Some(
+        profile.issuer == "barrick"
+            && doc.file == "Barrick_InformationCircular_2026.pdf"
+            && doc.kind == "information_circular"
+            && r.locator.page == page
+            && r.locator.table == "Non-Financial Performance Measures"
+            && r.locator.row == "Reserve Replacement (net of depletion)"
+            && r.locator.col == column
+            && r.basis == basis
+            && r.unit == "percent"
+            && r.period == "2023-2025"
+            && point.scale == 0
+            && n == &point.mantissa.to_string()
+            && value.as_object()?.len() == 3
+            && value.get("at")?.as_str()? == at
+            && value.get("sha256")?.as_str()? == r.doc_sha256
+            && filed.get("doc_id")?.as_str()? == doc.file
+            && filed.get("at")?.as_str()? == at
+            && filed.get("sha256")?.as_str()? == doc.sha256
+            && filed.get("url")?.as_str()? == doc.url
+            && filed.get("published_at")?.as_str()? == doc.published_at
+            && filed.get("page_or_section")?.as_str()?
+                == format!("p. {} (PDF p. {page})", page - 6)
+            && row.get("evidence")?.as_str()? == "quoted"
+            && row.get("qualification")?.as_str()? == qualification
+            && row.get("as_printed")?.as_str()? == format!("{prefix}{}%", r.token)
+            && label.get("period")?.as_str()? == r.period
+            && label.get("window")?.as_str()? == "three years ended December 31, 2025"
+            && label.get("basis")?.as_str()?
+                == "reserve replacement excluding acquisitions and divestments"
+            && label.get("metal_coverage")?.as_str()? == metal
+            && label.get("denominator")?.as_str()? == "depletion"
+            && label.get("ownership_basis")?.as_str()? == "attributable"
+            && label.get("currency")? == &Json::Null
+            && label.get("unit")?.as_str()? == r.unit,
+    )
+}
+
 impl WorkbookCitationAudit {
+    /// DESIGN (bd-gss5). The assurance appendix is unbounded. Rebuild it from registered
+    /// readings and first-release workbook Claims, never from the submitted fit or digest.
+    pub(super) fn check_sections(
+        &mut self,
+        payload: &Json,
+        path: &str,
+        profile: &IssuerProfile,
+        root: &Path,
+        catalog: &mut RegisteredCatalog<'_>,
+    ) -> Result<(), Refusal> {
+        // DESIGN (BD-330.S1). Cache authenticated inputs across lines, never a previous
+        // record's verdict. Only the exact cited value in a flat quotation is a PDF reading.
+        catalog.checked_quotes.clear();
+        let ids = ["rr_gold_headline", "rr_geo_headline"];
+        for key in ["company_figures", "filed_company_figures"] {
+            let Some(rows) = payload.get(key).and_then(Json::as_array) else {
+                continue;
+            };
+            for (i, row) in rows.iter().enumerate() {
+                let Some(id) = row
+                    .get("id")
+                    .and_then(Json::as_str)
+                    .filter(|id| ids.contains(id))
+                else {
+                    continue;
+                };
+                if catalog.headlines.is_none() {
+                    catalog.headlines = Some(
+                        crate::transcribe::load_transcription_prefixes_for_period(
+                            profile,
+                            root,
+                            &ids,
+                            "2023-2025",
+                            None,
+                        )?
+                        .map(|r| r.agreement)
+                        .unwrap_or_default(),
+                    );
+                }
+                let at = format!("{path}.{key}[{i}].value");
+                if catalog.headlines.as_ref().is_some_and(|a| {
+                    a.is_complete_for_prefix(id)
+                        && a.accepted.iter().any(|r| {
+                            r.quantity == id && matches_headline(profile, row, r) == Some(true)
+                        })
+                }) {
+                    catalog.checked_quotes.insert(at);
+                } else {
+                    self.findings.push(finding(&at, "filed_quote_mismatch", id));
+                }
+            }
+        }
+        let expected = &mut catalog.recovery;
+        let Some(actual) = payload.get("recovery").filter(|v| !matches!(v, Json::Null)) else {
+            return Ok(());
+        };
+        if expected.is_none() {
+            let report = crate::recovery::run_public(root, &profile.issuer, None)?;
+            *expected = Some(
+                fmine_io::omf::json::parse(report.to_json().as_bytes()).map_err(|detail| {
+                    Refusal::new(fmine_evidence::RefusalCode::UncitedOutput508, detail)
+                })?,
+            );
+        }
+        if expected.as_ref() != Some(actual) {
+            self.findings.push(finding(
+                &format!("{path}.recovery"),
+                "recovery_replay_mismatch",
+                "",
+            ));
+        }
+        Ok(())
+    }
+
     /// DESIGN (BD-329.S1). The authenticated workbook determines the visibility of each cited sheet.
     fn check_diagnostic_sheets(&mut self, payload: &Json, path: &str, books: &Sources<'_>) {
         let hidden_records = HIDDEN_COUNTS.map(|(_, population)| population);
@@ -375,7 +525,7 @@ impl WorkbookCitationAudit {
                         let is_declared_pdf = at
                             .split_once(':')
                             .is_some_and(|(file, _)| pdf_docs.contains(&format!("{file}:")));
-                        if !is_declared_pdf {
+                        if !is_declared_pdf && !catalog.checked_quotes.contains(path) {
                             match verify_number(books, at, value, path, submitted) {
                                 Ok(()) => self.matching_cell_values += 1,
                                 Err((field, kind)) => {

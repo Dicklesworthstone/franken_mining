@@ -212,6 +212,102 @@ mod tests {
     const SOLD_LABEL: &str = "Ounces sold - attributable basis (koz)";
     const READERS: &[&str] = &["reader_a", "reader_b"];
 
+    #[test]
+    fn circular_quotes_recheck_the_registered_reading_in_each_saved_record() {
+        use fmine_public::citation::{audit_citations_ndjson_reader, audit_workbook_citations};
+        use std::io::Write;
+        let ws = quotation_workspace("circular", SOLD_HEADER, "1,234", SOLD_LABEL, READERS);
+        let doc = "Barrick_InformationCircular_2026.pdf";
+        let sha = sha256(DECK).to_hex();
+        let url = format!("https://example.invalid/{doc}");
+        std::fs::write(ws.join("docs").join(doc), DECK).unwrap();
+        let append = |path| std::fs::OpenOptions::new().append(true).open(path).unwrap();
+        writeln!(
+            append(registry_path(&ws, "barrick")),
+            r#"
+[[document]]
+file = "{doc}"
+dir = "docs"
+kind = "information_circular"
+url = "{url}"
+url_basis = "W1 table"
+published_at = "2026-04-09"
+published_at_basis = "FACT: invented fixture"
+pages = 50
+bytes = {}
+sha256 = "{sha}""#,
+            DECK.len()
+        )
+        .unwrap();
+        let registry = transcriptions_path(&ws, "barrick");
+        let read = |reader: &str| {
+            writeln!(
+                append(registry.clone()),
+                r#"
+[[entry]]
+doc = "{doc}"
+doc_sha256 = "{sha}"
+page = 47
+table = "Non-Financial Performance Measures"
+row = "Reserve Replacement (net of depletion)"
+col = "three-year rolling average, close to (%)"
+quantity = "rr_gold_headline"
+token = "123"
+unit = "percent"
+basis = "attributable_gold_ex_ad"
+period = "2023-2025"
+reader = "{reader}""#
+            )
+            .unwrap()
+        };
+        read("reader_a");
+        let profile = load_issuer_profile(&ws, "barrick").unwrap();
+        let at = format!(
+            "{doc}:p47:Non-Financial Performance Measures:Reserve Replacement (net of depletion)/three-year rolling average, close to (%25)"
+        );
+        let saved = format!(r#"{{"sources":[],"reserve_replacement":{{"schema":"fmine.reserve-replacement.report.v1","checks":{{"series":[{{"documents":[{{"file":"{doc}","pages":50,"bytes":{},"sha256":"{sha}"}}]}}]}}}},"company_figures":[{{
+            "id":"rr_gold_headline","qualification":"approximate","as_printed":"close to 123%","evidence":"quoted",
+            "value":{{"v":123,"sha256":"{sha}","at":"{at}"}},
+            "label":{{"period":"2023-2025","window":"three years ended December 31, 2025","basis":"reserve replacement excluding acquisitions and divestments","metal_coverage":"gold","denominator":"depletion","ownership_basis":"attributable","currency":null,"unit":"percent"}},
+            "filed_page":{{"at":"{at}","doc_id":"{doc}","sha256":"{sha}","url":"{url}","published_at":"2026-04-09","page_or_section":"p. 41 (PDF p. 47)"}}}}]}}"#, DECK.len()).replace('\n', "");
+        let audit = |s: &str| audit_workbook_citations(s, profile.clone(), &ws).unwrap();
+        assert!(!audit(&saved).findings.is_empty());
+        read("reader_b");
+        let valid = audit(&saved);
+        assert!(valid.findings.is_empty(), "{:?}", valid.findings);
+        assert_eq!(valid.matching_cell_values, 0);
+        let other = saved.replace("company_figures", "filed_company_figures");
+        assert!(audit(&other).findings.is_empty());
+        for (from, to) in [
+            ("123", "126"),
+            ("p47:", "p48:"),
+            ("approximate", "rounded"),
+            ("close to ", ""),
+            ("attributable", "project"),
+            ("p. 41", "p. 42"),
+            ("company_figures", "unrelated"),
+            ("2023-2025", "2022-2024"),
+        ] {
+            let bad = saved.replace(from, to);
+            assert!(!audit(&bad).findings.is_empty(), "{from}");
+            let stream = format!("{saved}\n{bad}\n{other}\n");
+            let result =
+                audit_citations_ndjson_reader(stream.as_bytes(), Some((&profile, &ws))).unwrap();
+            assert_eq!(result.records, 3);
+            assert!(!result.findings.is_empty(), "{from}");
+            assert!(
+                result
+                    .findings
+                    .iter()
+                    .all(|f| f.path.starts_with("line[2]:")),
+                "{:?}",
+                result.findings
+            );
+        }
+        std::fs::write(ws.join("docs").join(doc), FUTURE).unwrap();
+        assert!(audit_workbook_citations(&saved, profile, &ws).is_err());
+    }
+
     fn quote_assurance(ws: &Path, bounded: bool) -> (String, u8) {
         let mut args = vec!["assure", "public", "--issuer", "barrick", "--json"];
         if bounded {

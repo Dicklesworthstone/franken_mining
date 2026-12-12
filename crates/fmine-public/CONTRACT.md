@@ -27,6 +27,9 @@ The public lane of M0 (`fmine assure public`).
   exact arithmetic on the supplied locators. Findings name the submitted JSON path. A match
   establishes the supplied equation and source values within the registry, with membership and
   accounting roles still supplied by the caller.
+  For Barrick's flat 2023–2025 reserve quotations, issuer checks bind the value, page, basis and
+  printed qualification to agreed readings of the registered Circular. These PDF quotations do
+  not increase the number of verified workbook cells (BD-330.S1).
 
 - DESIGN (NB-4, `bd-8vsj`): `citation::{audit_citations_ndjson_reader, StreamCitationAudit, MAX_CITATION_NDJSON_LINE_BYTES}`
   streams newline-delimited JSON records line-by-line (16 MiB/line cap excluding `\r\n`/`\n`, unbounded
@@ -503,6 +506,10 @@ The public lane of M0 (`fmine assure public`).
     Its marginal coefficient bounds and centred prediction bounds are not confidence or prediction intervals.
     The residual sample SD uses `SSE/(n−1)`; the conventional regression residual-error SD uses `SSE/(n−2)`.
     Both have separate names and numerical square-root enclosures at the printed inputs.
+  - DESIGN (bd-gss5). In assurance, the citation gate checks each recovery calculation against its
+    rule, canonical rational or numeric representation, and sorted Claim anchors. It recounts the
+    quarter outcomes. Issuer-checked saved JSON and NDJSON also require an exact reconstruction
+    of the appendix from registered inputs. A structural check alone cannot establish arithmetic parity.
 - `key` (BD-332.S2/S3): projects visible AISC arithmetic operands and Mine Stats reads into source-anchored
   `Claim<PublicValue>` values. Subject, period, release, basis, scope, unit and semantic line belong to the key;
   coordinates remain citations. The raw readers and numerical identity ledgers retain their existing behavior.

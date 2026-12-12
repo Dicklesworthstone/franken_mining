@@ -128,7 +128,7 @@ pub fn audit_citations_ndjson_reader<R: BufRead>(
     let mut out = StreamCitationAudit::default();
     let mut hasher = Blake3::new();
     let mut buf = Vec::new();
-    let catalog = verify
+    let mut catalog = verify
         .map(|(prof, _)| RegisteredCatalog {
             workbooks: prof.sources.iter().map(|s| s.file_name.as_str()).collect(),
             documents: prof
@@ -141,6 +141,7 @@ pub fn audit_citations_ndjson_reader<R: BufRead>(
                     )
                 })
                 .collect(),
+            ..Default::default()
         })
         .unwrap_or_default();
     let mut cache: BTreeMap<String, LoadedSource> = BTreeMap::new();
@@ -207,6 +208,7 @@ pub fn audit_citations_ndjson_reader<R: BufRead>(
                 findings: line_findings,
                 ..WorkbookCitationAudit::default()
             };
+            wb.check_sections(value, path, prof, ws, &mut catalog)?;
             audit_value_with_loaded(value, path, rows, &registered, &catalog, &mut wb);
             out.matching_cell_values = out
                 .matching_cell_values

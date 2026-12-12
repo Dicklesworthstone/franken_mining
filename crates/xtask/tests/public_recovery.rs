@@ -179,6 +179,35 @@ fn assert_parent_definitions(report: &RecoveryReport) {
 }
 
 #[test]
+fn assurance_recovery_checks_rules_counts_and_exact_anchor_sets() {
+    let recovery = recovery::run_synthetic().expect("sample recovery");
+    let source = &recovery.quarters[0].inputs[0];
+    let file = source.locator.split_once(':').expect("workbook").0;
+    let data = format!(
+        r#"{{"issuer":"synthetic","sources":[{{"file":"{file}","sha256":"{}"}}],"recovery":{}}}"#,
+        source.key.reporting_vintage.file_sha256,
+        recovery.to_json()
+    );
+    let audit = fmine_public::citation::uncited;
+    let findings = audit(&data);
+    assert!(findings.is_empty(), "{:?}", findings.first());
+    for (from, to) in [
+        ("recovery.ols_slope", "recovery.ols_intercept"),
+        ("m0-recovery/1", "m0-recovery/0"),
+        (r#""v":"539/155""#, r#""v":"539/0""#),
+        (r#""computed":{"v":1"#, r#""computed":{"v":2"#),
+        (r#""in":["#, r#""in":["out-of-scope.xlsx:s!A1","#),
+        (r#""in":["#, r#""extra":123,"in":["#),
+        ("Synthetic_Recovery.pdf:p1:", "Synthetic_Recovery.pdf:p2:"),
+        (&source.key.reporting_vintage.file_sha256, &"0".repeat(64)),
+    ] {
+        let changed = data.replacen(from, to, 1);
+        assert_ne!(changed, data, "{from}");
+        assert!(!audit(&changed).is_empty(), "{from} -> {to}");
+    }
+}
+
+#[test]
 fn synthetic_exact_models_sources_and_descriptive_output() {
     let report = recovery::run_synthetic().expect("synthetic recovery");
     let fit = &report.fit.value;
@@ -781,6 +810,42 @@ fn inspection_workspace(doc: &str, file: &str) -> PathBuf {
     )
     .expect("two readers");
     root
+}
+
+#[test]
+fn registered_recovery_replays_the_values_and_periods_in_json_and_ndjson() {
+    use fmine_public::citation::{audit_citations_ndjson_reader, audit_workbook_citations};
+    let root = inspection_workspace("History_100%.pdf", INSPECTION_WORKBOOK);
+    let profile = fmine_public::sources::load_issuer_profile(&root, INSPECTION_ISSUER).unwrap();
+    let report = recovery::run_public(&root, INSPECTION_ISSUER, None).unwrap();
+    let sha = &report.quarters[0].inputs[0]
+        .key
+        .reporting_vintage
+        .file_sha256;
+    let data = format!(
+        r#"{{"issuer":"{INSPECTION_ISSUER}","sources":[{{"file":"{INSPECTION_WORKBOOK}","sha256":"{sha}"}}],"recovery":{}}}"#,
+        report.to_json()
+    );
+    let audit = |s: &str| {
+        audit_workbook_citations(s, profile.clone(), &root)
+            .unwrap()
+            .findings
+    };
+    assert_eq!(audit(&data), []);
+    let period = data.replacen(r#""first_month":"1""#, r#""first_month":"2""#, 1);
+    let variance = data.replacen(r#""v":"44/29296875""#, r#""v":"0""#, 1);
+    for changed in [&period, &variance] {
+        assert_ne!(changed, &data);
+        let issues = audit(changed);
+        assert_eq!(issues.len(), 1);
+        assert_eq!(issues[0].kind, "recovery_replay_mismatch");
+    }
+    let stream = format!("{data}\n{variance}\n{data}\n");
+    let checked =
+        audit_citations_ndjson_reader(stream.as_bytes(), Some((&profile, &root))).unwrap();
+    assert_eq!(checked.records, 3);
+    assert_eq!(checked.findings.len(), 1);
+    assert_eq!(checked.findings[0].path, "line[2]:$.recovery");
 }
 
 #[test]

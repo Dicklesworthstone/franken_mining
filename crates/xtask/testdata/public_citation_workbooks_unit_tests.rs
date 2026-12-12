@@ -73,7 +73,7 @@ mod tests {
         let mut audit = WorkbookCitationAudit::default();
         let catalog = RegisteredCatalog {
             workbooks: books.keys().copied().collect(),
-            documents: BTreeMap::new(),
+            ..Default::default()
         };
         audit.walk(object, "$.calculation", books, &catalog, false);
         audit
@@ -426,7 +426,7 @@ mod tests {
             let mut audit = WorkbookCitationAudit::default();
             let catalog = RegisteredCatalog {
                 workbooks: books.keys().copied().collect(),
-                documents: BTreeMap::new(),
+                ..Default::default()
             };
             audit.walk(&citation, path, &books, &catalog, false);
             assert_eq!(audit.matching_cell_values, usize::from(expected.is_none()));
