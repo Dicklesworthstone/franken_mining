@@ -85,6 +85,7 @@ fn render(report: &TrackRecordReport) -> String {
         text(NO_CLAIM),
         report.digest.to_hex(),
     );
+    out.push_str(&crate::track_record_binding::GuidanceGate::from_rows(&report.rows).markdown());
     if report.gate_fired {
         let _ = writeln!(
             out,

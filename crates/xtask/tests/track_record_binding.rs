@@ -797,6 +797,18 @@ fn real_annual_bindings_keep_originals_comparatives_copper_units_and_disposals_d
     })
     .unwrap();
     assert!(r.synthetic);
+    let census = r.to_json();
+    assert!(census.contains(r#""sites_all_three_years":0,"fired_total_rule":true,"fired_grid_rule":true,"selected_rule":null"#));
+    let mut paired = std::collections::BTreeSet::new();
+    for (index, row) in r.rows.iter().enumerate() {
+        let witness = row.original.outcome.is_some() && paired.insert((&row.site, row.year));
+        assert_eq!(
+            census.contains(&format!("\"$.payload.rows[{index}]\"")),
+            witness
+        );
+    }
+    assert!(paired.len() >= 4);
+    assert!(census.contains(&format!("\"site_years_resolved\":{},", paired.len())));
     assert!(
         r.rows
             .iter()

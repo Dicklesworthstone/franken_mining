@@ -63,6 +63,67 @@ pub struct TrackRecordRow {
     pub later: Vec<OutcomeAssessment>,
 }
 
+/// DESIGN (BD-341.S1). One witness in the selected, ordered report per resolved site-year.
+/// Both proposed thresholds stay descriptive until the owner selects a rule.
+#[derive(Default)]
+pub(crate) struct GuidanceGate<'a> {
+    witnesses: BTreeMap<&'a str, BTreeMap<u16, usize>>,
+}
+
+impl<'a> GuidanceGate<'a> {
+    pub(crate) fn from_rows(rows: impl IntoIterator<Item = &'a TrackRecordRow>) -> Self {
+        let mut gate = Self::default();
+        for (index, row) in rows.into_iter().enumerate() {
+            if row.original.outcome.is_some() {
+                gate.record(&row.site, row.year, index);
+            }
+        }
+        gate
+    }
+
+    fn record(&mut self, site: &'a str, year: u16, index: usize) {
+        if (2023..=2025).contains(&year) {
+            self.witnesses
+                .entry(site)
+                .or_default()
+                .entry(year)
+                .or_insert(index);
+        }
+    }
+
+    fn counts(&self) -> (usize, usize) {
+        let years = self.witnesses.values();
+        (
+            years.clone().map(BTreeMap::len).sum(),
+            years.filter(|y| y.len() == 3).count(),
+        )
+    }
+
+    pub(crate) fn json(&self) -> String {
+        let (total, grid) = self.counts();
+        let rows = self
+            .witnesses
+            .values()
+            .flat_map(BTreeMap::values)
+            .map(|index| format!("\"$.payload.rows[{index}]\""))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            r#"{{"rule":"first_published.FY2023-2025","scope":"selected rows only","site_years_resolved":{total},"sites_all_three_years":{grid},"fired_total_rule":{},"fired_grid_rule":{},"selected_rule":null,"witnesses":[{rows}]}}"#,
+            total < 30,
+            grid < 10
+        )
+    }
+
+    pub(crate) fn markdown(&self) -> String {
+        let (total, grid) = self.counts();
+        format!(
+            "In the selected rows, FY2023–25 guidance has an original annual outcome for {total} distinct site-years \
+             (threshold 30) and for {grid} sites in all three years (threshold 10). Neither rule has been selected.\n\n"
+        )
+    }
+}
+
 #[derive(Debug, Clone)]
 pub struct TrackRecordSummary {
     pub published_at: String,
@@ -1158,9 +1219,10 @@ fn report_body(
         .collect::<Vec<_>>()
         .join(",");
     let version_and_sources = format!(
-        "{},\"source_claims_digest\":{},\"source_refusals\":[{source_refusals}]",
+        "{},\"source_claims_digest\":{},\"source_refusals\":[{source_refusals}],\"guidance_census\":{}",
         js(VERSION),
-        js(&r.source_claims_digest.to_hex())
+        js(&r.source_claims_digest.to_hex()),
+        GuidanceGate::from_rows(&r.rows).json()
     );
     let rows = r
         .rows
@@ -1336,4 +1398,66 @@ pub fn synthetic_evidence() -> Result<(TranscriptionReport, Vec<KeyedCell>)> {
         });
     }
     Ok((transcripts, cells))
+}
+
+#[cfg(test)]
+mod census_tests {
+    use super::*;
+
+    #[test]
+    fn guidance_gate_total_and_grid_boundaries_keep_rotating_sites_distinct() {
+        let mut gate = GuidanceGate::default();
+        for (i, site) in ["A", "B", "C", "D", "E", "F", "G", "H", "I"]
+            .into_iter()
+            .enumerate()
+        {
+            for offset in 0..3_u16 {
+                gate.record(site, 2023 + offset, i * 3 + usize::from(offset));
+            }
+        }
+        gate.record("J", 2023, 27);
+        gate.record("J", 2024, 28);
+        gate.record("J", 2024, 29);
+        gate.record("J", 2026, 30);
+        gate.record("J", 2022, 31);
+        assert_eq!(gate.counts(), (29, 9));
+        assert!(
+            gate.json()
+                .contains(r#""fired_total_rule":true,"fired_grid_rule":true"#)
+        );
+        assert!(gate.json().contains("rows[28]"));
+        for index in 29..=31 {
+            assert!(!gate.json().contains(&format!("rows[{index}]")));
+        }
+        gate.record("K", 2025, 32);
+        assert_eq!(gate.counts(), (30, 9));
+        assert!(
+            gate.json()
+                .contains(r#""fired_total_rule":false,"fired_grid_rule":true"#)
+        );
+        gate.record("J", 2025, 33);
+        assert_eq!(gate.counts(), (31, 10));
+        assert!(
+            gate.json()
+                .contains(r#""fired_total_rule":false,"fired_grid_rule":false"#)
+        );
+    }
+
+    #[test]
+    fn guidance_gate_never_counts_comparatives_or_fy2026() {
+        let mut report = synthetic().unwrap();
+        let row = report
+            .rows
+            .iter_mut()
+            .find(|r| {
+                r.original.outcome.is_some() && r.later.iter().any(|later| later.outcome.is_some())
+            })
+            .unwrap();
+        row.year = 2026;
+        assert_eq!(GuidanceGate::from_rows([&*row]).counts(), (0, 0));
+        row.year = 2025;
+        assert_eq!(GuidanceGate::from_rows([&*row, &*row]).counts(), (1, 0));
+        row.original.outcome = None;
+        assert_eq!(GuidanceGate::from_rows([&*row]).counts(), (0, 0));
+    }
 }

@@ -742,7 +742,11 @@ impl TrackRecordReport {
             .join(",");
         let unsupported = self.unsupported_guidance.iter().map(|a|format!("{{\"at\":{},\"quantity\":{},\"token\":{},\"unit\":{},\"basis\":{},\"sha256\":{}}}",js(&a.locator.to_string()),js(&a.quantity),js(&a.token),js(&a.unit),js(&a.basis),js(&a.doc_sha256))).collect::<Vec<_>>().join(",");
         let prefix = format!(
-            "\"source_refusals\":[{source_refusals}],\"pending_transcriptions\":[{pending}],\"unsupported_guidance\":[{unsupported}],"
+            "\"source_refusals\":[{source_refusals}],\"pending_transcriptions\":[{pending}],\"unsupported_guidance\":[{unsupported}],\"guidance_census\":{},",
+            crate::track_record_binding::GuidanceGate::from_rows(
+                self.rows.iter().map(|r| &r.source_binding)
+            )
+            .json()
         );
         let rows = self.rows.iter().map(|r| {
             let mut inputs = vec![r.guidance.locator.to_string()];

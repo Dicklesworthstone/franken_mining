@@ -193,7 +193,7 @@ pub(super) fn render(report: &TrackRecordReport) -> String {
     let mut out = format!(
         "# Guidance track record: {}\n\n{label}\n\n{}\n\n{selection} This is a retrospective comparison, not an as-of information cut.\n\n\
          Report BLAKE3: `{}`. Source inventory digest: `{}`.\n\n\
-         ## Guidance and annual outcomes\n\n\
+         {}## Guidance and annual outcomes\n\n\
          Guidance vintage zero is the earliest registered guidance for that site, metric and year; later registered vintages remain separate. \
          A comparative outcome is not the original publication.\n\n\
          | Site and metric | Year; guidance date | Guidance | Selected outcome | Printed result | Normalized deviation z | Guidance vintage | Score Claim |\n\
@@ -201,7 +201,11 @@ pub(super) fn render(report: &TrackRecordReport) -> String {
         text(&report.issuer),
         text(NO_CLAIM),
         report.digest.to_hex(),
-        report.source_digest.to_hex()
+        report.source_digest.to_hex(),
+        crate::track_record_binding::GuidanceGate::from_rows(
+            report.rows.iter().map(|r| &r.source_binding)
+        )
+        .markdown()
     );
     for row in &report.rows {
         let outcome = match &row.outcome {

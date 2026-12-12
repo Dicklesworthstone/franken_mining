@@ -861,6 +861,10 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
   kernel. Missing originals remain in whole-cohort bounds; a boundary-straddling outcome remains explicit.
   Retrospective cards use this same binder through `assess_snapshot`, with no asserted as-of date.
   Their per-site, cross-year summaries keep guidance ordinals and comparative populations separate.
+  Retrospective and cohort reports include a descriptive FY2023–25 guidance census over selected rows.
+  It counts distinct site-years with an original annual outcome and sites present in all three years.
+  One row per counted pair links to the agreed guidance and original cell. Revisions, multiple metrics,
+  later comparatives and FY2026 cannot inflate the counts. Neither proposed rule authorizes a verdict.
   Negative production is unusable. A degenerate printed range is interpreted as a point target.
 - **Envelope:** `FMT-ENV-1` (`schema_version: "fmine.env.v1"`).
 - DESIGN (BD-061): `metrics cost` also accepts `pounds_sold` for copper and explicitly selected
