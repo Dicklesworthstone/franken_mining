@@ -91,8 +91,11 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   source-basis agreement is checked by the consumer, with no inferred accounting definition, FX,
   mass or ownership conversion. The same document, quantity and period rate may appear in only one identity.
   DESIGN (BD-335): optional `[[reserve_row]]` entries add explicit subject, reserve item/year, period, metal,
-  unit, ownership, contained/recoverable support and convention; their source basis is the exact agreed string
-  `<metal>;<ownership>;<support>`. Use `issuer_attributable` for an issuer-reported aggregate over asset-specific
+  unit, ownership, support and convention. For contained or recoverable amounts, the agreed basis is exactly
+  `<metal>;<ownership>;<support>` and the period is `YYYYFY`. For `movement_ex_ad` (E692, E698), only
+  issuer-attributable gold or GEO depletion and net change in `Moz` qualify. These use the annual identities'
+  exact `YYYY` period and `attributable_<metal>_ex_ad` basis. No conversion between the two forms is implied.
+  Use `issuer_attributable` for an issuer-reported aggregate over asset-specific
   interests. An opening belongs to the preceding fiscal year. A quoted deck names the
   same-document gold and/or copper price quantities and their period/basis; GEO requires both. An unstated
   deck cannot carry price fields. Duplicate row ids, document/quantity aliases, incompatible units/periods,

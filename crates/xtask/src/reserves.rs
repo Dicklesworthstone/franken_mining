@@ -11,6 +11,17 @@
 //!   `G-HALL-5` public MNPI/sensitivity wall).
 //!
 //! Determinism: BitwisePortable (100% exact `i128` rational arithmetic; zero floating point).
+//!
+//! DESIGN (BD-335). The actual public table row cannot supply a signed Hallmark statement.
+//! Both types are available together here without a dependency between the two engines.
+//!
+//! ```compile_fail,E0277
+//! use fmine_metrics::reserves::IssuerReserveRow;
+//! use fmine_reserves::register::EstimateStatement;
+//! fn promote(row: IssuerReserveRow) -> EstimateStatement {
+//!     row.into()
+//! }
+//! ```
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;

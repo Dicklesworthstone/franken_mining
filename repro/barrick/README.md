@@ -257,6 +257,25 @@ The gold balance recipe uses the signed Fourmile movement and the reduction magn
 MD&A (PDF page 19). Record the magnitude under `rr_gold_ad_reduction_2025` with two agreeing readers.
 The recipe applies the reduction when it calculates the MD&A balance (E698).
 
+To compare vintages, enter two readings of each price below. Keep the printed dollar sign and decimal
+places. Use basis `reserve_prices`, unit `usd_per_oz` for gold and `usd_per_lb` for copper. The period is
+the price year, including when a later filing quotes a prior year.
+
+| Source and PDF page | Period | Price quantity keys |
+|---|---|---|
+| FY2024 MD&A p. 77, note 15, 2024f | 2024 | `rr_gold_price_2024`, `rr_copper_price_2024` |
+| FY2025 MD&A p. 71, note 15, footnote a (ii) | 2024 | `rr_gold_price_2024`, `rr_copper_price_2024` |
+| FY2025 MD&A p. 71, note 15, footnote a (I) | 2025 | `rr_gold_price_2025` |
+| Fourmile p. 14, note 16, 2025g | 2025 | `rr_gold_price_2025` |
+
+In the JSON output, check `issuer_reserves.refused` as well as `pdf_tables`. The balances can close even
+when the price needed to compare two filings is missing. E692 compares the same `rr_geo_net_2024` cells
+as the two totals. E698 compares signed depletion and net change separately. A `tie_point_only` result
+means that the rounding intervals meet at a single endpoint. It leaves the issuer's convention open.
+Only a filed report can supply `current_id`. To include the comparison in `assure public`, pass the same
+`--definitions` and use `--table-as-of` for the date. Supply both options again to `check citations` when
+verifying the saved report.
+
 The E147 recipe checks Fourmile's 2024 reserve balances and net changes under each of the four distinct
 price decks on page 14. Use a separate workspace with the source registry, the registered Fourmile PDF
 and agreeing readings under the recipe's quantity keys. The reserve readings use the

@@ -663,6 +663,7 @@ class TableScenarios(unittest.TestCase):
         )
         transcripts = ['schema = "fmine.transcriptions.v1"\nissuer = "barrick"\n']
         second_adjustment = None
+        prices = {}
         for filename, kind, page, adjustment in (
             ("Fourmile_Feb2026.pdf", "investor_deck", 14, "(10)"),
             ("Barrick_Q4_2025_MD-A.pdf", "mda", 71, "10"),
@@ -670,6 +671,13 @@ class TableScenarios(unittest.TestCase):
             contents = f"%PDF-1.7 invented test bytes for {filename}".encode()
             (root / "documents" / filename).write_bytes(contents)
             sha = digest(contents)
+            prices[kind] = "".join(
+                f'\n[[entry]]\ndoc = "{filename}"\ndoc_sha256 = "{sha}"\npage = {page}\n'
+                'table = "Invented reserve bridge"\nrow = "gold price"\ncol = "2025"\n'
+                'token = "$1,600"\nquantity = "rr_gold_price_2025"\nunit = "usd_per_oz"\n'
+                f'basis = "reserve_prices"\nperiod = "2025"\nreader = "{reader}"\n'
+                for reader in ("reader_a", "reader_b")
+            )
             source += (
                 f'\n[[document]]\nfile = "{filename}"\ndir = "documents"\nkind = "{kind}"\n'
                 f'url = "https://example.invalid/{filename}"\nurl_basis = "W1 table"\n'
@@ -755,6 +763,40 @@ class TableScenarios(unittest.TestCase):
                 (["e698_fy2025_mda_gold_balance"], "feasible", True),
             ],
         )
+
+        # A missing filed price prevents selection even when the deck and both balances are usable.
+        with transcription.open("a", encoding="utf-8") as stream:
+            stream.write(prices["investor_deck"])
+        partial, raw = invoke(root, arguments=arguments)
+        self.assertEqual(partial["payload"]["checks"], checks, raw)
+        register = partial["payload"]["issuer_reserves"]
+        self.assertEqual(len(register["rows"]), 2)
+        self.assertEqual(len(register["refused"]), 2)
+        self.assertTrue(all("rr_gold_price_2025" in r["reason"] for r in register["refused"]))
+        self.assertEqual([(s["status"], s["current_id"]) for s in register["selections"]],
+                         [("latest_unavailable", None)] * 2)
+        with transcription.open("a", encoding="utf-8") as stream:
+            stream.write(prices["mda"])
+        complete, raw = invoke(root, arguments=arguments)
+        register = complete["payload"]["issuer_reserves"]
+        self.assertEqual(len(register["rows"]), 4, raw)
+        self.assertEqual([s["current_id"] for s in register["selections"]],
+                         ["e698_filed_depletion", "e698_filed_net"])
+        self.assertEqual([c["status"] for c in register["comparisons"]], ["unchanged"] * 2)
+
+        # No conversion from stocks, project totals or a different period/unit into an ex-A&D movement.
+        original = declaration.decode()
+        identities, sep, rows = original.partition("[[reserve_row]]")
+        for old, new in [('item = "depletion"', 'item = "closing"'),
+                         ('ownership = "issuer_attributable"', 'ownership = "full"'),
+                         ('period = "2025"', 'period = "2025FY"'),
+                         ('unit = "Moz"', 'unit = "moz"'),
+                         ('metal = "gold"', 'metal = "copper"')]:
+            with self.subTest(invalid=new):
+                (root / DEFINITIONS).write_text(identities + sep + rows.replace(old, new, 1))
+                rejected, raw = invoke(root, arguments=arguments)
+                self.assertEqual(rejected["exit_code"], 3, raw)
+                self.assertIn("reserve row e698_filed_depletion", rejected["refusal"]["what"])
 
     def test_rollforward_and_cumulative_sum_bind_repeated_keys_by_period(self):
         root = workspace("period-operands")
@@ -1580,9 +1622,15 @@ class ReserveScenarios(unittest.TestCase):
         self.assertTrue(all(value is False for value in envelope["flags"].values()))
         markdown = binary(root, BASE, "markdown")
         self.assertEqual(markdown.returncode, 0, markdown.stderr)
+        table = markdown.stdout.split("| Row / document |", 1)[1].split("\n\n", 1)[0]
+        assertion_rows = table.splitlines()[2:]
+        self.assertEqual(len(assertion_rows), 3)
         for file in ("Earlier.pdf", "Later.pdf", "Presentation.pdf"):
             self.assertIn(file, markdown.stdout)
             self.assertIn(digest((root / "documents" / file).read_bytes()), markdown.stdout)
+            row, = [line for line in assertion_rows if f" / {file} |" in line]
+            self.assertIn(f"{file}:p1:", row)
+            self.assertIn(digest((root / "documents" / file).read_bytes()), row)
         self.assertIn("reserve_gold_price", compact(report))
 
     def test_one_filing_can_restate_several_years_under_the_same_source_label(self):

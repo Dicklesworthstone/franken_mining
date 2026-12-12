@@ -84,3 +84,77 @@ quantity = "rr_gold_ad_reduction_2025"
 period = "2025"
 sign = -1
 role = "acquisitions_and_divestments"
+
+# DESIGN (E698): compare only like-signed annual movements. Each document must supply
+# its own 2025 gold reserve price. The investor deck is eligible only as a cross-check.
+[[reserve_row]]
+id = "e698_filed_depletion"
+doc = "Barrick_Q4_2025_MD-A.pdf"
+quantity = "rr_gold_depletion_2025"
+subject = "Barrick attributable portfolio"
+item = "depletion"
+reserve_year = 2025
+period = "2025"
+metal = "gold"
+unit = "Moz"
+ownership = "issuer_attributable"
+support = "movement_ex_ad"
+convention = "closed"
+deck = "quoted"
+deck_period = "2025"
+deck_basis = "reserve_prices"
+gold_price_quantity = "rr_gold_price_2025"
+
+[[reserve_row]]
+id = "e698_fourmile_depletion"
+doc = "Fourmile_Feb2026.pdf"
+quantity = "rr_gold_depletion_2025"
+subject = "Barrick attributable portfolio"
+item = "depletion"
+reserve_year = 2025
+period = "2025"
+metal = "gold"
+unit = "Moz"
+ownership = "issuer_attributable"
+support = "movement_ex_ad"
+convention = "closed"
+deck = "quoted"
+deck_period = "2025"
+deck_basis = "reserve_prices"
+gold_price_quantity = "rr_gold_price_2025"
+
+[[reserve_row]]
+id = "e698_filed_net"
+doc = "Barrick_Q4_2025_MD-A.pdf"
+quantity = "rr_gold_net_2025"
+subject = "Barrick attributable portfolio"
+item = "net_change"
+reserve_year = 2025
+period = "2025"
+metal = "gold"
+unit = "Moz"
+ownership = "issuer_attributable"
+support = "movement_ex_ad"
+convention = "closed"
+deck = "quoted"
+deck_period = "2025"
+deck_basis = "reserve_prices"
+gold_price_quantity = "rr_gold_price_2025"
+
+[[reserve_row]]
+id = "e698_fourmile_net"
+doc = "Fourmile_Feb2026.pdf"
+quantity = "rr_gold_net_2025"
+subject = "Barrick attributable portfolio"
+item = "net_change"
+reserve_year = 2025
+period = "2025"
+metal = "gold"
+unit = "Moz"
+ownership = "issuer_attributable"
+support = "movement_ex_ad"
+convention = "closed"
+deck = "quoted"
+deck_period = "2025"
+deck_basis = "reserve_prices"
+gold_price_quantity = "rr_gold_price_2025"

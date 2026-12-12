@@ -84,3 +84,43 @@ quantity = "rr_geo_net_2025"
 period = "2025"
 sign = 1
 role = "member"
+
+# FACT (E692): the two 2024 movement cells are on PDF pages 77 and 71. Each document
+# quotes its own 2024 GEO conversion prices in note 15. Keep both readings and decks.
+[[reserve_row]]
+id = "e692_first_filed"
+doc = "Barrick_Q4_2024_MD-A.pdf"
+quantity = "rr_geo_net_2024"
+subject = "Barrick attributable portfolio"
+item = "net_change"
+reserve_year = 2024
+period = "2024"
+metal = "geo"
+unit = "Moz"
+ownership = "issuer_attributable"
+support = "movement_ex_ad"
+convention = "closed"
+deck = "quoted"
+deck_period = "2024"
+deck_basis = "reserve_prices"
+gold_price_quantity = "rr_gold_price_2024"
+copper_price_quantity = "rr_copper_price_2024"
+
+[[reserve_row]]
+id = "e692_later_filing"
+doc = "Barrick_Q4_2025_MD-A.pdf"
+quantity = "rr_geo_net_2024"
+subject = "Barrick attributable portfolio"
+item = "net_change"
+reserve_year = 2024
+period = "2024"
+metal = "geo"
+unit = "Moz"
+ownership = "issuer_attributable"
+support = "movement_ex_ad"
+convention = "closed"
+deck = "quoted"
+deck_period = "2024"
+deck_basis = "reserve_prices"
+gold_price_quantity = "rr_gold_price_2024"
+copper_price_quantity = "rr_copper_price_2024"

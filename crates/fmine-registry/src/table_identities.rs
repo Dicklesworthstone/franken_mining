@@ -449,9 +449,13 @@ pub struct ReserveDeclaration {
 }
 
 impl ReserveDeclaration {
-    /// All three semantics must also be agreed in the source reading's basis, without implicit conversion.
+    /// DESIGN (BD-335): use the exact source basis. A movement excluding acquisitions and divestments
+    /// does not assert that its ounces are either contained or recoverable stock.
     #[must_use]
     pub fn basis(&self) -> String {
+        if self.support == "movement_ex_ad" {
+            return format!("attributable_{}_ex_ad", self.metal);
+        }
         format!("{};{};{}", self.metal, self.ownership, self.support)
     }
 
@@ -504,21 +508,31 @@ impl ReserveDeclaration {
         } else {
             Some(self.reserve_year)
         };
+        let movement = self.support == "movement_ex_ad";
+        let suffix = if movement { "" } else { "FY" };
         if !(1..=9999).contains(&self.reserve_year)
             || period_year == Some(0)
-            || period_year.map(|y| format!("{y:04}FY")).as_deref() != Some(self.period.as_str())
+            || period_year.map(|y| format!("{y:04}{suffix}")).as_deref()
+                != Some(self.period.as_str())
         {
             return Err(bad(
                 "period must identify the reserve year, or its preceding year for opening",
             ));
         }
-        let unit_ok = match self.metal.as_str() {
-            "gold" | "geo" => matches!(self.unit.as_str(), "moz" | "koz"),
-            "copper" => matches!(self.unit.as_str(), "mlb" | "kt"),
-            _ => false,
-        };
-        if !unit_ok
-            || !matches!(self.support.as_str(), "contained" | "recoverable")
+        if movement {
+            if self.ownership != "issuer_attributable"
+                || !matches!(self.item.as_str(), "depletion" | "net_change")
+                || !matches!(self.metal.as_str(), "gold" | "geo")
+                || self.unit != "Moz"
+            {
+                return Err(bad(
+                    "movement_ex_ad requires issuer-attributable gold or GEO depletion or net change in Moz",
+                ));
+            }
+        } else if !matches!(
+            (self.metal.as_str(), self.unit.as_str()),
+            ("gold" | "geo", "moz" | "koz") | ("copper", "mlb" | "kt")
+        ) || !matches!(self.support.as_str(), "contained" | "recoverable")
             || self.ownership_key().is_none()
         {
             return Err(bad(

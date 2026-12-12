@@ -731,28 +731,29 @@ impl ReserveReport {
                 .replace(['\n', '\r'], " ")
         };
         let mut out = format!(
-            "\n## Issuer reserve assertions\n\n{NO_CLAIM}\n\nRegister digest: `{}`\n\n| Row / document | Publication / role | Subject / year / item | Printed assertion / unit / basis | Price deck |\n|---|---|---|---|---|\n",
+            "\n## Issuer reserve assertions\n\n{NO_CLAIM}\n\nRegister digest: `{}`\n\n| Row / document | Publication / role | Subject / year / item | Printed assertion / unit / basis | Price deck | Source and rounding interval |\n|---|---|---|---|---|---|\n",
             self.digest()
         );
         for row in &self.rows {
             let d = &row.declaration;
-            let price = |p: &Option<SourceCell>, metal: &str| {
-                p.as_ref().map_or_else(String::new, |p| {
-                    format!("{metal}: {} ({})", p.source.token, p.source.locator)
-                })
-            };
-            let deck = if row.deck.key.is_none() {
+            let prices = [
+                ("gold", &row.deck.gold_price),
+                ("copper", &row.deck.copper_price),
+            ]
+            .into_iter()
+            .filter_map(|(metal, price)| {
+                let p = &price.as_ref()?.source;
+                Some(format!("{metal}: {} ({})", p.token, p.locator))
+            })
+            .collect::<Vec<_>>();
+            let deck = if prices.is_empty() {
                 "unstated".into()
             } else {
-                format!(
-                    "{}; {}",
-                    price(&row.deck.gold_price, "gold"),
-                    price(&row.deck.copper_price, "copper")
-                )
+                prices.join(", ")
             };
             let _ = writeln!(
                 out,
-                "| {} / {} | {} / {} | {} / {} / {} | {} {} / {} | {} |",
+                "| {} / {} | {} / {} | {} / {} / {} | {} {} / {} | {} | {} · SHA-256 `{}` · {}{}, {}{} {} ({}) |",
                 text(&d.id),
                 text(&d.doc),
                 row.source.document.published_at,
@@ -763,11 +764,7 @@ impl ReserveReport {
                 text(&row.source.source.token),
                 text(&d.unit),
                 text(&d.basis()),
-                text(&deck)
-            );
-            let _ = writeln!(
-                out,
-                "\nSource: {}; SHA-256 `{}`. Printed rounding interval: {}{}, {}{} {}; convention: {}.\n",
+                text(&deck),
                 text(&row.source.source.locator.to_string()),
                 row.source.source.doc_sha256,
                 if row.interval.lo_strict { "(" } else { "[" },
