@@ -19,19 +19,16 @@ use std::io::{Read as _, Write as _};
 use std::path::{Path, PathBuf};
 
 use fmine_claim::render::ClaimRenderInput;
-use fmine_claim::{
-    AdditivityClass, Claim, Confidentiality, Representation, SpatialSupport, UuTerm,
-};
+use fmine_claim::{AdditivityClass, Claim, Representation, SpatialSupport, UuTerm};
 use fmine_core::anchor::SourceAnchor;
 use fmine_core::hash::Digest32;
 use fmine_evidence::{
     EpistemicStatus, EvidenceClass, KnowledgeState, KuKind, Refusal, RefusalCode,
 };
 use fmine_public::sources::load_issuer_profile;
-use fmine_public::{
-    Lane, PublicAssuranceReport, refuse_if_salted, run_public_assurance, run_synthetic_assurance,
-};
+use fmine_public::{refuse_if_salted, run_public_assurance, run_synthetic_assurance};
 use fmine_registry::toml_subset::{TomlDoc, TomlRow, TomlValue, parse_subset};
+pub use fmine_report::public_m0::build_m0_report_spec;
 use fmine_report::{
     FD_FMD_00_FALLBACK_TAG, REPORT_FORMAT_VERSION, RenderedReport, ReportAnchorRef,
     ReportAuthorityFlags, ReportCertificateRef, ReportClaimEntry, ReportSection, ReportSpec,
@@ -686,210 +683,6 @@ pub fn parse_report_spec_toml(text: &str) -> Result<ReportSpec, Refusal> {
     })
 }
 
-/// Converts a [`PublicAssuranceReport`] (`fmine-public`) into a verified [`ReportSpec`] for
-/// `fmine-report` (`bd-072` M0 report with anchors, certificates, and `no_claim` line).
-pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec, Refusal> {
-    let public = Confidentiality::public();
-    let mut anchors: Vec<ReportAnchorRef> = Vec::with_capacity(report.sources.len().max(1));
-    let mut primary_source_anchor: Option<SourceAnchor> = None;
-
-    for (idx, src) in report.sources.iter().enumerate() {
-        let sha = Digest32(src.workbook.sha256);
-        let sha_hex = sha.to_hex();
-        let locator = format!(
-            "{}:{} ({} numeric cells, {} visible sheets)",
-            src.quarter,
-            src.kind.as_str(),
-            src.census.numeric_cells,
-            src.census.visible_sheets
-        );
-        if primary_source_anchor.is_none() {
-            primary_source_anchor = Some(SourceAnchor::new(&src.file_name, sha.0, &locator));
-        }
-        anchors.push(ReportAnchorRef {
-            label: src.file_name.clone(),
-            anchor_id: format!("anc_{}_{:02}", src.quarter, idx + 1),
-            sha256_hex: sha_hex,
-            locator,
-        });
-    }
-    let fallback_anchor = primary_source_anchor.unwrap_or_else(|| {
-        SourceAnchor::new(
-            format!("m0:{}:state_root", report.issuer),
-            report.ledger_anchor.state_root.0,
-            report.ledger_anchor.anchor_id().to_string(),
-        )
-    });
-    if anchors.is_empty() {
-        anchors.push(ReportAnchorRef {
-            label: format!("m0-{}", report.issuer),
-            anchor_id: report.ledger_anchor.anchor_id().to_string(),
-            sha256_hex: report.ledger_anchor.state_root.to_hex(),
-            locator: format!("lane:{}", report.lane.as_str()),
-        });
-    }
-
-    let certificates = vec![ReportCertificateRef {
-        label: "m0-public-assurance".to_string(),
-        cert_id: report.ledger_anchor.anchor_id().to_string(),
-        digest_hex: report.ledger_anchor.state_root.to_hex(),
-        determinism_class: "Exact".to_string(),
-    }];
-
-    let mk_entry = |key: &str,
-                    count: usize,
-                    unit: &str,
-                    state: KnowledgeState|
-     -> Result<ReportClaimEntry, Refusal> {
-        let val = count.to_string();
-        let claim = Claim::new(
-            key,
-            val.clone(),
-            &val,
-            Representation::Deterministic,
-            SpatialSupport::PeriodAggregate,
-            AdditivityClass::ExtensiveAdditive,
-            EvidenceClass::Derived,
-            EpistemicStatus::KnownKnown,
-            state,
-            public.clone(),
-            Vec::new(),
-            Vec::new(),
-            vec![fallback_anchor.clone()],
-        );
-        ReportClaimEntry::from_claim(
-            &ClaimRenderInput {
-                claim: &claim,
-                value_range_text: &val,
-                unit,
-                calibration_summary: None,
-                flip_margin: None,
-            },
-            &public,
-        )
-    };
-
-    let n_total = report.instances.len();
-    let n_i = report.count_state("i");
-    let n_ii = report.count_state("ii");
-    let n_iii = report.count_state("iii");
-    let n_iv = report.count_state("iv");
-    let n_v = report.count_state("v");
-    let n_np = report.count_state("np");
-
-    let entries = vec![
-        mk_entry(
-            &format!("{}.m0.aisc_instances_total", report.issuer),
-            n_total,
-            "identity instances",
-            KnowledgeState::Known,
-        )?,
-        mk_entry(
-            &format!("{}.m0.aisc_state_i_consistent", report.issuer),
-            n_i,
-            "state (i) consistent",
-            KnowledgeState::Known,
-        )?,
-        mk_entry(
-            &format!("{}.m0.aisc_state_ii_explained", report.issuer),
-            n_ii,
-            "state (ii) explained",
-            KnowledgeState::Known,
-        )?,
-        mk_entry(
-            &format!("{}.m0.aisc_state_iii_discrepancy", report.issuer),
-            n_iii,
-            "state (iii) issuer discrepancies",
-            if n_iii > 0 {
-                KnowledgeState::Conflicted
-            } else {
-                KnowledgeState::Known
-            },
-        )?,
-        mk_entry(
-            &format!("{}.m0.aisc_state_iv_undecidable", report.issuer),
-            n_iv,
-            "state (iv) undecidable",
-            if n_iv > 0 {
-                KnowledgeState::Indeterminate
-            } else {
-                KnowledgeState::Known
-            },
-        )?,
-        mk_entry(
-            &format!("{}.m0.aisc_state_v_refused", report.issuer),
-            n_v,
-            "state (v) refused",
-            KnowledgeState::Known,
-        )?,
-        mk_entry(
-            &format!("{}.m0.aisc_not_published", report.issuer),
-            n_np,
-            "not-published (np)",
-            KnowledgeState::Known,
-        )?,
-    ];
-
-    let (lane_label, disclaimer) = match report.lane {
-        Lane::Public => (
-            "public".to_string(),
-            "Built strictly from registered public filings; no affiliation with any issuer is implied."
-                .to_string(),
-        ),
-        Lane::Synthetic => (
-            "synthetic".to_string(),
-            "Synthetic public-lane verification run; not real issuer data; not gate-eligible; no affiliation implied."
-                .to_string(),
-        ),
-    };
-
-    let subtitle = match &report.through {
-        Some(bound) => format!(
-            "Issuer '{}' through {} | Anchor {} | Gate-eligible: {}",
-            report.issuer,
-            bound,
-            report.ledger_anchor.anchor_id(),
-            report.gate_eligible()
-        ),
-        None => format!(
-            "Issuer '{}' | Anchor {} | Gate-eligible: {}",
-            report.issuer,
-            report.ledger_anchor.anchor_id(),
-            report.gate_eligible()
-        ),
-    };
-
-    let notes = vec![
-        format!("Verified sources: {} workbooks", report.sources.len()),
-        format!(
-            "Visible AISC tables: {}; relaxation-only checks: {}",
-            report.aisc_tables,
-            report.relaxation_only()
-        ),
-        format!(
-            "Mine Stats ledger instances: {}; infeasible joint components: {}",
-            report.mine_ledger.instances.len(),
-            report.mine_ledger.infeasible.len()
-        ),
-    ];
-
-    Ok(ReportSpec {
-        title: format!("M0 Public-Lane Assurance Report ({})", report.issuer),
-        subtitle: Some(subtitle),
-        lane_label,
-        issuer_disclaimer: Some(disclaimer),
-        reader_clearance: public,
-        anchors,
-        certificates,
-        sections: vec![ReportSection {
-            heading: "Five-State Identity Ledger Summary".to_string(),
-            summary: "Exact counts over visible AISC identity instances bound to verified source workbooks; consistency never proves an issuer assertion true.".to_string(),
-            entries,
-            notes,
-        }],
-    })
-}
-
 fn lexical_norm(path: &Path) -> PathBuf {
     use std::path::Component;
     let mut out = PathBuf::new();
@@ -1042,9 +835,7 @@ pub fn run_render_report(
                 };
                 run_public_assurance(&profile, workspace_root)?
             };
-            let spec = build_m0_report_spec(&assurance)?;
-            let rendered = render_report(&spec)?;
-            verify_rendered_report(&rendered)?;
+            let rendered = fmine_report::public_m0::render_public_m0_report(&assurance)?;
             let meta_json = render_report_metadata_json(&rendered);
             write_optional_outputs(
                 workspace_root,

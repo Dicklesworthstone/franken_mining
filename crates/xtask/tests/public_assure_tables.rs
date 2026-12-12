@@ -418,7 +418,30 @@ fn pending_period_and_cutoff_readings_remain_explicit_without_borrowing_agreed_v
         assert_eq!(text(&pending[0], "reader"), "reader_a");
         assert_eq!(text(component(assessed, "balance"), "verdict"), "feasible");
         let cutoff = &array(get(get(assessed, "checks"), "cutoffs"), "rows")[0];
+        std::fs::write(root.join("saved.json"), report.to_json()).expect("save pending appendix");
+        let receipt = value(&successful(
+            &root,
+            &[
+                "assure",
+                "replay",
+                "saved.json",
+                "--issuer",
+                "synthetic",
+                "--definitions",
+                "tables.toml",
+            ],
+        ));
+        let scope = get(&receipt, "section_support");
+        assert_eq!(get(scope, "gate_verdict"), &Json::Null);
+        let cases = array(scope, "cutoffs");
+        assert_eq!(cases.len(), 1);
+        assert_eq!(text(&cases[0], "key"), "cutoff_example");
+        assert_eq!(
+            text(&cases[0], "evidence"),
+            "$.payload.declared_tables.assessment.checks.cutoffs.rows[0]"
+        );
         if mode == "pending_year" {
+            assert_eq!(text(&cases[0], "status"), "synthetic");
             assert!(text(&pending[0], "locator").contains("2023FY"));
             assert!(
                 array(get(assessed, "checks"), "refused")
@@ -427,6 +450,7 @@ fn pending_period_and_cutoff_readings_remain_explicit_without_borrowing_agreed_v
             );
             assert_eq!(text(cutoff, "status"), "reproduced");
         } else {
+            assert_eq!(text(&cases[0], "status"), "refused");
             assert_eq!(text(cutoff, "status"), "refused");
             assert_eq!(get(cutoff, "result"), &Json::Null);
             assert_ne!(get(cutoff, "refusal"), &Json::Null);

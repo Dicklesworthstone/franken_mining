@@ -87,7 +87,7 @@ pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec
         determinism_class: "Exact".to_string(),
     }];
 
-    // All seven summary ledger counts are exact derived integers (KnowledgeState::Known), so
+    // Summary ledger counts are exact derived integers (KnowledgeState::Known), so
     // G-EXEC never suppresses discrepancy or undecidable counts from executive or evidence tables.
     let mk_entry = |key: &str, count: usize, unit: &str| -> Result<ReportClaimEntry, Refusal> {
         let val = count.to_string();
@@ -127,6 +127,21 @@ pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec
     let n_np = report.count_state("np");
 
     let entries = vec![
+        mk_entry(
+            &format!("{}.m0.workbooks", report.issuer),
+            report.sources.len(),
+            "selected workbooks checked by digest",
+        )?,
+        mk_entry(
+            &format!("{}.m0.mine_stats_instances", report.issuer),
+            report.mine_ledger.instances.len(),
+            "Mine Stats identity instances",
+        )?,
+        mk_entry(
+            &format!("{}.m0.hidden_aisc_instances", report.issuer),
+            report.hidden_scope.instances.len(),
+            "hidden AISC identities excluded from the visible tally",
+        )?,
         mk_entry(
             &format!("{}.m0.aisc_instances_total", report.issuer),
             n_total,
@@ -179,14 +194,14 @@ pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec
 
     let subtitle = match &report.through {
         Some(bound) => format!(
-            "Issuer '{}' through {} | Anchor {} | Gate-eligible: {}",
+            "Issuer '{}' through {} | Anchor {} | Public input lane = {} | No gate verdict",
             report.issuer,
             bound,
             report.ledger_anchor.anchor_id(),
             report.gate_eligible()
         ),
         None => format!(
-            "Issuer '{}' | Anchor {} | Gate-eligible: {}",
+            "Issuer '{}' | Anchor {} | Public input lane = {} | No gate verdict",
             report.issuer,
             report.ledger_anchor.anchor_id(),
             report.gate_eligible()
@@ -194,6 +209,7 @@ pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec
     };
 
     let mut notes = vec![
+        "Workbook digests establish which files were read. Independent extraction checks and filed-page review are separate. This summary grants no approval for reserve disclosure or operating cut-offs.".to_owned(),
         format!("Verified sources: {} workbooks", report.sources.len()),
         format!(
             "Five-state ledger tally: (i) consistent={n_i}, (ii) explained={n_ii}, (iii) issuer discrepancies={n_iii}, (iv) undecidable={n_iv}, (v) refused={n_v}, not-published={n_np}"
@@ -209,6 +225,29 @@ pub fn build_m0_report_spec(report: &PublicAssuranceReport) -> Result<ReportSpec
             report.mine_ledger.infeasible.len()
         ),
     ];
+    if let Some(row) = report
+        .instances
+        .iter()
+        .filter(|row| !matches!(row.state.code(), "i" | "ii"))
+        .min_by_key(|row| {
+            (
+                &row.file,
+                &row.sheet,
+                &row.cell,
+                row.family.as_str(),
+                row.state.code(),
+            )
+        })
+    {
+        notes.push(format!(
+            "First visible AISC identity needing review is {}:{}!{} ({}, state {}).",
+            crate::assure_markdown::text(&row.file),
+            crate::assure_markdown::text(&row.sheet),
+            crate::assure_markdown::text(&row.cell),
+            row.family.as_str(),
+            row.state.code()
+        ));
+    }
     if n_iii > 0 || n_iv > 0 || n_v > 0 {
         notes.push(format!(
             "Attention: {n_iii} state (iii) issuer discrepancy instance(s), {n_iv} state (iv) undecidable instance(s), and {n_v} state (v) refused instance(s) remain visible above and are never suppressed or excluded."
@@ -246,7 +285,13 @@ pub fn render_public_m0_report_with_figures(
     anchors: Vec<ReportAnchorRef>,
 ) -> Result<RenderedReport, Refusal> {
     let mut spec = build_m0_report_spec(report)?;
-    if !entries.is_empty() {
+    if entries.is_empty() {
+        if let Some(summary) = spec.sections.first_mut() {
+            summary
+                .notes
+                .push("This summary includes no filed company quotations.".into());
+        }
+    } else {
         spec.anchors.extend(anchors);
         spec.sections.push(ReportSection {
             heading: "Filed company figures".into(),
@@ -306,6 +351,13 @@ mod tests {
         let r1 = render_public_m0_report(&assurance).expect("first render");
         let r2 = render_public_m0_report(&assurance).expect("second render");
         assert_eq!(r1.markdown, r2.markdown);
+        assert!(r1.markdown.contains("Public input lane = false"));
+        assert!(r1.markdown.contains("No gate verdict"));
+        assert!(
+            r1.markdown
+                .contains("First visible AISC identity needing review")
+        );
+        assert!(r1.markdown.contains("hidden AISC identities excluded"));
         assert!(!r1.markdown.contains("Filed company figures"));
         assert!(!render_public_m0_payload_json(&r1).contains("company_figures"));
         assert_eq!(r1.markdown_sha256, r2.markdown_sha256);

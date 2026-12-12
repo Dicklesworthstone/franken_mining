@@ -1375,8 +1375,12 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     replayed anchor and certificate. A mismatch returns FMINE-REF-505 with its first JSON path.
     Replay recomputes historical issuer-consistency, hidden-scope, one-cell, rounding, group, workbook
     census and visible-ledger count projections in the combinations emitted by prior versions.
-    Source refusals pass through. Replay gives reproducibility against current inputs and code;
-    original issuance authority and independent source agreement remain separate;
+    Source refusals pass through. Replay gives reproducibility against current inputs and code.
+    DESIGN (bd-3sbi). Only a full match emits `section_support`. Its paths refer to the submitted
+    envelope bound by `submitted_sha256`. Workbook and hidden identity counts retain their original
+    citations. The review points to unresolved identities, absent company quotations, reserve series
+    and individual reference, source and declared-table cut-offs. An input lane cannot grant an
+    independent verdict. `gate_verdict` remains null. A changed verdict is a replay mismatch.
   - `check citations <citations.json> [--issuer <issuer>] [--ndjson]` audits a complete assurance envelope,
     a streaming newline-delimited JSON record sequence (`--ndjson`, schema `fmine.citation-check.ndjson.v1`,
     16 MiB per line, unbounded stream length; `NB-4`, `bd-8vsj`), or a

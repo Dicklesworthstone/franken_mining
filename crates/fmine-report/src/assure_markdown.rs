@@ -1104,7 +1104,7 @@ pub fn render_markdown(
     packet_markdowns: &[String],
 ) -> String {
     let mut out = format!(
-        "# Public assurance — {}\n\n{}\n\n{}\n\n- Lane: {}\n- Selected releases: {}\n- Default retrieval metadata: {}\n- Ledger anchor: `{}`\n- Identity state root: `{}`\n- Public gate eligibility: {} (eligibility does not establish passage)\n\n",
+        "# Public assurance — {}\n\n{}\n\n{}\n\n- Lane: {}\n- Selected releases: {}\n- Default retrieval metadata: {}\n- Ledger anchor: `{}`\n- Identity state root: `{}`\n- Public input lane = {}. No gate verdict. Use `fmine assure replay` on the saved JSON to check support and exclusions by section.\n\n",
         text(&report.issuer),
         fmine_public::NO_CLAIM,
         if report.lane == Lane::Synthetic {

@@ -50,6 +50,7 @@ fn expect_mismatch(envelope: Envelope, path: &str, kind: &str) {
     assert_eq!(envelope.exit_code, 8, "{}", envelope.to_json());
     let receipt = payload(&envelope);
     assert_eq!(receipt.get("matches").and_then(Json::as_bool), Some(false));
+    assert!(receipt.get("section_support").is_none());
     let mismatch = receipt.get("first_difference").expect("mismatch");
     assert_eq!(mismatch.get("path").and_then(Json::as_str), Some(path));
     assert_eq!(mismatch.get("kind").and_then(Json::as_str), Some(kind));
@@ -584,9 +585,51 @@ fn registered_replay_keeps_the_callers_scope_and_checks_selected_workbooks() {
 #[test]
 fn builtin_replay_and_saved_fields_cannot_replace_the_selected_source() {
     let root = workspace();
-    let saved = original(&root, &["--synthetic"]).to_json();
+    let synthetic = original(&root, &["--synthetic"]);
+    let submitted = payload(&synthetic);
+    let records = submitted
+        .get("mine_stats_ledger")
+        .and_then(|s| s.get("records"))
+        .and_then(Json::as_array)
+        .expect("record census");
+    assert!(records.is_empty());
+    let saved = synthetic.to_json();
     let builtin = replay(&root, &saved, &["--synthetic"]);
     assert_eq!(builtin.exit_code, 0, "{}", builtin.to_json());
+    let data = payload(&builtin);
+    let scope = data.get("section_support").expect("replayed scope");
+    assert_eq!(scope.get("gate_verdict"), Some(&Json::Null));
+    for key in ["workbooks", "aisc"] {
+        assert_eq!(
+            scope
+                .get(key)
+                .and_then(|s| s.get("status"))
+                .and_then(Json::as_str),
+            Some("synthetic"),
+            "{key}: {scope:?}"
+        );
+    }
+    assert_eq!(
+        scope
+            .get("mine_stats")
+            .and_then(|s| s.get("status"))
+            .and_then(Json::as_str),
+        Some("absent")
+    );
+    assert_eq!(
+        scope
+            .get("company")
+            .and_then(|s| s.get("status"))
+            .and_then(Json::as_str),
+        Some("absent")
+    );
+    assert!(!builtin.payload_json.contains("source_supported"));
+    let forged = saved.replacen(r#""payload":{"#, r#""payload":{"gate_verdict":"PASS","#, 1);
+    expect_mismatch(
+        replay(&root, &forged, &["--synthetic"]),
+        "$.payload.gate_verdict",
+        "unexpected_assurance_field",
+    );
     assert_eq!(
         payload(&builtin).get("source_mode").and_then(Json::as_str),
         Some("builtin_synthetic")

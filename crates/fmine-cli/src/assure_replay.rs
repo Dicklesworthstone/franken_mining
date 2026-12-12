@@ -249,6 +249,14 @@ fn execute_selected(input: &Path, command: &CliCommand, root: &Path) -> Envelope
             optional(html_as_of),
         ));
     }
+    // DESIGN (bd-3sbi). Derive scope only after the complete comparison. Neither
+    // a saved verdict field nor an equal ledger root can authorize an appendix.
+    if matched && let Some(report) = saved.get("payload") {
+        payload.pop();
+        payload.push_str(",\"section_support\":");
+        payload.push_str(&section_support(report));
+        payload.push('}');
+    }
     let mut envelope = if let Some((path, kind)) = difference {
         let mut refusal = Envelope::refused(
             VERB,
@@ -262,6 +270,150 @@ fn execute_selected(input: &Path, command: &CliCommand, root: &Path) -> Envelope
     };
     envelope.no_claim = Some(NO_CLAIM);
     envelope
+}
+
+/// Selectors refer to the exact submitted envelope identified by submitted_sha256.
+/// Refer to the original cited counts instead of minting a second numeric ledger.
+fn section_support(report: &Json) -> String {
+    let public = report.get("lane").and_then(Json::as_str) == Some("public");
+    let rows = |key| report.get(key).and_then(Json::as_array).unwrap_or_default();
+    let id = |row: &Json| row.get("id").and_then(Json::as_str).map(js);
+    let evidence = |present: bool| {
+        if !present {
+            "absent"
+        } else if public {
+            "source_supported"
+        } else {
+            "synthetic"
+        }
+    };
+    let identities = |records: Option<&[Json]>, path: &str| {
+        let records = records.unwrap_or_default();
+        let first = records.iter().enumerate().find(|(_, row)| {
+            !matches!(row.get("state").and_then(Json::as_str), Some("i" | "ii"))
+                || row.get("relaxation_only") == Some(&Json::Bool(true))
+        });
+        let status = if public && first.is_some() {
+            "conditional"
+        } else {
+            evidence(!records.is_empty())
+        };
+        let key = first.map_or_else(
+            || "null".to_owned(),
+            |(i, row)| {
+                format!(
+                    r#"{{"record":"{path}[{i}]","at":{},"state":{}}}"#,
+                    row.get("at")
+                        .and_then(Json::as_str)
+                        .map_or_else(|| "null".into(), js),
+                    row.get("state")
+                        .and_then(Json::as_str)
+                        .map_or_else(|| "null".into(), js)
+                )
+            },
+        );
+        format!(r#"{{"status":"{status}","population":"{path}","first_needing_review":{key}}}"#)
+    };
+    let aisc = identities(
+        report.get("instances").and_then(Json::as_array),
+        "$.payload.instances",
+    );
+    let mine = identities(
+        report
+            .get("mine_stats_ledger")
+            .and_then(|v| v.get("records"))
+            .and_then(Json::as_array),
+        "$.payload.mine_stats_ledger.records",
+    );
+    let figures = report.get("company_figures");
+    let company = figures
+        .and_then(Json::as_array)
+        .or_else(|| figures?.get("figures")?.as_array())
+        .unwrap_or_default()
+        .iter()
+        .chain(rows("filed_company_figures"))
+        .filter_map(id)
+        .collect::<Vec<_>>();
+    // The four Barrick filing selectors in assure_report/figures.rs are opt-in.
+    // Other registered quotations do not fill a missing member of that set.
+    let mut missing = Vec::new();
+    if report.get("issuer").and_then(Json::as_str) == Some("barrick")
+        && report.get("through") == Some(&Json::Null)
+    {
+        for key in [
+            "fy2025_company_gold_aisc",
+            "fy2025_company_gold_sold",
+            "rr_gold_headline",
+            "rr_geo_headline",
+        ] {
+            let key = js(key);
+            if !company.contains(&key) {
+                missing.push(key);
+            }
+        }
+    }
+    let company_status = if public && !missing.is_empty() && !company.is_empty() {
+        "conditional"
+    } else {
+        evidence(!company.is_empty())
+    };
+    let workbooks = evidence(!rows("sources").is_empty());
+    let reserve = report
+        .get("reserve_replacement")
+        .and_then(|v| v.get("checks"))
+        .and_then(|v| v.get("series"))
+        .and_then(Json::as_array)
+        .unwrap_or_default();
+    let mut series = Vec::new();
+    for (i, row) in reserve.iter().enumerate() {
+        let status = match row.get("state").and_then(Json::as_str) {
+            Some("computed") if public => "conditional",
+            Some("computed") => "synthetic",
+            _ => "refused",
+        };
+        let key = row
+            .get("selection")
+            .and_then(id)
+            .unwrap_or_else(|| "null".into());
+        series.push(format!(r#"{{"key":{key},"status":"{status}","evidence":"$.payload.reserve_replacement.checks.series[{i}]"}}"#));
+    }
+    let mut cutoffs = Vec::new();
+    let declared = report
+        .get("declared_tables")
+        .and_then(|v| v.get("assessment"))
+        .and_then(|v| v.get("checks"))
+        .and_then(|v| v.get("cutoffs"));
+    for (name, section) in [
+        ("published_cutoffs", report.get("published_cutoffs")),
+        ("source_cutoffs", report.get("source_cutoffs")),
+        ("declared_tables.assessment.checks.cutoffs", declared),
+    ] {
+        let Some(cases) = section.and_then(|v| v.get("rows")).and_then(Json::as_array) else {
+            continue;
+        };
+        for (i, row) in cases.iter().enumerate() {
+            let status = if name == "published_cutoffs" {
+                "reference_only"
+            } else {
+                match row.get("status").and_then(Json::as_str) {
+                    Some("reproduced" | "within_input_rounding") => evidence(true),
+                    Some("conflict") => "conflict",
+                    _ => "refused",
+                }
+            };
+            let key = id(row).unwrap_or_else(|| "null".into());
+            cutoffs.push(format!(
+                r#"{{"key":{key},"status":"{status}","evidence":"$.payload.{name}.rows[{i}]"}}"#
+            ));
+        }
+    }
+    format!(
+        r#"{{"scope":"gate_eligible names only the input lane. Paths address the submitted JSON. Source support describes extraction or quotation only. A reserve computation depends on its declared basis and rounding. Empty lists have no selected rows.","gate_verdict":null,"workbooks":{{"status":"{workbooks}","evidence":"$.payload.sources","counts":"$.payload.extraction"}},"aisc":{aisc},"mine_stats":{mine},"excluded_hidden_aisc":"$.payload.hidden_scope.instances","company":{{"status":"{company_status}","quoted_keys":[{}],"missing_filed_keys":[{}]}},"reserve_series":[{}],"cutoffs":[{}]}}"#,
+        company.join(","),
+        missing.join(","),
+        series.join(","),
+        cutoffs.join(",")
+    )
 }
 
 fn invalid(detail: &str) -> Envelope {

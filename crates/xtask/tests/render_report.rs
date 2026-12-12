@@ -350,6 +350,14 @@ fn render_report_public_m0_synthetic_byte_identical_and_salted_workspace_refusal
 
     let md = fs::read_to_string(&out_md).unwrap();
     assert!(md.contains("# M0 Public-Lane Assurance Report"));
+    let args = argv(&["report", "public", "--synthetic", "--json"]);
+    let (cli, _) = fmine_cli::invoke(&args, &tmp.0);
+    assert_eq!(cli.exit_code, 0);
+    assert_eq!(cli.rendered_markdown.as_deref(), Some(md.as_str()));
+    assert!(md.contains("AISC discrepancies"));
+    assert!(md.contains("AISC undecidable identities"));
+    assert!(md.contains("No gate verdict"));
+    assert!(meta1.contains("\"suppressed_claim_count\":0"));
     assert!(md.contains(REPORT_NO_CLAIM_BANNER));
     assert!(md.contains("## Anchors"));
     assert!(md.contains("## Certificates"));
