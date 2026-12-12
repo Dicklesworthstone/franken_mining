@@ -187,6 +187,24 @@ mod tests {
             .expect("registered recovery evidence");
         assert_eq!(recovery.quarters.len(), 14);
         assert!(recovery.quarters.iter().all(|q| q.outcome.is_ok()));
+        // FACT (fmine-public/CONTRACT.md). The dedicated retrospective model selects
+        // workbook releases while retaining the current authenticated training documents.
+        let (gap, _) = invoke(
+            &args(&[
+                "recovery",
+                "gap",
+                "--issuer",
+                "barrick",
+                "--through",
+                "2026Q2",
+            ]),
+            &root,
+        );
+        assert_eq!((gap.status, gap.exit_code), ("ok", 0), "{:?}", gap.refusal);
+        assert_eq!(gap.payload_json, recovery.to_json());
+        assert!(gap.to_json().contains(FLAGS));
+
+        // The sealed workbook epoch excludes PDF-derived model results.
         let (env, _) = invoke(
             &args(&[
                 "assure",
@@ -199,10 +217,7 @@ mod tests {
             &root,
         );
         assert_eq!((env.status, env.exit_code), ("ok", 0), "{:?}", env.refusal);
-        assert!(
-            env.payload_json
-                .contains(&format!("\"recovery\":{}", recovery.to_json()))
-        );
+        assert!(env.payload_json.contains("\"recovery\":null,"));
         let expected = historical_expected(&root);
         assert_eq!(
             env.certificate.as_deref(),
@@ -211,6 +226,30 @@ mod tests {
         assert_eq!(env.anchor_id.as_deref(), Some(expected.anchor_id.as_str()));
         assert_ne!(recovery.digest().to_hex(), expected.state_root);
         assert!(env.to_json().contains(FLAGS));
+        drop(env);
+
+        let full = fmine_public::recovery::run_public(&root, "barrick", None)
+            .expect("unbounded registered recovery evidence");
+        assert!(full.quarters.len() > recovery.quarters.len());
+        assert!(full.quarters.iter().all(|q| q.outcome.is_ok()));
+        let (assurance, _) = invoke(&args(&["assure", "public", "--issuer", "barrick"]), &root);
+        assert_eq!(
+            (assurance.status, assurance.exit_code),
+            ("ok", 0),
+            "{:?}",
+            assurance.refusal
+        );
+        assert!(
+            assurance
+                .payload_json
+                .contains(&format!("\"recovery\":{}", full.to_json()))
+        );
+        let certificate = assurance
+            .certificate
+            .as_ref()
+            .expect("workbook certificate");
+        assert_ne!(&full.digest().to_hex(), certificate);
+        assert!(assurance.to_json().contains(FLAGS));
     }
 
     const STATE_I: &str = "\"state\":\"i\"";
