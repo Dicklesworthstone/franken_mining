@@ -86,6 +86,33 @@ what to demonstrate and what to withhold until `bd-jm5a` records an independentl
   **OPEN.** These checks cannot detect a population omitted on both sides. Reconcile all visible numeric cells,
   the eligible numeric site-quarter keys and named exclusions independently (`bd-272`). Repeat the historical
   leaf perturbations on the accepted build. The four state-iii cases need challenge packets (`bd-urub.2`).
+- **FACT.** The [real Q3 script](../../tests/e2e/m0_public.sh) passed 5/5 on the shared-tree binary.
+  It logged 20 workbooks, 13,163 identities, 12,168 vintage comparisons, zero uncited values and the same
+  `b7a8d2bd` report hash. The absent and altered workbook cases gave `FMINE-REF-506` (exit 5) and
+  `FMINE-REF-505` (exit 8). Its log records checkout `8e07241f`, which does not attest to the binary build.
+- **FACT.** The [W1 extractor](../../scripts/oracle/mine_stats_extract3.py) with openpyxl 3.1.5 and
+  [paired reader](../../scripts/oracle/mine_stats_vintage_census.py) matched 25,348 locations in 11 Mine Stats
+  books, including 20,925 displayed numbers, 1,410 nil, 3,007 inapplicable and six missing. All 7,670 pairs
+  matched. Following [E866–E868](../../planning/mor/MOR_CASE.md), the [AISC reader](../../scripts/oracle/vintage_census.py)
+  yielded 4,388 pairs plus 110 located on the separate co-product row. All 4,498 matched by both locators
+  and stored values, including 141 Loulo-Gounkoto withheld pairs. In-memory removal, duplication, changed
+  state and changed value were each detected. These populations overlap the cell census. Do not add them.
+- **FACT.** All 2,915 AISC identity keys matched over 39 visible tables in nine books. Comparing the
+  [displayed census](../../scripts/oracle/census2.py), [share](../../scripts/oracle/share_census.py) and
+  [region](../../scripts/oracle/region_census.py) rules to the run left **two classification differences**.
+  In `Barrick_Q3_2026_AISC.xlsx` on both `Q3 2026` and `YTD Q3 2026`, L9 is zero before total cash costs,
+  L16 is three in the sustaining block and L19 is the cost-of-sales rate. The earlier reader tests either
+  adjustment and refuses. [The operating-block rule](../../crates/fmine-public/src/aisc.rs) introduced in
+  `f9f6a33d` admits both. **INFERENCE.** Applying half-unit bounds to L5 and L18, the ranges of
+  1,000 × 144/93 and 1,000 × 409/233 overlap the printed 1,555 and 1,756 intervals respectively. Applying
+  Kibali's 45% again misses both. Keep E859 intact and disclose the rule change (`bd-oqgl`).
+- **FACT.** For `clm_b738da181404ff36975b4684c7e56436`, the quarterly L19 rate in USD/oz,
+  `claim show`, `why` and `trace` through Q3 returned root `fa0d4706`. The trace stops at the source
+  cell (workbook SHA-256 prefix `bf3a2a6c`), with the leaf's ownership basis marked unprinted. The identity
+  calculation above uses additional rows. The same ID through Q2 refused with `FMINE-REF-201` (exit 3).
+  Read-only MCP listed 102 tools and zero prepare actions. All four MCP replies matched the corresponding
+  CLI JSON after canonical ordering. Raw key order differs, consistent with the
+  [MCP serializer](../../crates/fmine-mcp/src/server.rs). This comparison used a local subprocess.
 - **FACT.** All 11 registered PDF byte/hash pairs matched. Only 10/11 distinct filing link filenames were
   located locally. `Barrick_Q3_2026_MD-A.pdf` was missing by that name. The default report lists 146 readings,
   68 accepted items, ten single-reader keys and two ties. No `company_figures` block was present. Its seven
@@ -110,9 +137,9 @@ column gives the next test or decision, with §5 scenario numbers. Field work ne
 | Goal | Status and evidence | Next decisive test |
 |---|---|---|
 | 001 Claims | Partial. Claim types and workbook replay work. Doctor citation testing fails. | Trace each admitted total and reject a one-unit change (`bd-xh5p`). |
-| 002 Forecasts | Partial. Two dated public cohorts, no measured skill. | NS-04. Score original vintages, expose missing outcomes and register Q2 on time (`bd-076`, `bd-zlqa`, `bd-8457`). |
+| 002 Forecasts | Partial. Two dated public cohorts, no measured skill. | NS-04. Score original vintages and register Q2 on time (`bd-076`, `bd-zlqa`, `bd-8457`). Derive a range with common site shocks beside the track record (`bd-ikn5`, `bd-8j2c`). |
 | 003 Uncertainty | Partial. Untested-blend bounds and paired alarms run on controls. | NS-12. Route the first F2 crossing to one dated review and test comprehension (`bd-1k70`, `bd-260`). |
-| 004 Exploration | Unproven. Effort, detection and three-part models exist. | NS-08/09. MapMark4 parity and held-out Nevada lift with effort masks and nulls (`bd-235`, `bd-n5xw`). |
+| 004 Exploration | Unproven. Effort, detection and three-part models exist. | NS-08. Compare MapMark4 and measure held-out Nevada lift with nulls (`bd-235`, `bd-n5xw`). NS-09. Vary dry-hole detection without moving regional probability to unobserved ground (`bd-guus`). |
 | 005 Drilling value | Partial. Synthetic EVSI, tree portfolios and sequential VOI exist. | Compare equal-accuracy holes used against myopic VOI, retain fallback below 20% saving (`bd-guus`). |
 | 006 Sample custody | Partial. Desurvey, QA/QC and live umpire worksheet. | Verify format parity, embargoes and dated corrections through the pilot overlay (`bd-198`, `bd-ou9p`, `bd-204`). |
 | 007 Subsurface | Partial. Grid and Strata G1 benchmarks are scoped. | Regenerate bricks, check panel coverage and independent QP replay within a day (`bd-240`, `bd-268`, `bd-269`). |
@@ -124,16 +151,60 @@ column gives the next test or decision, with §5 scenario numbers. Field work ne
 | 013 Processing | Partial. Raw-balance example and scoped heap test. | NS-18. Run independent balance fixtures, mixed-lot controls and 12 months of scores (`bd-137`, `bd-177`, `bd-q7bu`, `bd-263`). |
 | 014 Tailings | Partial. Evidence and water calculations exist. | NS-13. Review full matrices, pond predictions and closure liabilities (`bd-247`, `bd-0pnt`, `bd-301`–`305`). |
 | 015 Workforce | Partial. Assigned-roster checks do not forecast shortfalls. | NS-19. Score joint absence risk with protected inputs and control evidence (`bd-g8t5`, `bd-k0zp`, `bd-ooix`, `bd-249`). |
-| 016 Reconciliation | Partial. TOUCH-01/02 recorded 2,000 linear and 400 bias replicates. | NS-03/10. Resolve or conflict the survey, dispatch and scale, then test site parity and findings (`bd-nss9`, `bd-206`–`210`). |
+| 016 Reconciliation | Partial. TOUCH-01/02 recorded 2,000 linear and 400 bias replicates. | NS-03. Test site parity and localize a sampler bias (`bd-206`–`210`). NS-10. Resolve or flag conflicting survey, dispatch and scale inputs (`bd-nss9`). |
 | 017 Accounting | Partial. [FA admission](./INT-FA-001.md) still lacks release scale, crash and metal proof. | NS-14. Pinned FA, one ERP channel per amount and three sites × three synthetic months (`bd-213`, `bd-l7mc.3`, `bd-218`). |
-| 018 Metrics | Partial. Descriptive waterfall works, source coverage limits the reserve bridge. | NS-01/02. Bind two-reader filings, JV bases and site causes (`bd-bsw3`, `bd-070`, `bd-xzvb`, `bd-208`). |
+| 018 Metrics | Partial. Descriptive waterfall works, source coverage limits the reserve bridge. | NS-01. Separate public cost bars from site-only causes (`bd-208`). NS-02. Render every reserve basis from one cited roll-forward (`bd-bsw3`, `bd-070`, `bd-xzvb`). |
 | 019 DecisionCards | Partial. EVSI controls and dated replay exist. | NS-06. Replay two actual choices with all ancestors cut at decision time and seek a decision-changing review (`bd-226`, `bd-2jow`). |
-| 020 Capital | Unproven. Scenario and option calculations run. | NS-07/20. Five approval hindcasts, paired synthetic decades and one live pre-decision deal (`bd-230`, `bd-leu7`, `bd-84gk`). |
-| 021 Disclosure | Partial. Register and verification index exist. | NS-05/11. Reprice dependent claims, preserve filed history, reproduce three filings and seek QP acceptance (`bd-22cw`, `bd-xoot`, `bd-mtr4`). |
+| 020 Capital | Unproven. Scenario and option calculations run. | NS-07. Compare a live deal with walking away before commitment (`bd-84gk`). NS-20. Test joint constraints, tail risk and flip conditions on five hindcasts and paired synthetic decades (`bd-230`, `bd-leu7`). |
+| 021 Disclosure | Partial. Register and verification index exist. | NS-05. Reproduce three filings and seek QP acceptance (`bd-22cw`, `bd-mtr4`). NS-11. Reprice dependent claims and preserve filed history (`bd-xoot`). |
 | 022 Federation | Unproven. SYNC-01 and WALL-01 record bounded tests. | Measure residency, no egress, sustained intake and seven-day catch-up at two sites (`bd-203`, `bd-243`, `bd-267`). |
 | 023 Interfaces | Partial. Doctor, CLI, std TUI and MCP agree on the tested surfaces. | NS-15. Qualify socket paths, release issuance and a real read-only pilot query (`bd-2l8y`, `bd-7obe`, `bd-onu6`). |
 | 024 Replay | Partial. CLI replay works. Offline verifier handles certificates, segments and CAS. | NS-14. Recompute AISC from folded postings without services and reject a same-sum substitution (`bd-k9sj`, `bd-ucir`). |
 | 025 Testpit | Partial. Sealed synthetic truth and selected recovery gates exist. | Exercise plant, district and panel misspecification against independent controls (`bd-184`, `bd-guus`, `bd-268`). |
+
+### What would change the verdict
+
+**INFERENCE.** On the full [§4.1 promises](../../COMPREHENSIVE_PLAN_FOR_THE_DESIGN_OF_FRANKENMINING.md),
+all 25 are partial under §0.2. The table distinguishes 21 with bounded demonstrations from four where the
+central result remains unproven. None has all seven §0.2 proofs. Every goal has some
+tracked work. That count hides missing tests *within* goals, including a census of unregistered decisions,
+incremental recomputation at scale and planning with imperfect execution. A source scan using Rust AST
+patterns found zero `todo!` or `unimplemented!` calls in `crates/*/src`. Missing behavior can live outside
+a fully functioning API.
+
+**DESIGN.** Use the following work order within each row above. Paths start at `crates/fmine-*/src`, with
+the crate suffix first. The middle column identifies a reproducible control or the limit of current evidence.
+The last column names the prerequisite and the additional proof. **Critical** blocks independent use of
+the public result or its scoring. Other rows are major gaps for the named later use. S is one local change,
+M crosses modules, L crosses engines and XL requires external data, hardware, elapsed time or review.
+
+| Goal / plan | Code and current control | Required change after the prerequisite |
+|---|---|---|
+| 001 §8 | `claim/dag`, `cli/doctor`. PLUMB-E1 exercised 100k DAGs. | **Critical S**. Bind both counter sources, then mutate each count and its supporting record independently. |
+| 002 §10 | `claim/forecast_journal`, `calib/ledger`. A dated ledger can be internally consistent and incomplete. | **Critical L**. Start from the decision population, join to registrations and outcomes, then challenge omissions and late ancestors. |
+| 003 §9 | `claim/refclass`, `calib/ledger`. E3–E5 controls passed on synthetic inputs. | M. Bind alarm to review and recovery after the reference class is frozen. Keep a null stream and an out-of-model stream. |
+| 004 §11 | `infer` Cox fit, `explore/three_part`. Synthetic P1 and the scale case below ran. | XL. Secure licensed coverage, compare both baselines by effort, suppress absolute probabilities below the area floor. |
+| 005 §11 | `prospect/portfolio`, `pomdp_voi`. Sequential CLI control ran. | L. After detection calibration compare ≤20-hole trees with enumeration, include setup and wedge costs, withhold VOI sign within two standard errors. |
+| 006 §12 | `drill/embargo`, `qaqc/monitors`. Both CORE-02 alarm tests passed. | L. Follow admitted lab files through an embargo, resurvey and correction. Re-query the old anchor and check conserved metal. |
+| 007 §13 | `estimate/scheduler`, `geostat/sim`. Eight-brick test and four G3 controls passed. | XL. After repeatable generation, test paging, incremental equality and full independent replay separately. |
+| 008 §27 | `geom` sparse grid, `gen/det_families`. The 18 pinned families matched locally. | M. Recheck lift origin before comparing topology, units and conservation on each physical path. Retain lift-only on failed admission. |
+| 009 §14 | `geotech/lem`, `geotech/tarp`. Planar and coupled trigger controls passed. | XL. Require benchmark FoS within 0.01 and every registered trigger obligation before comparing prospective mapped events. |
+| 010 §15 | `optimize/toposort/stochastic`, `optimize/plan_cert`. Paired VSS controls exist. | XL. Bind actual realization membership and schedule compliance before comparing feasible plans out of sample. |
+| 011 §15 | `plan/routes`, `plan/blend`. Horizon routing and fractional schedule inputs replayed. | L. Require admitted feed and price bases. Compare against HiGHS at 1e−7 and bins against McCormick within 1%. |
+| 012 §16 | `ops/haul`, `ops/depletion`. Synthetic haul with ventilation and depletion ran. | XL. After export rights, join ≥95% of tonnes, check median shift error within 5% over 12 months, score one vendor. |
+| 013 §17 | `plant/flowsheet`, `plant/inventory`. Synthetic biased-sampler and annual balance controls passed. | XL. Reconcile raw and measured plant inputs, then score recovery and throughput together over 24 monthly outcomes. |
+| 014 §18 | `tailings/gistm`, `tailings/water`. Combined closure and water control ran. | XL. Review document coverage and stale instruments before a 12-month pond test. Keep closure scenarios separate. |
+| 015 §19 | `workforce/roster`, `workforce/ccv`. Synthetic productivity path ran. | XL. After privacy review confirm every historical gap and attested freshness for ≥3 major events. Admit only aggregates otherwise. |
+| 016 §20 | `recon/stockpile`, `recon/bias`. TOUCH-06 public controls and posterior example ran. | XL. After site conventions, distinguish shared sampler bias from process loss. Compare parity, historical scores and prospective findings separately. |
+| 017 §21 | `fa-bridge/merkle_fold`, `erp_match`. Synthetic cent and posting tests passed. | XL. After pinned admission exercise crashes across send and acknowledgement. Require zero duplicates, ≤128 rows per workpaper and replay. |
+| 018 §21 | `metrics/lmdi/waterfall`, `cli/assure_report`. Published cells and unsupported causes coexist. | **Critical L**. Tie the eligible key set to citations and independent intervals before assigning a discrepancy or its cause. |
+| 019 §22 | `decide/card`, `decide/bounds`. Downside, investment and coverage examples ran. | XL. After temporal admission, keep losses, regret, flip conditions and the cheapest decisive observation visible to the panel. |
+| 020 §23 | `capital/model`, `capital/hindcast`. Independent fractions test and 12 program examples ran. | L. Verify ≤20 binary choices and exact weighted tails before reporting stability per card. Historical and live decisions remain separate XL tests. |
+| 021 §24 | `reserves/register`, `reserves/replay`. One public replacement request refused. | XL. Preserve original basis, deck and attestation before rerendering. Show every residual and submit the index for independent review. |
+| 022 §26 | `sync/catchup`, `sync/residency_plan`. Both feasible and impossible modelled backlogs tested. | XL. After residency admission measure actual seven-day catch-up within two hours at the stated link rate, including interruptions. |
+| 023 §30 | `cli/lib`, `mcp`, `service`. Malformed calls and the robot control have different populations. | **Critical M**. Match versioned artifacts, qualify Linux lifecycle and sockets, then repeat 20 tasks with ≥18 correct and zero writes or wall breaches. |
+| 024 §§29,33 | `verify/checks`, `ledger/as_of_replay`. Old-anchor replay passed. | **Critical L**. First bind the saved public result to its source closure. After accounting admission extend offline verification through individual signed rows. |
+| 025 §33 | `gen/harness`, `gen/district`. Sealed truth replay and synthetic coverage passed. | L. Link real binary scripts to the acceptance cases at each milestone. Include missing evidence, alternate worlds and retained failing inputs. |
 
 ### Decisions in time order
 
@@ -163,7 +234,114 @@ column gives the next test or decision, with §5 scenario numbers. Field work ne
    and three complete facility matrices (`bd-2jfn`). M6 needs a calibrated plan comparison with intervals
    and an actual external agent citing a certificate (`bd-kj90`). No system signature or operational control.
 
+### Acceptance decisions that can change the work order
+
+**FACT.** [PublicAssuranceReport::gate_eligible](../../crates/fmine-public/src/lib.rs) tests only
+`lane == Lane::Public`. The [public report subtitle](../../crates/fmine-report/src/public_m0.rs) displays the
+boolean. It says nothing about missing keys, a reviewer's signature, a cutoff source or a reserve bridge.
+
+**DESIGN.** Make the analyst's first question answerable for a single number. Starting at the filed value,
+show its key, inclusion rule, ownership basis, integer or rounding interval, identity state, reader disagreement
+and raw location. Start the second reader from the original source list before running the importer. Reconcile
+the union in both directions, including hidden, unpublished and repeated keys. Drop one key from both derived
+lists and replace another with an equal value on the wrong basis. Either defect must survive the comparison
+as a named exception. Present the lane, each section's evidence and the reviewed gate decision separately.
+Preserve the sealed bytes and scope of old reports.
+
+**DESIGN.** Run the trial and review on separate clocks. Before disclosure restore the pinned executable,
+prefix and protocol without the build machine, then admit only the new files as data. After disclosure keep
+the very first attempt even on failure. Publish a blind percentage only with admissible timing and an
+independent denominator. Work on today's importer and company bridge can continue in parallel. A corrected
+importer may repair known-file fidelity but can never repair the first-attempt result.
+
+**DESIGN.** Test the decisions below through existing binaries. Reuse [the M0 script](../../tests/e2e/m0_public.sh),
+the [event writer](../../tests/e2e/harness.py), [integration tests](../../crates/fmine-verify/tests/) and
+[specialist scripts](../../scripts/e2e/). Only M0 has a milestone script in `tests/e2e` here. Extend the
+closest test for each missing case. A generated world can establish correct handling of absent human evidence.
+It cannot stand in for that evidence.
+
+| Decision | Positive control | Single change that must affect the decision |
+|---|---|---|
+| M0, dispute a published identity (`bd-074`) | Rebuild one cited cell, its interval and challenge packet on the selected cut. | Exchange equal-valued cells across ownership bases. Reject the packet even if the amount still agrees. |
+| M1, trust a retrospective decision (`bd-cewj`) | Reproduce a sealed bias, original vintage and dated loss comparison. | Supply a later fitted parameter. Return the leakage path. Removing the later input must restore the original bytes. |
+| M2, propose an investigation (`bd-7ehc`) | Rebuild a shadow monthly pack with site definitions, causal alternatives and a predeclared materiality test. | Substitute a shared biased sampler for independent measurements. Require ambiguity or refusal. Use M2′ without authorized data. |
+| M3, rely on group AISC (`bd-m23m`) | Rebuild a signed month and reserve history offline from attributed rows. | Exchange equal-cost JV entries between entities. The group sum stays fixed but the affected ownership trace fails. |
+| M4, buy information (`bd-h04g`) | Score an effort-adjusted district and compare a dated earn-in with waiting on the same scenarios. | Change only a discovery made after the cutoff. Prior choices must be unchanged. Insufficient positives withdraw the lift claim. |
+| M5, rely on a group pack (`bd-8j2c`) | Join distinct site periods, current instrumentation and explicit review of alerts. | Repeat one site under an alias or age a reading. Neither adoption nor affirmative evidence may increase. |
+| M6, prefer one plan (`bd-k92y`) | Reproduce a feasible plan, disjoint paired valuation and an external read-only citation. | Rename a reused training realization. Reject the out-of-sample claim even when every set ID differs. |
+
+**DESIGN.** Save the command, before/after anchors, input and executable hashes, refusals, exits, digests and
+timings in the existing NDJSON. Retain a replayable failure in its original tenancy. Repeat bitwise-portable
+families across instruction sets and profiles. Compare machine-bound digests within the declared class.
+Any missing criterion remains open even if its script exits zero.
+
+**DESIGN.** Issue pairs below name the change followed by the independent challenge. The check on the
+reviewed executable (`bd-ptrg`) joins the bill of materials, authority and citation repairs. It can run
+before issuer review. The later tests have separate clocks.
+
+| Capability | Change → challenge |
+|---|---|
+| Public reliance and decision completeness | `bd-3sbi` → `bd-oqgl`, `bd-2u9x` → `bd-g7pv` |
+| Incremental estimation | `bd-o7rb` plus regeneration `bd-240` → `bd-i7ny` |
+| Capital scale and stability | `bd-oul0` → `bd-uzcq`, `bd-cp01` → `bd-ivt7` |
+| Execution and held-out valuation | `bd-uxg1` → `bd-pu75`, `bd-tzgq` → `bd-n9k9` → site evaluation `bd-270` |
+
+### Quantitative checks before using a ranking
+
+- **INFERENCE.** With a frozen population of N, k hits and m unresolved, the possible coverage is
+  [k/N, (k+m)/N] as in [the cohort scorer](../../crates/fmine-calib/src/cohort.rs). At the §17.9 and §15.11
+  70–90% band, 24 resolved observations require 17–21 hits. At 16 hits with two still unknown, 16/22 appears
+  acceptable while 16/24 fails. Report the range and defer the verdict. Pond levels at 12 require 9–10 hits.
+  These are exact counting limits. They say nothing about sampling uncertainty. Keep months paired across
+  recovery and throughput, preserve common site shocks and show effective sample size alongside raw counts.
+- **DESIGN.** For a disputed pile, minimize and maximize the releasable dry tonnes and metal over all balances
+  consistent with survey, scale, dispatch, shared biases and error bounds. An empty set is a conflict. If two
+  feasible allocations reverse the preferred blend, expose both witnesses and the measurement needed to choose.
+  Test with identical mass but different grades. Do not pass a midpoint downstream as measured inventory.
+- **INFERENCE.** For synthetic losses of 0, 10 and 30 units with respective masses 0.7, 0.2 and 0.1, the
+  worst fifth has mean 20. It uses half of the middle atom. Check that result independently by minimizing
+  t + 5 E[max(loss − t, 0)]. Enumerating 20 binaries means 1,048,576 subsets before feasibility filters.
+  [The current limit](../../crates/fmine-capital/src/lib.rs) is eight. [Selection stability](../../crates/fmine-capital/src/stability.rs)
+  is optional and uses a 16-bit mask. Neither an increased limit alone nor a count of emitted cards suffices.
+- **FACT.** [PCPSP evidence](../../crates/fmine-optimize/CONTRACT.md) reports nine nonzero best-known
+  comparisons within 3% and a zero reference for w23. Against certified bounds the counts are 7/10 within
+  3% and 9/10 within 5%, with zuck_medium at 7.1%. The [test](../../crates/xtask/tests/pcpsp_schedule.rs)
+  prints its verdict. A successful process exit cannot decide the threshold. No new MineLib run here.
+- **DESIGN.** For §15 fix the optimization population, then pair both feasible plans by identical held-out
+  realization keys (≥200). Keep optimization gap, sampling error and reconciliation bias distinct. Test the
+  calibrated arm against underdispersion and systematic bias. Require both bad arms to trigger M-PUSH-1
+  before publication. A positive lower confidence bound, independently supported calibration and robustness
+  to execution are required to recommend switching. Otherwise retain the deterministic default. For correlated
+  realizations, resample independent worlds with their shared shocks intact and report sensitivity to grouping.
+
 ### Verification boundary
+
+- **FACT.** With network and writes denied, 37 worksheet examples and 21 additional invocations each
+  returned success twice with identical bytes and all four authority flags false. The latter included
+  synthetic operational examples and `robot schema all`. Appending an invalid option to each of the
+  129 registered paths returned 129 structured usage errors, exit 2 and all flags false. In 42 cases the
+  [verb hint](../../crates/fmine-cli/src/lib.rs) differed from the full registered path, including journal
+  families. A usage error proves neither valid execution of that verb nor a fresh agent's success.
+- **FACT.** Native release tests via RCH on Apple M5 Ultra, aarch64, 256 GiB, shared checkout. The
+  [P6 fixture](../../crates/fmine-infer/tests/bd_233_spde_cox.rs) has 1,000,000 nodes and 25 fixed observations.
+  Three runs took 1.383, 1.357 and 1.438 s to fit, and 1.324, 1.324 and 1.572 ms to query. The
+  [column test](../../crates/fmine-array/tests/fmt_col_1_bench.rs) processed 10 million intervals in
+  122.37 ms for the timed operation. The [grid test](../../crates/fmine-geom/tests/gate_bm_01.rs) measured
+  a 1.351 RSS-delta to payload ratio at 100,544,625 active cells. These are fixture results. G4 requires
+  full estimation and incremental update, including peak memory, on a different workload.
+- **FACT.** The [Corebox rebuild](../../crates/fmine-verify/tests/gate_core_01.rs) missed its 900 s budget
+  on the same host. One run with the default eight shards and 16 compositing threads took **1,320.0 s** for
+  100,000 holes and 20 million intervals. Feed took 969.2 s, indexes 126.1 s and 10 million composites
+  214.1 s. The wall clock includes other overhead. Ledger generation (243.8 s) and subsequent head checks
+  are outside the target. All 150 head checks ran before exit 101 on elapsed time. Worst relative
+  conservation error was 2.18 × 10⁻¹⁶. The binary SHA-256 begins `3a7f37b1535a62fc`. [Earlier runs](./GATE-CORE-01.md)
+  used 12 shards and 24 threads at a different revision. **OPEN.** Compare identical inputs at matched
+  load, storage and concurrency before attributing the difference to a change in the code (`bd-0mha`).
+- **FACT.** The [storage rebuild](../../crates/fmine-verify/tests/gate_store_01.rs) timed 360.4 s against
+  900 s on eight shards for 100,000 holes and 10 million intervals. Its historical query checked 150 holes
+  in 2.26 s. All 150 head checks passed, exit 0. The test binary SHA-256 begins `70548a8a4c2acb44`.
+  This is a workstation measurement.
+  Reference-site performance remains open.
 
 - **FACT.** Recovered [artifact 15325856520](https://github.com/Dicklesworthstone/franken_mining/actions/runs/46235868175/artifacts/15325856520)
   from `6d933570` on December 11. The archive and Mac executable matched both SHA-256 pins. GitHub reports expiry
@@ -179,18 +357,37 @@ column gives the next test or decision, with §5 scenario numbers. Field work ne
   The [LOC decision](./DECISION-2026-12-08-loc-budget-telemetry.md) makes the ceiling
   telemetry despite older §0.2 wording. Of 25 gate files, 23 describe passes of varying scope. BULL-01 and
   PIN-06 remain conditional. Prior host measurements and owner waivers stay scoped to their records.
-- **FACT.** At intake 635 of 764 issues were closed. The 26 issues labelled `reality-check-2026-12-11` include
-  the completed parity repair and 25 open follow-ups. **INFERENCE.** Existing tasks alone left gaps between
+- **FACT.** At intake 635 of 764 issues were closed. The 49 issues labelled `reality-check-2026-12-11` include
+  the parity repair and 48 open follow-ups. **INFERENCE.** Existing tasks alone left gaps between
   capabilities, particularly independent trial retention, quarterly scoring, stockpile admission, deck changes,
   offline posting replay, district lift, live deals, alarm review, feed lineage and crew risk. Even full
   implementation cannot supply an independent reviewer, a future outcome or an adopting site.
+- **FACT.** The revised graph has 813 issues, 636 closed, 139 open, 35 in progress and three explicitly
+  blocked. `br ready --limit 0` returned 51, including 29 from this review. No blocking cycles. The 13
+  tracks in `bv --robot-plan` put `bd-240` first by work unblocked. Triage favors `bd-bi9f.1`,
+  `bd-i7d6.1` and `bd-22cw`. **INFERENCE.** Start guidance and assurance evidence alongside Q4 custody.
+  The graph forecast places all 177 unfinished issues by December 12. That cannot include next quarter's
+  outcomes or a year of prospective mapping. Use the decision dates above for scheduling.
+- **FACT.** All 357 plan rows map to issues. The deeper pass at `8e07241f` added 23 issues and revised
+  15 by appending evidence or dependencies. No status changed. The 49 review issues have distinct
+  acceptance texts. The five refinement passes covered missing decisions, dependency order, independent
+  tests, failure evidence and a final check against all 25 goals and 20 scenarios. The last found no
+  further issue changes. `xtask check-beads` passed 813 records with 636 distinct closure reasons and
+  two historical close-window warnings.
 - **FACT.** Clean baseline `bc260ce9`, RCH Linux `trj` build `30149093326061618`, recovered exit 101.
   `cargo test --workspace --locked --no-fail-fast` reported 5,425 passed, 16 failed and 88 ignored across
   439 summaries. Six issuance paths refused an unavailable build revision. A seventh rejected `unknown` as
   the caller-supplied Git SHA. Two tests hit Unix socket path limits.
   Four concerned a stale inventory, two count assertions and invalid close references. Three more exposed
   the SBOM expectation (`bd-fd2z`), a compile-fail example flagged as a write (`bd-ca4l`) and two unsupported
-  doctor counts (`bd-xh5p`). The last finding is outside the Barrick report. No full post-fix Linux pass.
+  doctor counts (`bd-xh5p`). The last finding is outside the Barrick report.
+- **FACT.** Clean Linux retest at `8e07241f9e92b7b804228974e588d24b4f9cfb16` on `trj`, RCH job
+  `30149093326061734`, returned **101** after same-job recovery and terminal acknowledgement.
+  `cargo test -j 2 --workspace --locked --no-fail-fast` gave **5,429 passed, 12 failed, 88 ignored** across
+  439 summaries. The tool catalogue, documentation drift, workspace checks and M0 integration failures
+  cleared. All 12 remaining failures were present at intake. They comprise seven issuance cases, two
+  socket paths and the three individual failures above. An earlier worker refused disk admission before
+  running tests. It contributes zero results.
 - **FACT.** `0696d523` and the receipt corrections under `bd-17y1` preserve the original gate verdicts.
   Native Mac checks passed 111 registry/MCP tests, two documentation tests, two M0 integration tests and
   all five shell steps. An equal-count tool substitution failed at 129/129. A short temp path passed both
