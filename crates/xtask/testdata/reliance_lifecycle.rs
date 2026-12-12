@@ -282,6 +282,32 @@ fn status(text: &str, expected: &str, reusable: bool) {
 
 #[cfg(target_os = "linux")]
 #[test]
+fn build_identity_binds_the_copy_or_refuses_before_writing() {
+    let w = Workspace::new();
+    let before = fs::read(w.path("reliance.log")).unwrap();
+    let revision = env!("FMINE_BUILD_REVISION");
+    let copy = "build-identity.json";
+    if revision == "unknown" {
+        let refused = w.issue(copy, "sponsor", ISSUED, "owner.key", 3);
+        assert!(refused.contains("FMINE-REF-202"), "{refused}");
+        assert!(
+            refused.contains("build revision is unavailable"),
+            "{refused}"
+        );
+        assert!(!w.path(copy).try_exists().unwrap());
+        assert_eq!(fs::read(w.path("reliance.log")).unwrap(), before);
+    } else {
+        w.issue(copy, "sponsor", ISSUED, "owner.key", 0);
+        let records = w.records();
+        assert_eq!(records.len(), 1);
+        assert_eq!(records[0].code_revision, revision);
+        assert!(!fs::read(w.path(copy)).unwrap().is_empty());
+        assert_ne!(fs::read(w.path("reliance.log")).unwrap(), before);
+    }
+}
+
+#[cfg(target_os = "linux")]
+#[test]
 fn issued_copies_are_recallable_and_withdrawal_blocks_reuse_without_destroying_evidence() {
     let w = Workspace::new();
     let genesis = w.head();
