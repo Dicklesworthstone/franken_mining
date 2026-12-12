@@ -32,6 +32,8 @@ use fmine_registry::transcriptions::{
 use crate::js;
 use crate::sources::{DocumentRow, IssuerProfile, transcriptions_path};
 
+pub mod reserve;
+
 /// One cited document whose bytes matched the registry.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct CheckedDocument {

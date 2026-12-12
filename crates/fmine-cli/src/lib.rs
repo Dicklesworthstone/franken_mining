@@ -2847,7 +2847,7 @@ fn report_envelope_with_counts(
             payload.push_str(",\"reserve_replacement\":");
             payload.push_str(&replacement.to_json());
             markdown.push('\n');
-            markdown.push_str(&replacement.to_markdown(None));
+            markdown.push_str(&reserve::to_markdown(replacement, None));
         }
         if let Some(cutoffs) = source_cutoffs {
             payload.push_str(",\"source_cutoffs\":");

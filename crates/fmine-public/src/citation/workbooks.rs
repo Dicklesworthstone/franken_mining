@@ -31,6 +31,7 @@ pub(super) struct RegisteredCatalog<'a> {
     pub workbooks: BTreeSet<&'a str>,
     pub documents: BTreeMap<&'a str, (&'a str, u64, u64)>,
     pub recovery: Option<Json>,
+    pub reserve_replacement: Option<Option<Json>>,
     pub source_cutoffs: Option<Option<Json>>,
     pub headlines: Option<Agreement>,
     pub checked_quotes: BTreeSet<String>,
@@ -284,12 +285,21 @@ impl WorkbookCitationAudit {
                 Refusal::new(fmine_evidence::RefusalCode::UncitedOutput508, detail)
             })
         };
-        if let Some(actual) = payload.get("source_cutoffs") {
-            // DESIGN (bd-oqh9). Cache only the trusted reconstruction, including recipe absence.
-            // Every submitted record must still compare equal, down to the exact fractions and Claims.
-            if catalog.source_cutoffs.is_none() {
-                let readings =
-                    crate::transcribe::load_transcription_report_all_periods(profile, root)?;
+        // DESIGN (bd-7pjq, bd-oqh9). Both appendices use the same authenticated readings.
+        // Cache only trusted reconstructions, including absence. Compare every submitted record.
+        let reserve = payload.get("reserve_replacement");
+        let cutoffs = payload.get("source_cutoffs");
+        let need_reserve = reserve.is_some() && catalog.reserve_replacement.is_none();
+        let need_cutoffs = cutoffs.is_some() && catalog.source_cutoffs.is_none();
+        if need_reserve || need_cutoffs {
+            let readings = crate::transcribe::load_transcription_report_all_periods(profile, root)?;
+            if need_reserve {
+                let appendix =
+                    crate::transcribe::reserve::in_assurance(root, profile, readings.as_ref())?;
+                catalog.reserve_replacement =
+                    Some(appendix.map(|a| parse_section(a.to_json())).transpose()?);
+            }
+            if need_cutoffs {
                 let appendix =
                     crate::transcribe::load_cutoff_appendix(root, profile, readings.as_ref())?;
                 catalog.source_cutoffs = Some(
@@ -298,13 +308,29 @@ impl WorkbookCitationAudit {
                         .transpose()?,
                 );
             }
-            if catalog.source_cutoffs.as_ref().and_then(Option::as_ref) != Some(actual) {
-                self.findings.push(finding(
-                    &format!("{path}.source_cutoffs"),
-                    "source_cutoffs_mismatch",
-                    "",
-                ));
-            }
+        }
+        let expected_reserve = catalog
+            .reserve_replacement
+            .as_ref()
+            .and_then(Option::as_ref);
+        if let Some(actual) = reserve
+            && (expected_reserve != Some(actual)
+                || payload.get("through").is_some_and(|v| *v != Json::Null))
+        {
+            self.findings.push(finding(
+                &format!("{path}.reserve_replacement"),
+                "reserve_replacement_mismatch",
+                "",
+            ));
+        }
+        if let Some(actual) = cutoffs
+            && catalog.source_cutoffs.as_ref().and_then(Option::as_ref) != Some(actual)
+        {
+            self.findings.push(finding(
+                &format!("{path}.source_cutoffs"),
+                "source_cutoffs_mismatch",
+                "",
+            ));
         }
         let expected = &mut catalog.recovery;
         let Some(actual) = payload.get("recovery").filter(|v| !matches!(v, Json::Null)) else {

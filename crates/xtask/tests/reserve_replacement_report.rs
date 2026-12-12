@@ -325,6 +325,82 @@ fn refused(envelope: &Envelope, code: &str, exit: u8) {
 }
 
 #[test]
+fn registered_audit_reconstructs_replacement_values_and_claims_for_each_record() {
+    use fmine_public::citation::{audit_citations_ndjson_reader, audit_workbook_citations};
+    use fmine_public::transcribe::reserve::BARRICK_BINDINGS;
+
+    // Exercise the Barrick selector with the invented document and rules, never issuer bytes.
+    let fixture = Fixture::new("registered-audit", true);
+    let root = &fixture.root;
+    let select = |s: String| {
+        s.replace(ISSUER, "barrick")
+            .replace("gold_headline", "rr_gold_headline")
+            .replace("geo_headline", "rr_geo_headline")
+    };
+    for path in [
+        registry_path(root, ISSUER),
+        transcriptions_path(root, ISSUER),
+    ] {
+        let name = path.with_file_name("barrick.toml");
+        fs::write(name, select(fs::read_to_string(path).unwrap())).unwrap();
+    }
+    fs::create_dir(root.join("registries/reserve_replacement")).unwrap();
+    fs::write(root.join(BARRICK_BINDINGS), select(bindings())).unwrap();
+    let profile = load_issuer_profile(root, "barrick").unwrap();
+    let args = Fixture::args(&[])
+        .into_iter()
+        .map(|s| match s.as_str() {
+            ISSUER => "barrick".to_owned(),
+            BINDINGS => BARRICK_BINDINGS.to_owned(),
+            _ => s,
+        })
+        .collect::<Vec<_>>();
+    let report = invoke(&args, root).0;
+    ok(&report);
+    let original = format!(
+        r#"{{"sources":[],"reserve_replacement":{}}}"#,
+        report.payload_json
+    );
+    let audit = |s: &str| audit_workbook_citations(s, profile.clone(), root).unwrap();
+    let verified = audit(&original);
+    assert!(verified.findings.is_empty(), "{verified:?}");
+    let mut stream = format!("{original}\n");
+    for (before, after) in [
+        (
+            r#""annual":{"net_change":{"printed":{"num":"54""#,
+            r#""annual":{"net_change":{"printed":{"num":"55""#,
+        ),
+        (r#""claim_id":"clm_"#, r#""claim_id":"clm_0"#),
+        (r#""bindings_sha256":""#, r#""bindings_sha256":"0"#),
+        (r#""sources":[]"#, r#""sources":[],"through":"2032Q4""#),
+    ] {
+        let changed = original.replacen(before, after, 1);
+        assert_ne!(changed, original, "{before}");
+        assert!(
+            audit(&changed)
+                .findings
+                .iter()
+                .any(|f| f.kind == "reserve_replacement_mismatch")
+        );
+        writeln!(stream, "{changed}").unwrap();
+    }
+    writeln!(stream, "{original}").unwrap();
+    let result = audit_citations_ndjson_reader(stream.as_bytes(), Some((&profile, root))).unwrap();
+    assert_eq!(result.records, 6);
+    assert_eq!(
+        result
+            .findings
+            .iter()
+            .filter(|f| f.kind == "reserve_replacement_mismatch")
+            .map(|f| f.path.clone())
+            .collect::<Vec<_>>(),
+        (2..=5)
+            .map(|i| format!("line[{i}]:$.reserve_replacement"))
+            .collect::<Vec<_>>()
+    );
+}
+
+#[test]
 fn document_only_command_computes_both_bases_and_preserves_separate_printed_totals() {
     let fixture = Fixture::new("positive", true);
     assert!(

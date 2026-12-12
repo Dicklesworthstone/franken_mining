@@ -470,7 +470,7 @@ impl Report {
             );
         }
         match &self.source {
-            Ok(source) => out.push_str(&source.to_markdown(Some(&self.as_of))),
+            Ok(source) => out.push_str(&reserve::to_markdown(source, Some(&self.as_of))),
             Err(r) => {
                 let _ = writeln!(
                     out,

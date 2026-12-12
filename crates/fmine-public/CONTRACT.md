@@ -510,6 +510,10 @@ The public lane of M0 (`fmine assure public`).
     rule, canonical rational or numeric representation, and sorted Claim anchors. It recounts the
     quarter outcomes. Issuer-checked saved JSON and NDJSON also require an exact reconstruction
     of the appendix from registered inputs. A structural check alone cannot establish arithmetic parity.
+  - DESIGN (bd-7pjq). The registered citation audit reconstructs each submitted reserve-replacement
+    appendix with the same reader as unbounded Barrick assurance. It compares the full series, Claims,
+    pending readings and digests against registered inputs. A bounded report cannot include the appendix.
+    NDJSON can reuse a source reconstruction across records. Each record receives its own verdict.
   - DESIGN (bd-oqh9). For every submitted `source_cutoffs` section, the issuer citation check
     rebuilds the technical-report rows from the local cutoff definitions, verified PDFs and
     all-period readings. Missing recipes, different results and stale Claims fail the comparison.
