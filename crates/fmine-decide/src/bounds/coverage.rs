@@ -631,7 +631,15 @@ fn aggregate_tested_recovery(
 
     // A reviewed edge affects every row of an origin. Never let a conflicting row
     // silently replace an original reading or select a parent by insertion order.
-    let present_origins: BTreeSet<&OriginId> = relevant.iter().map(|s| &s.origin_id).collect();
+    // Every row of a reviewed replacement must be available at or after every
+    // reading it supersedes. Keep both endpoints even for duplicate origins.
+    let mut availability = BTreeMap::new();
+    for sample in &relevant {
+        let at = sample.available_at_ns;
+        let (first, last) = availability.entry(&sample.origin_id).or_insert((at, at));
+        *first = (*first).min(at);
+        *last = (*last).max(at);
+    }
     let mut lineage = BTreeMap::new();
     let mut prep_for_origin = BTreeMap::new();
     for sample in &relevant {
@@ -662,7 +670,7 @@ fn aggregate_tested_recovery(
             _ => None,
         };
         if let Some((target, _)) = edge
-            && (target == &sample.origin_id || !present_origins.contains(target))
+            && (target == &sample.origin_id || !availability.contains_key(target))
         {
             return Err(bad(
                 RefusalCode::NoClaimInDomain201,
@@ -689,7 +697,7 @@ fn aggregate_tested_recovery(
 
     // Resolve copies and corrections together. Competing branches replace the same
     // original reading, even when the later correction names an intermediate vintage.
-    let mut resolved: BTreeMap<&OriginId, (&OriginId, Option<u64>)> = BTreeMap::new();
+    let mut resolved: BTreeMap<&OriginId, (&OriginId, Option<u64>, i64)> = BTreeMap::new();
     let mut latest: BTreeMap<&OriginId, u64> = BTreeMap::new();
     for &start in lineage.keys() {
         let mut cur = start;
@@ -707,9 +715,23 @@ fn aggregate_tested_recovery(
             chain.push((cur, rank));
             cur = next;
         }
-        let (root, mut prior) = *resolved.entry(cur).or_insert((cur, None));
+        // All targets were checked above. A copy carries its ancestors' latest
+        // availability along its own path, never into a sibling branch.
+        let (root, mut prior, mut available_at) =
+            *resolved
+                .entry(cur)
+                .or_insert((cur, None, availability[cur].1));
         for (origin, rank) in chain.into_iter().rev() {
+            let (first, last) = availability[origin];
             if let Some(rank) = rank {
+                if first < available_at {
+                    return Err(bad(
+                        RefusalCode::StaleAnchor502,
+                        format!(
+                            "correction {origin} at {first} ns predates its target history at {available_at} ns"
+                        ),
+                    ));
+                }
                 if prior.is_some_and(|p| rank <= p) {
                     return Err(bad(
                         RefusalCode::StaleAnchor502,
@@ -720,7 +742,8 @@ fn aggregate_tested_recovery(
                 *newest = (*newest).max(rank);
                 prior = Some(rank);
             }
-            resolved.insert(origin, (root, prior));
+            available_at = available_at.max(last);
+            resolved.insert(origin, (root, prior, available_at));
         }
     }
 
@@ -730,7 +753,7 @@ fn aggregate_tested_recovery(
 
     for sample in &relevant {
         anchors.push(sample.anchor.clone());
-        let Some(&(root, rank)) = resolved.get(&sample.origin_id) else {
+        let Some(&(root, rank, _)) = resolved.get(&sample.origin_id) else {
             return Err(bad(
                 RefusalCode::NoClaimInDomain201,
                 "unresolved testwork origin",
@@ -1327,6 +1350,74 @@ mod tests {
             aggregate_tested_recovery(&ids, &rows[..2]),
             Err(r) if r.code == "FMINE-REF-304"
         ));
+    }
+
+    #[test]
+    fn a_correction_must_cover_every_target_reading_even_through_a_copy() {
+        let ids = BTreeSet::from(["base".to_owned()]);
+        let original = OriginId::parse("original").unwrap();
+        let copy = sample(
+            "copy",
+            "link",
+            OriginRelation::PublicationCopy {
+                of_origin: original.clone(),
+            },
+            iv(4, 8, 10),
+            6,
+        );
+        for target in [original, copy.origin_id.clone()] {
+            let via_copy = target == copy.origin_id;
+            let mut rows = [
+                sample(
+                    "base",
+                    "original",
+                    OriginRelation::NewObservation,
+                    iv(4, 8, 10),
+                    5,
+                ),
+                sample(
+                    "later",
+                    "original",
+                    OriginRelation::NewObservation,
+                    iv(1, 9, 10),
+                    7,
+                ),
+                copy.clone(),
+                sample(
+                    "update",
+                    "correction",
+                    OriginRelation::SupersedingPublication {
+                        supersedes: target,
+                        vintage_rank: 1,
+                    },
+                    iv(7, 8, 10),
+                    6,
+                ),
+            ];
+            for _ in 0..2 {
+                assert!(matches!(
+                    aggregate_tested_recovery(&ids, &rows),
+                    Err(r) if r.code == "FMINE-REF-502" && r.what.contains("correction")
+                ));
+                rows.reverse();
+            }
+            rows[3].available_at_ns = 7;
+            let result = aggregate_tested_recovery(&ids, &rows).unwrap();
+            assert_eq!(result.recovery, iv(7, 8, 10));
+            assert_eq!(result.canonical_origin_count, 1);
+            assert_eq!(result.anchors.len(), 4);
+            rows[2].available_at_ns = 8;
+            if via_copy {
+                assert!(
+                    matches!(aggregate_tested_recovery(&ids, &rows), Err(r) if r.code == "FMINE-REF-502")
+                );
+            } else {
+                assert_eq!(
+                    aggregate_tested_recovery(&ids, &rows).unwrap().recovery,
+                    result.recovery
+                );
+            }
+        }
     }
 
     #[test]

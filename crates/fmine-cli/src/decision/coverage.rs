@@ -2,7 +2,7 @@
 //! the existing exact recovery-bound engine. The policy supplies no weight overrides.
 //! Determinism: Exact
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use fmine_claim::UuTerm;
@@ -133,7 +133,6 @@ fn load_card(
         .collect();
     let physical =
         |id: &str| covered.contains(id) || domain.out_of_smu_range_sample_ids.contains(id);
-    let mut originals = BTreeMap::new();
     let mut corrections = BTreeSet::new();
     let mut samples = Vec::new();
     let mut unknown = None;
@@ -205,8 +204,6 @@ fn load_card(
                             ),
                         ));
                     }
-                    let latest = originals.entry(origin).or_insert(available_at_ns);
-                    *latest = (*latest).max(available_at_ns);
                     (
                         OriginRelation::UnknownDependence,
                         RelationStatus::ProposedAssertion,
@@ -260,23 +257,6 @@ fn load_card(
                 return Err(bad(
                     RefusalCode::UndeclaredUnitBasisOrTz107,
                     format!("unsupported table {table} at line {}", row.line),
-                ));
-            }
-        }
-    }
-    // The physical observation still has to exist at the cut, regardless of policy row order.
-    for sample in &samples {
-        if let OriginRelation::SupersedingPublication { supersedes, .. } = &sample.relation {
-            let Some(original_time) = originals.get(supersedes.as_str()) else {
-                return Err(bad(
-                    RefusalCode::NotObservable202,
-                    format!("missing original testwork for {supersedes}"),
-                ));
-            };
-            if sample.available_at_ns < *original_time {
-                return Err(bad(
-                    RefusalCode::StaleAnchor502,
-                    format!("correction {} predates {supersedes}", sample.origin_id),
                 ));
             }
         }

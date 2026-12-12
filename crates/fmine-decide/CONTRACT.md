@@ -464,6 +464,10 @@ onto S1's exact contained-metal recovery-bounds kernel. Covered bands form strat
 bands collapse into one stratum `U`; weights use exact contained-metal shares (never tonne shares), with
 point weights marked `point_weight_degenerate` on the card. `PublicationCopy`, `RepeatedReading`,
 `TechnicalReplicate`, and duplicate rows follow `BD-352` origin accounting and never narrow `R_T`.
+DESIGN (bd-p3vw). A reviewed replacement may change that interval only if its rank advances
+along the target chain and every replacement row is available at or after every row on that
+chain, including copies. An earlier replacement refuses with `FMINE-REF-502`. A later copy
+on another branch does not move the target date.
 For positive-metal feed with no covered bands, `w_U = 1` and the aggregate equals the declared untested
 interval. The card labels the tested interval inactive and reports zero tested origins.
 Default `R_U` is physical `[0, 1]` classed `Assumed` unless a cited narrower `Elicited`/`Transferred`/`Assumed`
