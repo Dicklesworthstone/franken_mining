@@ -615,6 +615,81 @@ fn table_evidence_cut_is_explicit_and_does_not_silently_drop_declared_later_sour
 }
 
 #[test]
+fn citation_check_reproduces_explicit_table_selection_before_counting_workbook_values() {
+    let root = workspace("agreed");
+    let mut selection = ASSURE.to_vec();
+    selection.extend(["--table-as-of", "2026-04-01"]);
+    let report = successful(&root, &selection);
+    let body = report.to_json();
+    let save = |s: &str| std::fs::write(root.join("saved.json"), s).expect("saved report");
+    save(&format!("  {body}\n"));
+    let mut args = vec!["check", "citations", "saved.json"];
+    args.extend_from_slice(&selection[2..]);
+    let audit = |args: &[&str]| invoke(&root, args);
+    let verified = value(&successful(&root, &args));
+    assert_eq!(get(&verified, "valid"), &Json::Bool(true));
+    let registered = get(&verified, "workbook_verification");
+    assert!(
+        get(registered, "matching_cell_values")
+            .u64()
+            .is_some_and(|n| n > 0)
+    );
+    assert_eq!(
+        text(get(registered, "declared_tables"), "table_as_of"),
+        "2026-04-01"
+    );
+    assert!(audit(&args[..5]).to_json().contains("FMINE-REF-508"));
+    assert!(audit(&args[..7]).to_json().contains("FMINE-REF-508"));
+    for invalid in [
+        vec!["--definitions", "tables.toml"],
+        vec!["--issuer", "synthetic", "--table-as-of", "2026-04-01"],
+        vec![
+            "--issuer",
+            "synthetic",
+            "--definitions",
+            "tables.toml",
+            "--ndjson",
+        ],
+        vec![
+            "--issuer",
+            "synthetic",
+            "--definitions",
+            "tables.toml",
+            "--table-as-of",
+            "2026-02-30",
+        ],
+    ] {
+        let mut bad = args[..3].to_vec();
+        bad.extend(invalid);
+        assert_eq!(audit(&bad).exit_code, 2);
+    }
+    for (from, to) in [
+        (
+            r#""scope":"identity","identities":["balance"],"state":"i""#,
+            r#""scope":"identity","identities":["balance"],"state":"iii""#,
+        ),
+        (
+            r#""source_bytes_verified":true"#,
+            r#""source_bytes_verified":false"#,
+        ),
+        (
+            r#""execution_authorized":false"#,
+            r#""execution_authorized":true"#,
+        ),
+    ] {
+        let changed = body.replacen(from, to, 1);
+        assert_ne!(body, changed, "{from}");
+        save(&changed);
+        let rejected = audit(&args);
+        assert!(rejected.to_json().contains("FMINE-REF-508"));
+        assert_eq!(get(&value(&rejected), "workbook_verification"), &Json::Null);
+    }
+    save(&body);
+    std::fs::write(root.join("tables.toml"), definitions(-1)).expect("changed definitions");
+    assert!(audit(&args).to_json().contains("FMINE-REF-508"));
+}
+
+#[test]
 fn complete_combined_report_replays_only_with_matching_explicit_definitions() {
     let root = workspace("agreed");
     let report = successful(&root, &ASSURE);

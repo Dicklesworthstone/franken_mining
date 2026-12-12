@@ -24,29 +24,39 @@ pub(super) fn execute(
     table_as_of: Option<&str>,
     count_format: AssuranceCountFormat,
 ) -> Envelope {
-    if table_as_of.is_some_and(|cut| !is_date(cut)) {
-        return refused(Refusal::new(
-            RefusalCode::UndeclaredUnitBasisOrTz107,
-            "--table-as-of needs a valid YYYY-MM-DD date and limits only declared document tables",
-        ));
-    }
-    let mut loaded = match load_public_assurance(issuer, None, root) {
-        Ok(loaded) => loaded,
-        Err(envelope) => return *envelope,
-    };
-    let mut assurance = render_loaded_public(&mut loaded, root, count_format);
-    if assurance.status != "ok" {
-        return assurance;
-    }
-    let assessed = tables::document_tables(root, &loaded.profile, definitions, table_as_of, None);
-    let assessment = match assessed {
-        Ok(assessment) => assessment,
-        Err(refusal) => return refused(refusal),
-    };
+    let (mut assurance, assessment) =
+        match prepare(root, issuer, definitions, table_as_of, count_format) {
+            Ok(parts) => parts,
+            Err(envelope) => return *envelope,
+        };
     match attach(&mut assurance, issuer, table_as_of, &assessment) {
         Ok(()) => assurance,
         Err(refusal) => refused(refusal),
     }
+}
+
+/// Keep the baseline available for the independent workbook audit before binding the appendix.
+pub(super) fn prepare(
+    root: &Path,
+    issuer: &str,
+    definitions: &Path,
+    table_as_of: Option<&str>,
+    count_format: AssuranceCountFormat,
+) -> Result<(Envelope, Envelope), Box<Envelope>> {
+    if table_as_of.is_some_and(|cut| !is_date(cut)) {
+        return Err(Box::new(refused(Refusal::new(
+            RefusalCode::UndeclaredUnitBasisOrTz107,
+            "--table-as-of needs a valid YYYY-MM-DD date and limits only declared document tables",
+        ))));
+    }
+    let mut loaded = load_public_assurance(issuer, None, root)?;
+    let assurance = render_loaded_public(&mut loaded, root, count_format);
+    if assurance.status != "ok" {
+        return Err(Box::new(assurance));
+    }
+    let assessment = tables::document_tables(root, &loaded.profile, definitions, table_as_of, None)
+        .map_err(|r| Box::new(refused(r)))?;
+    Ok((assurance, assessment))
 }
 
 fn refused(refusal: Refusal) -> Envelope {

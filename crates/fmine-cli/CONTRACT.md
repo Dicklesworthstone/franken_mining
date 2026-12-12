@@ -2905,6 +2905,11 @@ None: every failure is a usage error or a typed refusal.
   `--through` and `--synthetic` are incompatible. Sources and agreement failures refuse the whole
   combined run; exact infeasibility and missing individual operands remain findings. The same explicit
   definitions and table cut are supported by `assure replay`, which compares the complete envelope.
+  DESIGN (bd-lw9d). For a single current combined report, `check citations <file> --issuer <issuer>
+  --definitions <path> [--table-as-of YYYY-MM-DD]` reconstructs the whole envelope with those inputs.
+  Only a matching report proceeds to an independent citation audit of its workbook baseline. The
+  receipt binds the submission hash and names the selected definitions and date. No submitted path
+  selects a local input. The definitions option is incompatible with streaming NDJSON.
   Comparative same-name quantities remain distinct through full-period admission. Integration and
   actual-binary parity checks use invented sources in `public_assure_tables`; no real-source gate closes.
 - DESIGN (BD-330.S1): `assure public --issuer <issuer> --html-definitions <path>` retains the full
@@ -2928,6 +2933,10 @@ None: every failure is a usage error or a typed refusal.
   document's bytes, even when its values have no readings, and selects only the declared quantities while
   retaining all readers at their locators. It delegates exact arithmetic, joint consistency, checked
   certificates and correction sets to `fmine-metrics::roll_forward`; it selects no corrected value.
+  For declared identities, `pdf_tables` links each result to `checks` by the full list of identity IDs.
+  A checked witness yields (i). A checked conflict with minimal cell evidence yields (iii).
+  Missing inputs and incomplete proofs yield (v) with a reason. Joint states describe the whole
+  connected system. They do not assign blame to every member. The outer digest covers this projection.
   Infeasibility is a reported finding with exit zero. Missing or altered source bytes and disagreeing readers
   retain their typed refusals. Missing agreed operands remain explicit unresolved identities, including
   their available evidence. PDF report digests bind definitions, readings, results and pending readers;

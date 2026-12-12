@@ -713,6 +713,12 @@ class TableScenarios(unittest.TestCase):
         refusal, = checks["refused"]
         self.assertEqual(refusal["identity"], "e698_fy2025_mda_gold_balance")
         self.assertIn("no agreed reading for quantity rr_gold_ad_reduction_2025", refusal["reason"])
+        self.assertEqual(payload["pdf_tables"], [
+            {"scope": "identity", "identities": fourmile["identities"], "state": "i",
+             "label": "consistent", "reason": None},
+            {"scope": "identity", "identities": [refusal["identity"]], "state": "v",
+             "label": "refused", "reason": refusal["reason"]},
+        ])
         reading, = payload["pending_readings"]
         self.assertIn("Barrick_Q4_2025_MD-A.pdf:p19:", reading["locator"])
         self.assertEqual(reading["reader"], "reader_a")
@@ -726,6 +732,8 @@ class TableScenarios(unittest.TestCase):
         checks = payload["checks"]
         self.assertEqual(payload["pending_readings"], [])
         self.assertEqual(checks["refused"], [])
+        self.assertEqual([(row["identities"], row["state"]) for row in payload["pdf_tables"]],
+                         [(["e698_fourmile_gold_balance"], "i"), (["e698_fy2025_mda_gold_balance"], "i")])
         readings = [cell["source"] for cell in checks["cells"]]
         adjustments = {
             (reading["doc"], reading["quantity"], reading["token"])
@@ -930,6 +938,12 @@ class TableScenarios(unittest.TestCase):
         self.assertIn('"verdict":"infeasible","checked":true', text)
         self.assertIn('"certificate_digest":"', text)
         self.assertIn('"blame":{"status":"blamed"', text)
+        self.assertEqual({tuple(r["identities"]): r["state"] for r in conflict["payload"]["pdf_tables"]},
+                         {("reserve_rollforward",): "iii", ("multi_year",): "i"})
+        rendered = binary(root, BASE, "markdown")
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
+        self.assertIn("(iii) issuer discrepancy", rendered.stdout)
+        self.assertIn("(i) consistent", rendered.stdout)
         self.assertNotEqual(positive["payload"], conflict["payload"])
         self.assertNotEqual(report_digest(positive["payload"]), report_digest(conflict["payload"]))
         self.assertNotEqual(positive["payload"]["digest"], conflict["payload"]["digest"])
@@ -1231,6 +1245,10 @@ class ContainedMetalScenarios(unittest.TestCase):
             component, = envelope["payload"]["checks"]["components"]
             self.assertEqual((component["verdict"], component["checked"]), (expected, True))
         self.assertEqual(component["identities"], ["contained", "resource_subtotal"])
+        self.assertEqual(envelope["payload"]["pdf_tables"], [
+            {"scope": "joint", "identities": ["contained", "resource_subtotal"],
+             "state": "iii", "label": "issuer_discrepancy", "reason": None},
+        ])
         pack_dir = root / "pack"
         pack_dir.mkdir()
         (pack_dir / "resources.toml").write_bytes((root / DEFINITIONS).read_bytes())

@@ -236,6 +236,7 @@ pub enum CliCommand {
         input: PathBuf,
         issuer: Option<String>,
         ndjson: bool,
+        tables: Option<(PathBuf, Option<String>)>,
     },
     /// Screen a pack of local drill-release and developer NPV worksheets.
     ScreenTarget {
@@ -3163,7 +3164,14 @@ fn execute_command_with_counts(
             input,
             issuer,
             ndjson,
-        } => citation_check::execute(input, issuer.as_deref(), *ndjson, workspace_root),
+            tables,
+        } => citation_check::execute(
+            input,
+            issuer.as_deref(),
+            *ndjson,
+            tables.as_ref(),
+            workspace_root,
+        ),
         CliCommand::ScreenTarget { docs, table_as_of } => {
             screen_target::execute(docs, workspace_root, table_as_of.as_deref())
         }

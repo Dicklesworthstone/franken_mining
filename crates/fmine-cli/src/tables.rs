@@ -8,7 +8,7 @@ use std::path::Path;
 use fmine_core::hash::{Digest32, sha256};
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_metrics::cutoff::source::{self, CutoffClaims, SourceReport};
-use fmine_metrics::roll_forward::{self, TableReport};
+use fmine_metrics::roll_forward::{self, ComponentCheck, TableReport};
 use fmine_numerics::exact_feas::{BlameOutcome, CorrectionLabel, Interval, Outcome};
 use fmine_public::sources::{IssuerProfile, load_issuer_profile, transcriptions_path};
 use fmine_public::transcribe::{check_docs, load_transcription_quantities_for_period_as_of};
@@ -387,6 +387,29 @@ pub(super) fn evaluate_captured(
         pending_json,
         js(NO_CLAIM),
     );
+    if !report.definitions.is_empty() {
+        body.pop();
+        body.push_str(",\"pdf_tables\":[");
+        let mut rows = Vec::new();
+        for check in &report.components {
+            let (state, label, reason) = pdf_state(check);
+            let ids = &check.component.identities;
+            let scope = if ids.len() == 1 { "identity" } else { "joint" };
+            let names = ids.iter().map(|id| js(id)).collect::<Vec<_>>().join(",");
+            rows.push(format!(
+                r#"{{"scope":"{scope}","identities":[{names}],"state":"{state}","label":"{label}","reason":{}}}"#,
+                reason.map_or_else(|| "null".into(), js)
+            ));
+        }
+        for refusal in &report.refused {
+            rows.push(format!(
+                r#"{{"scope":"identity","identities":[{}],"state":"v","label":"refused","reason":{}}}"#,
+                js(&refusal.identity), js(&refusal.reason)
+            ));
+        }
+        body.push_str(&rows.join(","));
+        body.push_str("]}");
+    }
     if let Some(bridge) = &bridge {
         body.pop();
         body.push_str(",\"cost_bridge\":");
@@ -414,6 +437,28 @@ pub(super) fn evaluate_captured(
         envelope,
         cutoff_claims,
     })
+}
+
+/// DESIGN (BD-340.S5). The witness or certificate belongs to the connected system.
+/// Separate equations can each be feasible while their shared cell has no possible value.
+fn pdf_state(check: &ComponentCheck) -> (&'static str, &'static str, Option<&str>) {
+    let reason = match &check.component.outcome {
+        Outcome::Feasible { .. } => return ("i", "consistent", None),
+        Outcome::Infeasible { .. } => match &check.blame {
+            Some(BlameOutcome::Blamed(b))
+                if check.certificate_digest.is_some()
+                    && !b.conflicts.is_empty()
+                    && !b.corrections.is_empty() =>
+            {
+                return ("iii", "issuer_discrepancy", None);
+            }
+            Some(BlameOutcome::Indeterminate { reason }) => reason.as_str(),
+            _ => "missing checked certificate or minimal conflict",
+        },
+        Outcome::NotRefuted => "relaxation only, no exact witness",
+        Outcome::Indeterminate { reason } => reason.as_str(),
+    };
+    ("v", "refused", Some(reason))
 }
 
 fn outcome(value: &Outcome) -> &'static str {
@@ -521,20 +566,22 @@ fn document_markdown(
         }
     }
     out.push_str(
-        "\n## Joint results\n\n| Identities | Result | Checked certificate |\n|---|---|---|\n",
+        "\n## Joint results\n\nEach state applies to the listed identities together.\n\n| Identities | Result | State | Checked certificate |\n|---|---|---|---|\n",
     );
     for check in &report.components {
+        let (state, label, reason) = pdf_state(check);
         let _ = writeln!(
             out,
-            "| {} | {} | {} |",
+            "| {} | {} | ({state}) {} | {} |",
             text(&check.component.identities.join(", ")),
             outcome(&check.component.outcome),
+            label.replace('_', " "),
             check
                 .certificate_digest
                 .as_deref()
                 .map_or_else(|| "—".to_string(), |d| format!("`{d}`")),
         );
-        if let Outcome::Indeterminate { reason } = &check.component.outcome {
+        if let Some(reason) = reason {
             let _ = writeln!(out, "\n{}\n", text(reason));
         }
     }
@@ -591,7 +638,7 @@ fn document_markdown(
     }
     if !report.refused.is_empty() {
         out.push_str(
-            "\n## Unresolved identities\n\n| Identity | Document | Reason |\n|---|---|---|\n",
+            "\n## Unresolved identities\n\nState (v) refused\n\n| Identity | Document | Reason |\n|---|---|---|\n",
         );
         for refused in &report.refused {
             let _ = writeln!(

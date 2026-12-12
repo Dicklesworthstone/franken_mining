@@ -603,6 +603,65 @@ reader = "{reader}""#
     }
 
     #[test]
+    #[ignore = "requires registered Fourmile and FY2025 MD&A PDFs and two-reader transcriptions"]
+    fn registered_e698_signed_tie_reproduces_the_three_proper_pairs() {
+        use Convention::{HalfDown, HalfEven, HalfUp, Truncate};
+        use fmine_numerics::exact_feas::discover::Fit;
+        use fmine_public::transcribe::load_transcription_quantities_for_period_as_of;
+
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+        let profile = load_issuer_profile(&root, "barrick").expect("registered Barrick sources");
+        let report = load_transcription_quantities_for_period_as_of(
+            &profile,
+            &root,
+            "2026-04-16",
+            &["rr_gold_depletion_2025".into(), "rr_gold_net_2025".into()],
+            None,
+            "2025",
+        )
+        .expect("verified documents")
+        .expect("registered readings");
+        assert_eq!(report.agreement.accepted.len(), 4);
+        assert!(report.agreement.single_reader.is_empty());
+        for r in &report.agreement.accepted {
+            assert!(r.readers.len() >= 2);
+            let expected = match (r.locator.doc.as_str(), r.quantity.as_str()) {
+                ("Fourmile_Feb2026.pdf", "rr_gold_depletion_2025") => (14, "(3.6)"),
+                ("Fourmile_Feb2026.pdf", "rr_gold_net_2025") => (14, "1.7"),
+                ("Barrick_Q4_2025_MD-A.pdf", "rr_gold_depletion_2025") => (71, "(3.7)"),
+                ("Barrick_Q4_2025_MD-A.pdf", "rr_gold_net_2025") => (71, "1.8"),
+                other => panic!("unexpected source {other:?}"),
+            };
+            assert_eq!((r.locator.page, r.token.as_str()), expected);
+        }
+        let discovery = report
+            .tie
+            .expect("tie")
+            .expect("admitted")
+            .discovery
+            .expect("comparison");
+        assert_eq!(discovery.assignments.len(), 16);
+        assert_eq!(discovery.closed.fit, Fit::Points);
+        // FACT (E850, PO-PUB-13). With signed depletion the strict boundary directions
+        // oppose the positive net change. The proper pairs agree with the magnitude fixture.
+        assert!(!discovery.assignments.iter().any(|a| a.fit == Fit::Points));
+        let pairs: Vec<_> = discovery
+            .assignments
+            .iter()
+            .filter(|a| a.fit == Fit::Proper)
+            .map(|a| (a.conventions[1].1, a.conventions[0].1))
+            .collect();
+        assert_eq!(
+            pairs,
+            [
+                (Truncate, HalfUp),
+                (Truncate, HalfDown),
+                (Truncate, HalfEven)
+            ]
+        );
+    }
+
+    #[test]
     fn test_transcribed_tie_discovers_the_deck_convention() {
         let ws = workspace("tie", &rows());
         let r = run(&ws).expect("run");

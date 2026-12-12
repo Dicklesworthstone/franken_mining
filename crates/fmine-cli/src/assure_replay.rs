@@ -442,7 +442,11 @@ fn invalid(detail: &str) -> Envelope {
     )
 }
 
-fn first_difference(expected: &Json, saved: &Json, path: &str) -> Option<(String, &'static str)> {
+pub(super) fn first_difference(
+    expected: &Json,
+    saved: &Json,
+    path: &str,
+) -> Option<(String, &'static str)> {
     match (expected, saved) {
         (Json::Object(expected), Json::Object(saved)) => {
             let expected: BTreeMap<_, _> = expected.iter().map(|(k, v)| (k.as_str(), v)).collect();
