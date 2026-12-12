@@ -421,6 +421,11 @@ The results are descriptive arithmetic. None identifies an operational cause, fo
 - **`recovery::render`** serializes retained recovery values for Claim inspection, including exact rational
   bounds, signed differences and explicitly numerical square-root enclosures. The codecs preserve the CLI's
   established JSON bytes; callers remain responsible for Claim identity, source and public-clearance checks.
+- DESIGN (BD-070). In an infeasible additive component, a movement negation that narrows one absolute
+  printed gap and widens another enters `movement_sign_conflicts` only with a checked certificate for
+  the altered component. Each gap is the signed sum of printed members minus the total, in the declared
+  unit. Overflow omits the optional diagnostic. Only a checked joint witness qualifies for
+  `movement_sign_flip_witnesses`. Neither outcome changes an admitted reading or the original verdict.
 - **`roll_forward::assess`** gives a `TableReport` (schema `fmine.pdf-table-check.v1`, `gate_eligible:false`). Conflicts carry the kernel certificate digest and minimum or inclusion-minimal correction sets with exact implied intervals. Feasible components carry the narrowed ranges satisfying all declared identities. The JSON report and its SHA-256 digest bind all declarations, admitted source readings, rejected candidate readings, reader roles, filing metadata, cut-off rows and results. **`assess_with_metrics`** also binds each reserve-replacement ratio to exactly one cited percentage definition in the metric registry, and the definition's full metadata enters the report digest. `fmine-cli`'s `tables.rs` calls `assess_with_metrics`.
 - **`reserve_replacement::assess`** gives a `ReplacementReport` (schema `fmine.reserve-replacement-report.v1`): per series, a `SeriesAssessment` with annual results, totals, aggregate results, the joint ratio bounds and each headline's `HeadlineState`, or a `SeriesRefusal` with its evidence. The digest binds selections, rules, decks, source metadata, admitted readings and results. `fmine-cli`'s `reserve.rs` (`fmine reserve replacement`) calls it.
   `ReplacementReport::claims` and `SeriesResult::claims` recheck the calculation before producing canonical

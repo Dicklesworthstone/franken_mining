@@ -242,6 +242,8 @@ Run the commands from the repository root.
 cargo run --locked -p fmine-cli --bin fmine -- check tables --issuer barrick \
   --definitions repro/barrick/e692_geo_totals.toml --as-of 2026-02-05 --format markdown
 cargo run --locked -p fmine-cli --bin fmine -- check tables --issuer barrick \
+  --definitions repro/barrick/fy2024_gold_roll_forward.toml --as-of 2025-02-12 --format markdown
+cargo run --locked -p fmine-cli --bin fmine -- check tables --issuer barrick \
   --definitions repro/barrick/e144_copper_roll_forward.toml --as-of 2026-04-16 --format markdown
 cargo run --locked -p fmine-cli --bin fmine -- check tables --issuer barrick \
   --definitions repro/barrick/e698_roll_forwards.toml --as-of 2026-04-16 --format markdown
@@ -253,6 +255,42 @@ the cumulative depletion and net-change totals (E144, E857). Use the 21 printed 
 as observations. Each movement enters its annual balance and its column total with the original sign.
 The report gives the checked conflict and the implied interval conditional on the indicated cell correction
 and the other printed rounding intervals.
+
+INFERENCE (E144, Fourmile p. 14). The printed copper balance gives 40,201 − 708 + 131 − 39,361 = 263 Mlb.
+Look for `movement_sign_conflicts` in the component. Changing +131 to −131 would leave a 1 Mlb gap in the
+annual balance and change the net-change subtotal's gap from 0 to −262 Mlb. The trial has its own conflict
+certificate. The deck remains a cross-check, and the result leaves the cause open.
+
+### Follow the filed gold balances from 2019 through 2025
+
+FACT (FY2024 MD&A, PDF p. 77, note 15). The [historical recipe](fy2024_gold_roll_forward.toml)
+uses 21 attributable gold quantities. Record each twice in `Moz` on basis `attributable_gold`, using the
+printed year as period for annual cells and `2019-2024` for the three totals. Preserve the parentheses
+and decimal places. Omit dashes and N/A from the arithmetic.
+
+| Printed column | Annual quantity keys | Total key |
+|---|---|---|
+| P&P gold | `rr_gold_pp_2019` through `rr_gold_pp_2024` | None |
+| Acquisitions and divestments | `rr_gold_ad_2020`, `rr_gold_ad_2021` | `rr_gold_ad_total_2019_2024` |
+| Depletion | `fy24_gold_depletion_2020` through `fy24_gold_depletion_2024` | `fy24_gold_depletion_total` |
+| Net change | `fy24_gold_net_2020` through `fy24_gold_net_2024` | `fy24_gold_net_total` |
+
+DESIGN (BD-070). Check for a single joint component with eight identities, a checked witness and zero
+refusals. Compare its 2024 closing cell to the opening in the FY2025 MD&A on p. 71 in
+[`e698_roll_forwards.toml`](e698_roll_forwards.toml). Both print 89 Moz. Keep the two source locators
+and the Fourmile cross-check separate. The cut applies to the declared tables only when used with
+`assure public --table-as-of`.
+
+INFERENCE (same two filings, pp. 77 and 71, and FY2025 MD&A p. 19). A way to check continuity without
+choosing a rounding tie is to start at 71.1 Moz in 2019 and use 11.8 Moz for the 2022 net change.
+Keep every other annual movement at its printed value. The six calculated year ends are 67.6, 69.39,
+76.39, 76.79, 89.19 and 85.09 Moz. The first five years sum to −3.11, −24.9 and 46.1 Moz in the three
+movement columns. The last three years give −12.9 Moz depletion and 23.8 Moz net change. Each lies
+inside its printed rounding interval. This is one feasible arithmetic example. The actual unrounded
+figures remain unknown.
+
+### Compare the two filings and the investor deck
+
 The gold balance recipe uses the signed Fourmile movement and the reduction magnitude from the Q4 2025
 MD&A (PDF page 19). Record the magnitude under `rr_gold_ad_reduction_2025` with two agreeing readers.
 The recipe applies the reduction when it calculates the MD&A balance (E698).

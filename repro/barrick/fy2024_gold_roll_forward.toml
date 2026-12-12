@@ -1,0 +1,305 @@
+# FACT (Barrick Q4 2024 MD&A p. 77, note 15): the 2019 P&P gold balance precedes five annual rows.
+# DESIGN (BD-070): bind each signed movement to both its balance and its column total.
+# Only 2020 and 2021 print numeric acquisition and divestment movements. Dashes supply no operands.
+# Compare the 2024 close with the FY2025 MD&A opening separately, preserving both citations.
+schema = "fmine.table-identities.v1"
+issuer = "barrick"
+
+[[identity]]
+id = "gold_balance_2020"
+doc = "Barrick_Q4_2024_MD-A.pdf"
+family = "gold_reserve_balance"
+kind = "roll_forward"
+total = "rr_gold_pp_2020"
+total_period = "2020"
+unit = "Moz"
+basis = "attributable_gold"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "gold_balance_2020"
+quantity = "rr_gold_pp_2019"
+period = "2019"
+sign = 1
+role = "opening"
+
+[[term]]
+identity = "gold_balance_2020"
+quantity = "rr_gold_ad_2020"
+period = "2020"
+sign = 1
+role = "acquisitions_and_divestments"
+
+[[term]]
+identity = "gold_balance_2020"
+quantity = "fy24_gold_depletion_2020"
+period = "2020"
+sign = 1
+role = "move"
+
+[[term]]
+identity = "gold_balance_2020"
+quantity = "fy24_gold_net_2020"
+period = "2020"
+sign = 1
+role = "move"
+
+[[identity]]
+id = "gold_balance_2021"
+doc = "Barrick_Q4_2024_MD-A.pdf"
+family = "gold_reserve_balance"
+kind = "roll_forward"
+total = "rr_gold_pp_2021"
+total_period = "2021"
+unit = "Moz"
+basis = "attributable_gold"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "gold_balance_2021"
+quantity = "rr_gold_pp_2020"
+period = "2020"
+sign = 1
+role = "opening"
+
+[[term]]
+identity = "gold_balance_2021"
+quantity = "rr_gold_ad_2021"
+period = "2021"
+sign = 1
+role = "acquisitions_and_divestments"
+
+[[term]]
+identity = "gold_balance_2021"
+quantity = "fy24_gold_depletion_2021"
+period = "2021"
+sign = 1
+role = "move"
+
+[[term]]
+identity = "gold_balance_2021"
+quantity = "fy24_gold_net_2021"
+period = "2021"
+sign = 1
+role = "move"
+
+[[identity]]
+id = "gold_balance_2022"
+doc = "Barrick_Q4_2024_MD-A.pdf"
+family = "gold_reserve_balance"
+kind = "roll_forward"
+total = "rr_gold_pp_2022"
+total_period = "2022"
+unit = "Moz"
+basis = "attributable_gold"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "gold_balance_2022"
+quantity = "rr_gold_pp_2021"
+period = "2021"
+sign = 1
+role = "opening"
+
+[[term]]
+identity = "gold_balance_2022"
+quantity = "fy24_gold_depletion_2022"
+period = "2022"
+sign = 1
+role = "move"
+
+[[term]]
+identity = "gold_balance_2022"
+quantity = "fy24_gold_net_2022"
+period = "2022"
+sign = 1
+role = "move"
+
+[[identity]]
+id = "gold_balance_2023"
+doc = "Barrick_Q4_2024_MD-A.pdf"
+family = "gold_reserve_balance"
+kind = "roll_forward"
+total = "rr_gold_pp_2023"
+total_period = "2023"
+unit = "Moz"
+basis = "attributable_gold"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "gold_balance_2023"
+quantity = "rr_gold_pp_2022"
+period = "2022"
+sign = 1
+role = "opening"
+
+[[term]]
+identity = "gold_balance_2023"
+quantity = "fy24_gold_depletion_2023"
+period = "2023"
+sign = 1
+role = "move"
+
+[[term]]
+identity = "gold_balance_2023"
+quantity = "fy24_gold_net_2023"
+period = "2023"
+sign = 1
+role = "move"
+
+[[identity]]
+id = "gold_balance_2024"
+doc = "Barrick_Q4_2024_MD-A.pdf"
+family = "gold_reserve_balance"
+kind = "roll_forward"
+total = "rr_gold_pp_2024"
+total_period = "2024"
+unit = "Moz"
+basis = "attributable_gold"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "gold_balance_2024"
+quantity = "rr_gold_pp_2023"
+period = "2023"
+sign = 1
+role = "opening"
+
+[[term]]
+identity = "gold_balance_2024"
+quantity = "fy24_gold_depletion_2024"
+period = "2024"
+sign = 1
+role = "move"
+
+[[term]]
+identity = "gold_balance_2024"
+quantity = "fy24_gold_net_2024"
+period = "2024"
+sign = 1
+role = "move"
+
+[[identity]]
+id = "gold_ad_total"
+doc = "Barrick_Q4_2024_MD-A.pdf"
+family = "gold_reserve_total"
+kind = "sum"
+total = "rr_gold_ad_total_2019_2024"
+total_period = "2019-2024"
+unit = "Moz"
+basis = "attributable_gold"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "gold_ad_total"
+quantity = "rr_gold_ad_2020"
+period = "2020"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "gold_ad_total"
+quantity = "rr_gold_ad_2021"
+period = "2021"
+sign = 1
+role = "member"
+
+[[identity]]
+id = "gold_depletion_total"
+doc = "Barrick_Q4_2024_MD-A.pdf"
+family = "gold_reserve_total"
+kind = "sum"
+total = "fy24_gold_depletion_total"
+total_period = "2019-2024"
+unit = "Moz"
+basis = "attributable_gold"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "gold_depletion_total"
+quantity = "fy24_gold_depletion_2020"
+period = "2020"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "gold_depletion_total"
+quantity = "fy24_gold_depletion_2021"
+period = "2021"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "gold_depletion_total"
+quantity = "fy24_gold_depletion_2022"
+period = "2022"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "gold_depletion_total"
+quantity = "fy24_gold_depletion_2023"
+period = "2023"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "gold_depletion_total"
+quantity = "fy24_gold_depletion_2024"
+period = "2024"
+sign = 1
+role = "member"
+
+[[identity]]
+id = "gold_net_total"
+doc = "Barrick_Q4_2024_MD-A.pdf"
+family = "gold_reserve_total"
+kind = "sum"
+total = "fy24_gold_net_total"
+total_period = "2019-2024"
+unit = "Moz"
+basis = "attributable_gold"
+construction = "rounded_once"
+convention = "closed"
+
+[[term]]
+identity = "gold_net_total"
+quantity = "fy24_gold_net_2020"
+period = "2020"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "gold_net_total"
+quantity = "fy24_gold_net_2021"
+period = "2021"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "gold_net_total"
+quantity = "fy24_gold_net_2022"
+period = "2022"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "gold_net_total"
+quantity = "fy24_gold_net_2023"
+period = "2023"
+sign = 1
+role = "member"
+
+[[term]]
+identity = "gold_net_total"
+quantity = "fy24_gold_net_2024"
+period = "2024"
+sign = 1
+role = "member"

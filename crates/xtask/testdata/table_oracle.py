@@ -652,6 +652,59 @@ class TableScenarios(unittest.TestCase):
         self.assertEqual(workbook["exit_code"], 5, raw)
         self.assertIn("Unused.xlsx", raw)
 
+    def test_fy2024_gold_uses_each_signed_movement_in_its_year_and_total(self):
+        root = workspace("gold-history")
+        recipe = Path(__file__).resolve().parents[3] / "repro/barrick/fy2024_gold_roll_forward.toml"
+        (root / DEFINITIONS).write_bytes(recipe.read_bytes())
+        filename = "Barrick_Q4_2024_MD-A.pdf"
+        (root / "documents" / filename).write_bytes(DOCUMENT)
+        sources = root / "registries/sources"
+        source = (sources / "table_test.toml").read_text().replace(FILE, filename)
+        source = source.replace('issuer = "table_test"', 'issuer = "barrick"')
+        source = source.replace('kind = "aif"', 'kind = "mda"').replace("pages = 1", "pages = 77")
+        (sources / "barrick.toml").write_text(source, encoding="utf-8")
+        rows = [
+            ("rr_gold_pp_2019", 2019, 100),
+            ("rr_gold_ad_2020", 2020, -1),
+            ("rr_gold_ad_2021", 2021, -2),
+            ("rr_gold_ad_total_2019_2024", "2019-2024", -3),
+            ("fy24_gold_depletion_total", "2019-2024", -30),
+            ("fy24_gold_net_total", "2019-2024", 49),
+        ]
+        for year, close, depletion, net in (
+            (2020, 98, -4, 3), (2021, 101, -5, 10), (2022, 105, -6, 10),
+            (2023, 110, -7, 12), (2024, 116, -8, 14),
+        ):
+            rows.extend(((f"rr_gold_pp_{year}", year, close),
+                         (f"fy24_gold_depletion_{year}", year, depletion),
+                         (f"fy24_gold_net_{year}", year, net)))
+        readings = ['schema = "fmine.transcriptions.v1"\nissuer = "barrick"\n']
+        for key, period, value in rows:
+            token = f"({-value}.00)" if value < 0 else f"{value}.00"
+            for reader in ("reader_a", "reader_b"):
+                readings.append(
+                    f'\n[[entry]]\ndoc = "{filename}"\ndoc_sha256 = "{digest(DOCUMENT)}"\npage = 77\n'
+                    f'table = "Invented balances"\nrow = "{key}"\ncol = "{period}"\n'
+                    f'token = "{token}"\nquantity = "{key}"\nunit = "Moz"\nbasis = "attributable_gold"\n'
+                    f'period = "{period}"\nreader = "{reader}"\n'
+                )
+        registry = root / "registries/transcriptions/barrick.toml"
+        args = ["check", "tables", "--issuer", "barrick", "--definitions", DEFINITIONS]
+        registry.write_text("".join(readings), encoding="utf-8")
+        report, raw = invoke(root, arguments=args)
+        self.assertEqual(report["exit_code"], 0, raw)
+        checks = report["payload"]["checks"]
+        component, = checks["components"]
+        self.assertEqual((component["verdict"], component["checked"]), ("feasible", True))
+        self.assertEqual((len(checks["cells"]), len(component["identities"]), checks["refused"]), (21, 8, []))
+        # Remove only the second reading of the last movement. Both dependent checks must refuse.
+        registry.write_text("".join(readings[:-1]), encoding="utf-8")
+        pending, raw = invoke(root, arguments=args)
+        self.assertEqual(pending["exit_code"], 0, raw)
+        checks = pending["payload"]["checks"]
+        self.assertCountEqual([r["identity"] for r in checks["refused"]], ["gold_balance_2024", "gold_net_total"])
+        self.assertEqual(sum(len(c["identities"]) for c in checks["components"] if c["checked"]), 6)
+
     def test_e698_declarations_keep_a_single_reader_adjustment_local_to_its_filing(self):
         root = workspace("e698-operands")
         definitions = Path(__file__).resolve().parents[3] / "repro/barrick/e698_roll_forwards.toml"
@@ -998,6 +1051,38 @@ class TableScenarios(unittest.TestCase):
         self.assertNotEqual(conflict["payload"], changed["payload"])
         self.assertNotEqual(report_digest(conflict["payload"]), report_digest(changed["payload"]))
         self.assertNotEqual(conflict["payload"]["digest"], changed["payload"]["digest"])
+
+    def test_sign_trial_closing_only_one_equation_retains_the_joint_conflict(self):
+        root = workspace("opposing-gaps")
+        write_definitions(root, 1)
+        # Invented balance 100 - 20 - 5 versus 85. The same -5 already closes 5 + 7 - 5 = 7.
+        path = root / DEFINITIONS
+        path.write_text(path.read_text().replace('quantity = "year_2025"', 'quantity = "net_change"'))
+        path = root / "registries/transcriptions/table_test.toml"
+        path.write_text(path.read_text().replace('token = "20"\nquantity = "total"',
+                                                'token = "7"\nquantity = "total"'))
+        envelope, _ = successful(root)
+        payload = envelope["payload"]
+        component, = payload["checks"]["components"]
+        self.assertEqual((component["verdict"], payload["pdf_tables"][0]["state"]), ("infeasible", "iii"))
+        self.assertNotIn("movement_sign_flip_witnesses", component)
+        trial, = component["movement_sign_conflicts"]
+        self.assertTrue(trial["checked"] and trial["certificate"])
+        source, = [c["source"] for c in payload["checks"]["cells"] if c["source"]["locator"] == trial["locator"]]
+        self.assertEqual((source["token"], trial["hypothetical_printed"]), ("(5)", {"num": "5", "den": "1"}))
+        def q(n):
+            return {"num": str(n), "den": "1"}
+
+        self.assertEqual(trial["gaps"], [
+            {"identity": "multi_year", "printed_gap": q(0), "hypothetical_gap": q(10)},
+            {"identity": "reserve_rollforward", "printed_gap": q(-10), "hypothetical_gap": q(0)},
+        ])
+        rendered = binary(root, BASE, "markdown")
+        self.assertEqual(rendered.returncode, 0, rendered.stderr)
+        self.assertIn("still fails the joint check", rendered.stdout)
+        self.assertIn("printed gap -10 · hypothetical gap 0", rendered.stdout)
+        self.assertIn("printed gap 0 · hypothetical gap 10", rendered.stdout)
+        self.assertNotIn("admits a checked witness", rendered.stdout)
 
     def test_missing_and_single_reader_operands_remain_refused_identity_members(self):
         root = workspace("missing")

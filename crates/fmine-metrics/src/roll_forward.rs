@@ -49,6 +49,9 @@ pub struct ComponentCheck {
     /// Counterfactuals for signed movements in linear sums and balances. Each point satisfies
     /// the entire component with that one printed value negated under the original rounding rules.
     pub movement_sign_flips: Vec<MovementSignFlip>,
+    /// A sign trial can narrow one printed gap and widen another. Its joint conflict
+    /// certificate applies to the trial alone and can never support a correction.
+    pub movement_sign_conflicts: Vec<MovementSignConflict>,
     /// Ranges satisfying every declared identity and printed box in a feasible component. These are
     /// mathematical possibilities, not issuer assertions; correction-set ranges appear in `blame` instead.
     pub implied: Vec<(String, Result<xf::Interval, String>)>,
@@ -59,6 +62,15 @@ pub struct MovementSignFlip {
     pub locator: String,
     pub hypothetical_printed: Rat,
     pub witness: BTreeMap<String, Rat>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct MovementSignConflict {
+    pub locator: String,
+    pub hypothetical_printed: Rat,
+    /// Signed member sum minus total in the declared unit, before and after negation.
+    pub gaps: BTreeMap<String, (Rat, Rat)>,
+    pub certificate: xf::Certificate,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -491,21 +503,62 @@ fn bind(
     Ok((identity, sources))
 }
 
-fn movement_sign_flips(
+// DESIGN (BD-070). Use the solver's signed rows, including repeated locators. Only
+// report opposing effects if every affected gap can be computed exactly.
+fn opposing_gaps(
+    printed: &BTreeMap<&str, Rat>,
+    identities: &[xf::Identity],
+    locator: &str,
+) -> Option<BTreeMap<String, (Rat, Rat)>> {
+    let magnitude = |x: Rat| {
+        if x.signum() < 0 {
+            x.checked_neg().ok()
+        } else {
+            Some(x)
+        }
+    };
+    let mut gaps = BTreeMap::new();
+    let (mut narrower, mut wider) = (false, false);
+    for identity in identities {
+        let row = identity.row().ok()?;
+        let Some(coefficient) = row.coefficients.get(locator) else {
+            continue;
+        };
+        let mut gap = row.rhs.checked_neg().ok()?;
+        for (key, factor) in &row.coefficients {
+            let term = factor.checked_mul(*printed.get(key.as_str())?).ok()?;
+            gap = gap.checked_add(term).ok()?;
+        }
+        let term = coefficient.checked_mul(*printed.get(locator)?).ok()?;
+        let trial = gap.checked_sub(term).ok()?.checked_sub(term).ok()?;
+        let change = magnitude(trial)?.checked_cmp(magnitude(gap)?).ok()?;
+        narrower |= change.is_lt();
+        wider |= change.is_gt();
+        gaps.insert(identity.id.clone(), (gap, trial));
+    }
+    (narrower && wider).then_some(gaps)
+}
+
+fn movement_sign_trials(
     cells: &[xf::Cell],
     identities: &[xf::Identity],
     rules: &xf::Rules,
     movements: &BTreeSet<String>,
-) -> Vec<MovementSignFlip> {
+) -> (Vec<MovementSignFlip>, Vec<MovementSignConflict>) {
     // Physical bounds on cost rates and grades are validated at binding. This diagnostic
     // is solely for additive balances, on which signed movements have their declared meaning.
     if identities
         .iter()
         .any(|id| !matches!(id.kind, xf::IdentityKind::Sum { .. }))
     {
-        return Vec::new();
+        return (Vec::new(), Vec::new());
     }
+    let printed = cells
+        .iter()
+        .map(|c| (c.locator.as_str(), c.printed))
+        .collect();
     let mut flips = Vec::new();
+    let mut conflicts = Vec::new();
     let mut trial = cells.to_vec();
     for (index, cell) in cells.iter().enumerate() {
         if !movements.contains(&cell.locator) || cell.printed.signum() == 0 {
@@ -517,18 +570,35 @@ fn movement_sign_flips(
         trial[index].printed = negated;
         if let Ok(components) = xf::solve(&trial, identities, rules)
             && let [component] = components.as_slice()
-            && let xf::Outcome::Feasible { witness } = &component.outcome
-            && xf::check_witness(&trial, identities, rules, witness).is_ok()
         {
-            flips.push(MovementSignFlip {
-                locator: cell.locator.clone(),
-                hypothetical_printed: negated,
-                witness: witness.clone(),
-            });
+            match &component.outcome {
+                xf::Outcome::Feasible { witness }
+                    if xf::check_witness(&trial, identities, rules, witness).is_ok() =>
+                {
+                    flips.push(MovementSignFlip {
+                        locator: cell.locator.clone(),
+                        hypothetical_printed: negated,
+                        witness: witness.clone(),
+                    });
+                }
+                xf::Outcome::Infeasible { certificate } => {
+                    if let Some(gaps) = opposing_gaps(&printed, identities, &cell.locator)
+                        && xf::check_certificate(&trial, identities, rules, certificate).is_ok()
+                    {
+                        conflicts.push(MovementSignConflict {
+                            locator: cell.locator.clone(),
+                            hypothetical_printed: negated,
+                            gaps,
+                            certificate: certificate.clone(),
+                        });
+                    }
+                }
+                _ => {}
+            }
         }
         trial[index].printed = cell.printed;
     }
-    flips
+    (flips, conflicts)
 }
 
 /// Checks every complete declared identity, retaining refusals in the declared denominator. Shared cells
@@ -750,13 +820,14 @@ fn assess_inner(
             } else {
                 Vec::new()
             };
-            let movement_sign_flips = if certificate_digest.is_some() {
-                movement_sign_flips(&component_cells, &component_ids, &rules, &movements)
+            let (movement_sign_flips, movement_sign_conflicts) = if certificate_digest.is_some() {
+                movement_sign_trials(&component_cells, &component_ids, &rules, &movements)
             } else {
-                Vec::new()
+                (Vec::new(), Vec::new())
             };
             report.components.push(ComponentCheck {
                 movement_sign_flips,
+                movement_sign_conflicts,
                 component,
                 rules: rules.clone(),
                 certificate_digest,
@@ -1043,7 +1114,20 @@ impl TableReport {
                 )).collect::<Vec<_>>().join(",");
                 format!(",\"movement_sign_flip_witnesses\":[{entries}]")
             };
-            format!("{{\"identities\":{},\"cells\":{},{result}{flips},\"certificate_digest\":{},\"blame\":{},\"implied\":[{implied}]}}",
+            let conflicts = if check.movement_sign_conflicts.is_empty() {
+                String::new()
+            } else {
+                let entries = check.movement_sign_conflicts.iter().map(|trial| {
+                    let gaps = trial.gaps.iter().map(|(id, (before, after))| format!(
+                        "{{\"identity\":{},\"printed_gap\":{},\"hypothetical_gap\":{}}}",
+                        js(id), rat(*before), rat(*after)
+                    )).collect::<Vec<_>>().join(",");
+                    format!("{{\"locator\":{},\"hypothetical_printed\":{},\"gaps\":[{gaps}],\"checked\":true,\"certificate\":{}}}",
+                        js(&trial.locator), rat(trial.hypothetical_printed), certificate_json(&trial.certificate))
+                }).collect::<Vec<_>>().join(",");
+                format!(",\"movement_sign_conflicts\":[{entries}]")
+            };
+            format!("{{\"identities\":{},\"cells\":{},{result}{flips}{conflicts},\"certificate_digest\":{},\"blame\":{},\"implied\":[{implied}]}}",
                 strings(&check.component.identities), strings(&check.component.cells), check.certificate_digest.as_ref().map_or_else(|| "null".into(), |s| js(s)),
                 check.blame.as_ref().map_or_else(|| "null".into(), blame_json))
         }).collect::<Vec<_>>().join(",");
@@ -1090,4 +1174,82 @@ impl TableReport {
 #[cfg(test)]
 mod tests {
     include!("../../xtask/testdata/metrics_roll_forward_controls.rs");
+
+    #[test]
+    fn a_movement_sign_flip_must_reconcile_the_balance_and_the_printed_subtotal() {
+        // Synthetic: the balance reads 75 = 100 - 20 - transfer, the subtotal 13 = 8 + transfer.
+        // The reported transfer is (5); both identities admit +5.
+        let (mut registry, mut readings) = roll_forward();
+        registry.identities.push(sum(
+            "movements",
+            "subtotal",
+            "2030FY",
+            &[("transfer", "2030FY", 1), ("other", "2030FY", 1)],
+        ));
+        readings[3] = reading("close", "75", "2030FY");
+        readings.extend([
+            reading("subtotal", "13", "2030FY"),
+            reading("other", "8", "2030FY"),
+        ]);
+        let report = assess(&registry, &readings, &[document()]);
+        assert!(report.refused.is_empty());
+        let component = &report.components[0];
+        assert_eq!(component.component.identities, ["movements", "reserves"]);
+        assert!(matches!(
+            component.component.outcome,
+            xf::Outcome::Infeasible { .. }
+        ));
+        let [flip] = component.movement_sign_flips.as_slice() else {
+            panic!(
+                "expected one movement sign reversal: {:?}",
+                component.movement_sign_flips
+            );
+        };
+        assert!(component.movement_sign_conflicts.is_empty());
+        assert_eq!(flip.locator, readings[2].locator.to_string());
+        assert_eq!(flip.hypothetical_printed, Rat::from_integer(5));
+        assert_eq!(flip.witness.len(), component.component.cells.len());
+        assert!(
+            report
+                .to_json()
+                .contains("\"movement_sign_flip_witnesses\":[{")
+        );
+        assert!(
+            report
+                .cells
+                .iter()
+                .any(|s| s.source.token == "(5)" && s.cell.locator == flip.locator)
+        );
+
+        // A subtotal that already includes the printed (5) invalidates that counterfactual.
+        readings[4] = reading("subtotal", "3", "2030FY");
+        let contradicted = assess(&registry, &readings, &[document()]);
+        assert_eq!(contradicted.components.len(), 1);
+        assert!(matches!(
+            contradicted.components[0].component.outcome,
+            xf::Outcome::Infeasible { .. }
+        ));
+        assert!(contradicted.components[0].movement_sign_flips.is_empty());
+        let [trial] = contradicted.components[0]
+            .movement_sign_conflicts
+            .as_slice()
+        else {
+            panic!("one rejected sign reversal")
+        };
+        let q = Rat::from_integer;
+        assert_eq!(trial.locator, readings[2].locator.to_string());
+        assert_eq!(trial.hypothetical_printed, q(5));
+        assert_eq!(trial.gaps["reserves"], (q(10), q(0)));
+        assert_eq!(trial.gaps["movements"], (q(0), q(10)));
+        assert!(
+            contradicted
+                .to_json()
+                .contains("\"movement_sign_conflicts\":[{")
+        );
+        assert!(
+            !contradicted
+                .to_json()
+                .contains("movement_sign_flip_witnesses")
+        );
+    }
 }

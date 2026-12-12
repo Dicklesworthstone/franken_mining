@@ -535,6 +535,24 @@ fn document_markdown(
                 number(flip.hypothetical_printed)
             );
         }
+        for trial in &check.movement_sign_conflicts {
+            let _ = writeln!(
+                out,
+                "Reversing the movement at {} to {} still fails the joint check. Signed gaps below equal the sum of signed members minus the total in each identity's unit. The source remains unchanged.\n",
+                text(&trial.locator),
+                number(trial.hypothetical_printed)
+            );
+            for (id, (before, after)) in &trial.gaps {
+                let _ = writeln!(
+                    out,
+                    "- {} · printed gap {} · hypothetical gap {}",
+                    text(id),
+                    number(*before),
+                    number(*after)
+                );
+            }
+            out.push('\n');
+        }
         match blame {
             BlameOutcome::Blamed(blame) => {
                 let label = match blame.label {

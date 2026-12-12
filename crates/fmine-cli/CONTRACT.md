@@ -2933,6 +2933,9 @@ None: every failure is a usage error or a typed refusal.
   document's bytes, even when its values have no readings, and selects only the declared quantities while
   retaining all readers at their locators. It delegates exact arithmetic, joint consistency, checked
   certificates and correction sets to `fmine-metrics::roll_forward`; it selects no corrected value.
+  DESIGN (BD-070). When a hypothetical movement reversal improves one printed gap and worsens
+  another, a checked joint rejection appears separately from successful sign trials. Markdown
+  reports the signed gaps for each affected identity. JSON also carries the trial certificate.
   For declared identities, `pdf_tables` links each result to `checks` by the full list of identity IDs.
   A checked witness yields (i). A checked conflict with minimal cell evidence yields (iii).
   Missing inputs and incomplete proofs yield (v) with a reason. Joint states describe the whole
