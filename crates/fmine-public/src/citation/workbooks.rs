@@ -227,6 +227,34 @@ fn matches_headline(profile: &IssuerProfile, row: &Json, r: &Accepted) -> Option
     )
 }
 
+/// DESIGN (bd-7pjq). Flat quotations can carry just a PDF catalog. Only the four
+/// independently checked document fields may appear below each series.
+fn reserve_documents_only(section: &Json) -> bool {
+    fn only_array<'a>(object: &'a Json, key: &str) -> Option<&'a [Json]> {
+        let [(name, value)] = object.as_object()? else {
+            return None;
+        };
+        value.as_array().filter(|a| name == key && !a.is_empty())
+    }
+    let Some(checks) = section.get("checks") else {
+        return false;
+    };
+    let document = |d: &Json| {
+        d.as_object().is_some_and(|fields| fields.len() == 4)
+            && d.get("file").and_then(Json::as_str).is_some()
+            && d.get("sha256").and_then(Json::as_str).is_some()
+            && d.get("pages").and_then(Json::u64).is_some()
+            && d.get("bytes").and_then(Json::u64).is_some()
+    };
+    section.get("schema").and_then(Json::as_str) == Some("fmine.reserve-replacement.report.v1")
+        && section.as_object().is_some_and(|fields| fields.len() == 2)
+        && only_array(checks, "series").is_some_and(|series| {
+            series
+                .iter()
+                .all(|s| only_array(s, "documents").is_some_and(|docs| docs.iter().all(document)))
+        })
+}
+
 impl WorkbookCitationAudit {
     /// DESIGN (bd-gss5). The assurance appendix is unbounded. Rebuild it from registered
     /// readings and first-release workbook Claims, never from the submitted fit or digest.
@@ -287,7 +315,11 @@ impl WorkbookCitationAudit {
         };
         // DESIGN (bd-7pjq, bd-oqh9). Both appendices use the same authenticated readings.
         // Cache only trusted reconstructions, including absence. Compare every submitted record.
-        let reserve = payload.get("reserve_replacement");
+        let reserve = payload.get("reserve_replacement").filter(|r| {
+            payload.get("through").is_some()
+                || payload.get("schema").is_some()
+                || !reserve_documents_only(r)
+        });
         let cutoffs = payload.get("source_cutoffs");
         let need_reserve = reserve.is_some() && catalog.reserve_replacement.is_none();
         let need_cutoffs = cutoffs.is_some() && catalog.source_cutoffs.is_none();

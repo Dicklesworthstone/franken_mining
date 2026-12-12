@@ -513,6 +513,8 @@ The public lane of M0 (`fmine assure public`).
   - DESIGN (bd-7pjq). The registered citation audit reconstructs each submitted reserve-replacement
     appendix with the same reader as unbounded Barrick assurance. It compares the full series, Claims,
     pending readings and digests against registered inputs. A bounded report cannot include the appendix.
+    A flat quotation can cite just the registered file, digest, page count and byte count in a document
+    list. Any additional field in that projection requires reconstruction of the complete calculation.
     NDJSON can reuse a source reconstruction across records. Each record receives its own verdict.
   - DESIGN (bd-oqh9). For every submitted `source_cutoffs` section, the issuer citation check
     rebuilds the technical-report rows from the local cutoff definitions, verified PDFs and

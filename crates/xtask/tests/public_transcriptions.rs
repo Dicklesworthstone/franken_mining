@@ -278,6 +278,19 @@ reader = "{reader}""#
         assert_eq!(valid.matching_cell_values, 0);
         let other = saved.replace("company_figures", "filed_company_figures");
         assert!(audit(&other).findings.is_empty());
+        // DESIGN (bd-7pjq). The catalog alone needs no reserve formula. Any extra
+        // calculation requires the bindings deliberately absent from this workspace.
+        for key in ["schema", "series", "documents", "pages"] {
+            let altered = saved.replacen(
+                &format!("\"{key}\":"),
+                &format!("\"total\":123,\"{key}\":"),
+                1,
+            );
+            assert_ne!(altered, saved);
+            let err = audit_workbook_citations(&altered, profile.clone(), &ws).unwrap_err();
+            assert_eq!(err.code, "FMINE-REF-506");
+            assert!(err.what.contains("reserve bindings"));
+        }
         for (from, to) in [
             ("123", "126"),
             ("p47:", "p48:"),
