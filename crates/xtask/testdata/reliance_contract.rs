@@ -602,10 +602,13 @@ fn special_files_are_refused_without_blocking_the_journal_or_following_links() {
             path(&fifo),
         ])
         .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
         .spawn()
         .expect("check FIFO in child");
     let started = Instant::now();
+    // FACT (bd-da5z). An 888-byte refusal blocked on macOS when we waited before
+    // reading stdout. Keep the deadline on the child and let stderr inherit.
+    let pipe = child.stdout.take().expect("piped FIFO response");
+    let reader = std::thread::spawn(move || std::io::read_to_string(pipe));
     while child.try_wait().expect("child status").is_none() {
         if started.elapsed() > Duration::from_secs(5) {
             child.kill().expect("stop only the blocked test child");
@@ -614,14 +617,10 @@ fn special_files_are_refused_without_blocking_the_journal_or_following_links() {
         }
         std::thread::sleep(Duration::from_millis(10));
     }
-    let result = child.wait_with_output().expect("FIFO refusal");
-    assert_eq!(
-        result.status.code(),
-        Some(5),
-        "{}",
-        String::from_utf8_lossy(&result.stdout)
-    );
-    assert!(String::from_utf8_lossy(&result.stdout).contains("FMINE-REF-506"));
+    let status = child.wait().expect("FIFO refusal");
+    let stdout = reader.join().expect("FIFO reader").expect("UTF-8 refusal");
+    assert_eq!(status.code(), Some(5), "{stdout}");
+    assert!(stdout.contains("FMINE-REF-506"), "{stdout}");
     f.mutate(
         &[
             "reliance",
