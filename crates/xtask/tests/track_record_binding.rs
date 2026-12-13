@@ -420,6 +420,34 @@ fn unchanged_target_on_a_new_basis_starts_a_series_before_a_true_reaffirmation()
 }
 
 #[test]
+fn printed_shares_bind_before_workbooks_and_cannot_be_overridden_by_them() {
+    let (mut t, cells) = track_record::synthetic_evidence().unwrap();
+    t.agreement.accepted.truncate(1);
+    let label = "Example Mine (80.0%)c";
+    t.agreement.accepted[0].locator.row = label.into();
+    let early = assess(&t, &[], &[]).unwrap();
+    let row = &early.rows[0];
+    assert_eq!(row.site, "Example Mine");
+    assert_eq!(row.guidance_source.locator.row, label);
+    assert_eq!(row.basis, "attributable:4/5");
+    assert!(row.original.source_claims.is_empty());
+    assert!(row.original.outcome.is_none());
+    let later = assess(&t, &cells, &[]).unwrap();
+    assert_eq!(row.guidance.claim_id, later.rows[0].guidance.claim_id);
+    assert!(later.rows[0].original.score.is_some());
+    for bad in [
+        "Example Mine (8%)c",
+        "Other Mine (80%)",
+        "Example Mine (80%)cx",
+        "Example Mine (80%) (80%)",
+    ] {
+        t.agreement.accepted[0].locator.row = bad.into();
+        assert!(assess(&t, &[], &[]).is_err(), "{bad}");
+        assert!(assess(&t, &cells, &[]).is_err(), "{bad}");
+    }
+}
+
+#[test]
 fn missing_annual_appearance_does_not_reveal_later_status_evidence() {
     let (t, cells) = track_record::synthetic_evidence().unwrap();
     let status = SubjectStatus::from_date(

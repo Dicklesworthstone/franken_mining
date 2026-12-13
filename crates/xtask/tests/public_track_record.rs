@@ -92,6 +92,33 @@ fn run(p: &IssuerProfile, t: &TranscriptionReport, c: &[KeyedCell]) -> TrackReco
 }
 
 #[test]
+fn printed_guidance_site_and_share_are_checked_even_without_an_outcome() {
+    let (profile, mut t, cells) = fixture();
+    let rows = &t.agreement.accepted;
+    let i = rows
+        .iter()
+        .position(|a| a.locator.row == "Example Mine")
+        .unwrap();
+    t.agreement.accepted[i].locator.row = "Example Mine (80%)c".into();
+    assert_eq!(run(&profile, &t, &[]).rows.len(), 2);
+    let report = run(&profile, &t, &cells);
+    assert!(report.rows[0].first_published.score.is_some());
+    for label in [
+        "Another Mine (80%)",
+        "Example Mine (81%)",
+        "Example Mine (80%)cd",
+    ] {
+        t.agreement.accepted[i].locator.row = label.into();
+        for c in [&[][..], cells.as_slice()] {
+            assert!(
+                track_record::assess(&profile, &t, c, None, CUT).is_err(),
+                "{label}"
+            );
+        }
+    }
+}
+
+#[test]
 fn declared_publication_cut_preserves_originals_without_future_comparative_leakage() {
     let (mut profile, transcripts, cells) = fixture();
     profile.retrieved_utc = "2033-01-01T00:00:00Z".into();

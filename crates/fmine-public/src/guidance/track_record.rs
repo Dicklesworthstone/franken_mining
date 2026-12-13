@@ -116,7 +116,8 @@ fn source_error(detail: impl Into<String>) -> Refusal {
     refuse(RefusalCode::SourceCellUnusable208, detail)
 }
 
-fn metric_key(quantity: &str) -> Option<(String, &'static str)> {
+/// Site slug and metric shared by the dated and retrospective guidance selectors.
+pub fn metric_key(quantity: &str) -> Option<(String, &'static str)> {
     let tail = quantity.strip_prefix("guidance_")?;
     METRICS.into_iter().find_map(|metric| {
         tail.strip_suffix(&format!("_{metric}"))
@@ -125,40 +126,56 @@ fn metric_key(quantity: &str) -> Option<(String, &'static str)> {
     })
 }
 
+/// DESIGN. A printed ownership annotation is evidence even before the first
+/// Mine Stats release. Preserve the full locator, including its MD&A footnote.
+pub fn row_subject<'a>(row: &'a Accepted, site: &str, metric: &str) -> Result<&'a str> {
+    let label = row.locator.row.trim();
+    if !label.contains('%') {
+        return Ok(label);
+    }
+    let at = &row.locator;
+    let invalid = || {
+        refuse(
+            RefusalCode::SupportMismatch102,
+            format!("{at}: conflicting site or share"),
+        )
+    };
+    let (name, _) = label.rsplit_once(" (").ok_or_else(invalid)?;
+    let printed = label
+        .strip_suffix(|c: char| c.is_ascii_lowercase())
+        .filter(|s| s.ends_with("%)"))
+        .unwrap_or(label);
+    let share = key::parse_ownership(printed).map_err(|_| invalid())?;
+    if super::site_key(name) != site || super::cell_ownership(share)? != basis(row, metric)? {
+        return Err(invalid());
+    }
+    Ok(name)
+}
+
 fn unit(metric: &str) -> &'static str {
-    if capex_definition(metric).is_some() {
-        "usd_m"
-    } else if metric == "production_koz" {
-        "koz"
-    } else if metric == "production_kt" {
-        "kt"
-    } else if metric.ends_with("_per_lb") {
-        "usd_per_lb"
-    } else {
-        "usd_per_oz"
+    match metric {
+        "production_koz" => "koz",
+        "production_kt" => "kt",
+        _ if capex_definition(metric).is_some() => "usd_m",
+        _ if metric.ends_with("_per_lb") => "usd_per_lb",
+        _ => "usd_per_oz",
     }
 }
 
 fn basis(row: &Accepted, metric: &str) -> Result<Ownership> {
-    if row.unit != unit(metric) {
+    let at = &row.locator;
+    let expected = unit(metric);
+    if row.unit != expected {
         return Err(refuse(
             RefusalCode::BasisMismatch105,
-            format!(
-                "{}: guidance unit {} differs from {}",
-                row.locator,
-                row.unit,
-                unit(metric)
-            ),
+            format!("{at}: guidance unit {} differs from {expected}", row.unit),
         ));
     }
     let ownership = if let Some((suffix, _)) = capex_definition(metric) {
         row.basis.strip_suffix(suffix).ok_or_else(|| {
             refuse(
                 RefusalCode::UndeclaredUnitBasisOrTz107,
-                format!(
-                    "{}: capital guidance must explicitly name {suffix}",
-                    row.locator
-                ),
+                format!("{at}: capital guidance must explicitly name {suffix}"),
             )
         })?
     } else if metric.starts_with("production_") {
@@ -213,27 +230,14 @@ fn checked_document<'a>(
     report: &'a TranscriptionReport,
     row: &Accepted,
 ) -> Result<&'a CheckedDocument> {
-    let documents: Vec<_> = report
-        .documents
-        .iter()
-        .filter(|d| d.file == row.locator.doc)
-        .collect();
-    let [document] = documents.as_slice() else {
-        return Err(source_error(format!(
-            "{} needs one checked document",
-            row.locator
-        )));
+    let at = &row.locator;
+    let mut checked = report.documents.iter().filter(|d| d.file == at.doc);
+    let mut entries = profile.documents.iter().filter(|d| d.file == at.doc);
+    let (Some(document), None) = (checked.next(), checked.next()) else {
+        return Err(source_error(format!("{at} needs one checked document")));
     };
-    let registered: Vec<_> = profile
-        .documents
-        .iter()
-        .filter(|d| d.file == row.locator.doc)
-        .collect();
-    let [registered] = registered.as_slice() else {
-        return Err(source_error(format!(
-            "{} needs one registered document",
-            row.locator
-        )));
+    let (Some(registered), None) = (entries.next(), entries.next()) else {
+        return Err(source_error(format!("{at} needs one registered document")));
     };
     if row.doc_sha256 != document.sha256
         || document.sha256 != registered.sha256
@@ -439,11 +443,11 @@ fn outcome(
     let candidates: Vec<_> = cells
         .iter()
         .filter(|c| {
-            super::site_key(&c.key.subject) == site
-                && matches!(c.key.scope, Scope::Site)
-                && c.key.valid_period.year == year
+            c.key.valid_period.year == year
                 && c.key.valid_period.kind == PeriodKind::FullYear
                 && c.key.line.label == expected
+                && matches!(c.key.scope, Scope::Site)
+                && super::site_key(&c.key.subject) == site
                 && c.key.reporting_vintage.release >= original_release
                 && release_end(&c.key.reporting_vintage.release)
                     .is_some_and(|end| end.as_str() <= as_of)
@@ -603,6 +607,7 @@ pub fn assess(
         if requested.as_ref().is_some_and(|s| s != &site) {
             continue;
         }
+        row_subject(a, &site, metric)?;
         let period = key::parse_period_code(&a.period)
             .filter(|p| p.kind == PeriodKind::FullYear && p.year != 0)
             .ok_or_else(|| {
@@ -611,28 +616,19 @@ pub fn assess(
                     format!("{}: guidance needs a full calendar year", a.locator),
                 )
             })?;
-        let mut first = outcome(
-            profile,
-            a,
-            &site,
-            metric,
-            period.year,
-            cells,
-            false,
-            as_of,
-            &availability,
-        );
-        let mut latest = outcome(
-            profile,
-            a,
-            &site,
-            metric,
-            period.year,
-            cells,
-            true,
-            as_of,
-            &availability,
-        );
+        let [mut first, mut latest] = [false, true].map(|latest| {
+            outcome(
+                profile,
+                a,
+                &site,
+                metric,
+                period.year,
+                cells,
+                latest,
+                as_of,
+                &availability,
+            )
+        });
         if document.published_at >= format!("{:04}-12-31", period.year) {
             for outcome in [&mut first, &mut latest] {
                 outcome.score = None;

@@ -23,7 +23,7 @@ use fmine_numerics::exact_feas::{Convention, Interval, Rat};
 use fmine_registry::sources::{is_date, is_quarter};
 use fmine_registry::transcriptions::{Accepted, Decimal, Token, parse_token};
 
-use fmine_public::guidance::track_record::capex_definition;
+use fmine_public::guidance::track_record::{capex_definition, metric_key, row_subject};
 use fmine_public::key::{
     KeyedCell, OwnershipBasis, PeriodKind, PublicValue, Scope, StatusKind, SubjectStatus,
 };
@@ -686,21 +686,18 @@ pub fn assess(input: TrackRecordInput<'_>) -> Result<TrackRecordReport> {
     }
     let mut rows = Vec::new();
     let mut unsupported_guidance = Vec::new();
+    // DESIGN. Resolve an ambiguous slug the same way for every guidance vintage.
+    let mut subjects = BTreeMap::<_, BTreeSet<_>>::new();
+    for c in input.claims {
+        if matches!(c.key.scope, Scope::Site) {
+            let name = c.key.subject.as_str();
+            subjects.entry(slug(name)).or_default().insert(name);
+        }
+    }
     for a in &input.transcriptions.agreement.accepted {
         let Some(rest) = a.quantity.strip_prefix("guidance_") else {
             continue;
         };
-        let metrics = [
-            "production_koz",
-            "production_kt",
-            "aisc_usd_per_oz",
-            "aisc_usd_per_lb",
-            "tcc_usd_per_oz",
-            "c1_usd_per_lb",
-            "capex_usd_m",
-            "capex_sustaining_usd_m",
-            "capex_projects_usd_m",
-        ];
         if input
             .site
             .is_some_and(|s| !rest.starts_with(&format!("{}_", slug(s).replace('-', "_"))))
@@ -739,10 +736,7 @@ pub fn assess(input: TrackRecordInput<'_>) -> Result<TrackRecordReport> {
                 "guidance needs two agreeing readers of checked document bytes",
             ));
         }
-        let Some((site, metric)) = metrics.iter().find_map(|m| {
-            rest.strip_suffix(&format!("_{m}"))
-                .map(|s| (s.replace('_', "-"), *m))
-        }) else {
+        let Some((site, metric)) = metric_key(&a.quantity) else {
             unsupported_guidance.push(a.clone());
             continue;
         };
@@ -750,7 +744,7 @@ pub fn assess(input: TrackRecordInput<'_>) -> Result<TrackRecordReport> {
             continue;
         }
         let period = fmine_public::key::parse_period_code(&a.period)
-            .filter(|p| p.kind == PeriodKind::FullYear)
+            .filter(|p| p.kind == PeriodKind::FullYear && p.year != 0)
             .ok_or_else(|| {
                 refusal(
                     RefusalCode::SupportMismatch102,
@@ -758,36 +752,24 @@ pub fn assess(input: TrackRecordInput<'_>) -> Result<TrackRecordReport> {
                 )
             })?;
         let year = period.year;
-        let subjects: BTreeSet<_> = input
-            .claims
-            .iter()
-            .filter(|c| slug(&c.key.subject) == site && matches!(c.key.scope, Scope::Site))
-            .map(|c| c.key.subject.as_str())
-            .collect();
-        let subject = match subjects.iter().copied().collect::<Vec<_>>().as_slice() {
-            [one] => (*one).to_string(),
-            [] => a.locator.row.clone(),
-            _ => {
+        let printed = row_subject(a, &site, metric)?;
+        let subject = match subjects.get(&site) {
+            Some(names) if names.len() > 1 => {
                 return Err(refusal(
                     RefusalCode::NonIdentifiableAttribution104,
                     "site selector matches multiple subjects",
                 ));
             }
+            names => names.and_then(BTreeSet::first).copied().unwrap_or(printed),
         };
-        if slug(&subject) != site {
+        if slug(subject) != site {
             return Err(refusal(
                 RefusalCode::SupportMismatch102,
                 format!("{}: guidance site key and row label disagree", a.locator),
             ));
         }
-        let (guidance_source_claim, g) = guidance(
-            a,
-            &subject,
-            metric,
-            year,
-            &doc.published_at,
-            input.synthetic,
-        )?;
+        let (guidance_source_claim, g) =
+            guidance(a, subject, metric, year, &doc.published_at, input.synthetic)?;
         let full = g.value.key.basis.starts_with("100%");
         let line = field(metric, full).1;
         let original_release = format!("{year:04}Q4");
@@ -842,7 +824,7 @@ pub fn assess(input: TrackRecordInput<'_>) -> Result<TrackRecordReport> {
             .map(|(q, cells)| appearance(&g, kind, &q, cells, reason.clone(), input.statuses))
             .collect();
         rows.push(TrackRecordRow {
-            site: subject,
+            site: subject.to_owned(),
             year,
             metric: metric.into(),
             unit: a.unit.clone(),
