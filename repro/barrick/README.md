@@ -101,10 +101,16 @@ DESIGN (bd-272.8). The checker compares each Mine Stats Claim with W1 and the is
 the printed and effective ownership, metric, unit, regional membership version and evidence, including
 the registered Porgera share and copper label corrections. It compares numeric values with the stored
 OOXML decimal and the independent displayed text or refusal. It reports differences by locator.
-The comparison checks AISC Claim sources against the registry and links keyed operands to those Claims.
 It requires a successful public receipt with all four authority flags false. It does not issue a gate verdict.
 `mine_stats_display` counts numeric comparisons across all scopes and periods. The narrower
 `mine_stats_site_quarters` count is independent of receipt contents. Neither count scores identities.
+
+DESIGN (bd-272.9). Sealing uses only Mine Stats files. Comparing also requires the registered AISC
+workbooks through the same cutoff. The checker verifies their bytes, compares visible AISC Claim values
+and checks each cited whole amount against its workbook display. `visible_operand_amounts` counts references,
+including repeats, Mine Stats components and numeric year labels. A zero displayed as a dash retains its
+stored zero even when its Claim is withheld. Text labels get a file hash check only. This comparison
+does not establish that every identity was supplied or that its construction was correct.
 
 For the historical through-2026Q2 counts in E861, pass a separate workspace root as the script's argument.
 Place `registries/sources/barrick.toml` from revision `08b06594558d635e09efe5183b38a3d6b6ab7431` in that root,

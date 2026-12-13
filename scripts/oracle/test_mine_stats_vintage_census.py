@@ -112,7 +112,7 @@ class MineStatsClaimDisplayTest(unittest.TestCase):
     def check(self, statuses=()):
         cells, population = self.independent(statuses)
         site_quarters(population, self.displayed, None, True)
-        payload = {"public_claims": {"cells": self.claims}, "instances": []}
+        payload = {"public_claims": {"cells": self.claims}, "instances": [], "sources": []}
         return check_claims(self.rows, payload, cells, self.stored, self.displayed, {})
 
     def test_same_numbers_cannot_change_units_shares_labels_or_evidence(self):
@@ -134,14 +134,75 @@ class MineStatsClaimDisplayTest(unittest.TestCase):
         file = "Barrick_Q3_2026_AISC.xlsx"
         at = file + ":Q3 2026!C20"
         ref = {"at": at, "sha256": self.digest, "claim_id": "rate"}
-        claim = dict(ref, issuer="barrick", vintage="2026Q3")
-        payload = {"public_claims": {"cells": self.claims + [claim]},
-                   "instances": [{"cited": {"operands": [dict(ref, role="rate")]}}]}
+        claim = dict(ref, issuer="barrick", vintage="2026Q3", subject="Example Mine", period="2026Q3",
+                     value={"kind": "number", "stored": "1478", "displayed": "1478",
+                            "display_refusal": None, "under_status": None})
+        self.stored[at] = "1478"
+        self.displayed[at] = ("shown", "1478")
+        payload = {"public_claims": {"cells": self.claims + [claim]}, "sources": [{"file": file, "sha256": self.digest}],
+                   "instances": [{"cited": {"operands": [dict(ref, role="rate", v=1478)]}}]}
         with redirect_stdout(io.StringIO()):
             check_claims(self.rows, payload, cells, self.stored, self.displayed, {file: (self.digest, "2026Q3")})
             for source in (("b" * 64, "2026Q3"), (self.digest, "2026Q2")):
+                payload["sources"][0]["sha256"] = source[0]
                 with self.assertRaisesRegex(ValueError, "AISC.*C20"):
                     check_claims(self.rows, payload, cells, self.stored, self.displayed, {file: source})
+
+    def test_numeric_label_is_cited_even_without_a_claim_id(self):
+        cells, _ = self.independent()
+        file = next(iter(self.sources))
+        at = file + ":Minestats3!B3"
+        self.stored[at] = "2026"
+        self.displayed[at] = ("shown", "2026")
+        label = {"role": "label_check", "at": at, "v": 2026, "sha256": self.digest}
+        payload = {"public_claims": {"cells": self.claims}, "sources": [{"file": file, "sha256": self.digest}],
+                   "instances": [{"cited": {"operands": [label]}}]}
+        args = (self.rows, payload, cells, self.stored, self.displayed, {})
+        with redirect_stdout(io.StringIO()):
+            check_claims(*args)
+            label["v"] = 2025
+            with self.assertRaisesRegex(ValueError, "operand amount.*B3"):
+                check_claims(*args)
+            label["v"] = 2026
+            label["sha256"] = "b" * 64
+            with self.assertRaisesRegex(ValueError, "operand source.*B3"):
+                check_claims(*args)
+
+    def test_aisc_amount_and_operand_must_each_match_the_workbook(self):
+        cells, _ = self.independent()
+        file = "Barrick_Q3_2026_AISC.xlsx"
+        at = file + ":Q3 2026!C8"
+        ref = {"at": at, "sha256": self.digest, "claim_id": "cost"}
+        claim = dict(ref, issuer="barrick", vintage="2026Q3", subject="Example Mine", period="2026Q3",
+                     value={"kind": "number", "stored": "0", "displayed": "-",
+                            "display_refusal": None, "under_status": None})
+        self.stored[at] = "0"
+        self.displayed[at] = ("token", "-")
+        operand = dict(ref, role="line", v=0)
+        payload = {"public_claims": {"cells": self.claims + [claim]}, "sources": [{"file": file, "sha256": self.digest}],
+                   "instances": [{"cited": {"operands": [operand]}}]}
+        args = (self.rows, payload, cells, self.stored, self.displayed, {file: (self.digest, "2026Q3")})
+        with redirect_stdout(io.StringIO()):
+            check_claims(*args)
+            statuses = [{"subject": "Example Mine", "first": "2026Q3", "status": "withheld"}]
+            with self.assertRaisesRegex(ValueError, "incorrect AISC Claim value"):
+                check_claims(*args, statuses)
+            numeric = claim["value"]
+            claim["value"] = {"kind": "nil", "reason": "withheld", "token": "0"}
+            check_claims(*args, statuses)
+            claim["value"] = numeric
+            for bad in (False, "0", 1):
+                operand["v"] = bad
+                with self.subTest(bad=bad), self.assertRaisesRegex(ValueError, "operand.*C8"):
+                    check_claims(*args)
+        claim["value"].update(displayed="1", stored="1")
+        log = io.StringIO()
+        with redirect_stdout(log), self.assertRaisesRegex(ValueError, "AISC.*C8"):
+            check_claims(*args)
+        self.assertEqual([d["expected"] for d in reported_differences(log)], [
+            {"kind": "number", "stored": "0", "displayed": "-", "display_refusal": None, "under_status": None},
+            {"v": 0},
+        ])
 
     def test_independent_population_rejects_reused_or_misdated_cells(self):
         self.rows.append(dict(self.rows[0], field="second_metric"))
@@ -272,7 +333,7 @@ class MineStatsClaimDisplayTest(unittest.TestCase):
         }]}
         self.assertEqual(len(receipt_pairs(ledger, sources, claims)), 1)
         changed = dict(ledger["entries"][0]["comparison"], token_glyph_changed=0)
-        with self.assertRaisesRegex(ValueError, "token change flag"):
+        with self.assertRaisesRegex(TypeError, "token change flag"):
             receipt_pairs({"entries": [dict(ledger["entries"][0], comparison=changed)]}, sources, claims)
         for field in ("subject", "period", "metric"):
             changed = dict(ledger["entries"][0], **{field: "different"})

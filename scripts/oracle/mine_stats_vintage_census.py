@@ -198,7 +198,7 @@ def receipt_pairs(ledger, sources, claims):
         if comparison["state"] != comparison_state:
             raise ValueError(f"inconsistent comparison reason and state for {pair}")
         if not isinstance(comparison["token_glyph_changed"], bool):
-            raise ValueError(f"invalid token change flag for {pair}")
+            raise TypeError(f"invalid token change flag for {pair}")
         if state == "ii" and (entry["explanation"] != "reconstructed" or entry["disclosed"] is not False):
             raise ValueError(f"unexpected disclosure state for {pair}")
         if exclusion == "region_map" and not any(
@@ -355,7 +355,53 @@ def same_decimal(actual, expected):
         return False
 
 
-def check_claims(rows, payload, cells, stored, displayed, aisc_files):
+def number_value(stored, display, status):
+    if status and Decimal(stored).is_zero():
+        return {"kind": "nil", "reason": status, "token": stored}
+    kind, text = display
+    return {"kind": "number", "stored": stored,
+            "under_status": "after_disposal" if status == "disposed" else status,
+            "displayed": None if kind == "refused" else text,
+            "display_refusal": text.removeprefix("REFUSED:") if kind == "refused" else None}
+
+
+def check_operands(payload, claims, stored, displayed, aisc_files, difference):
+    sources = {r["file"]: r["sha256"] for r in payload["sources"]}
+    operands = checked = 0
+    for instance in payload["instances"]:
+        for operand in instance["cited"]["operands"]:
+            at = operand["at"]
+            file = at.split(":", 1)[0]
+            if file not in sources or sources[file] != operand["sha256"]:
+                difference("incorrect operand source", at, sources.get(file), sources.get(file), operand["sha256"])
+                continue
+            actual = {k: operand[k] for k in ("v", "blank", "token", "unrounded") if k in operand}
+            if operand["role"] == "label_check":
+                if "claim_id" in operand or at in claims:
+                    raise ValueError(f"unexpected keyed label operand {at}")
+                if at not in stored and actual.keys() == {"token"} and isinstance(actual["token"], str):
+                    continue
+            else:
+                claim = claims.get(at)
+                if claim is None or (claim["claim_id"], claim["sha256"]) != (operand["claim_id"], operand["sha256"]):
+                    raise ValueError(f"missing or inconsistent keyed operand {at}")
+                if file in aisc_files:
+                    operands += 1
+            # DESIGN (bd-272.9). A zero-format dash retains its raw zero even where the Claim stays Nil.
+            kind, text = displayed.get(at, (None, None))
+            if kind == "shown" and re.fullmatch(r"-?[0-9]+", text):
+                amount = int(text)
+            elif kind == "token" and Decimal(stored[at]).is_zero():
+                amount = 0
+            else:
+                raise ValueError(f"no whole displayed amount for operand {at}")
+            if type(actual.get("v")) is not int or actual != {"v": amount}:
+                difference("incorrect operand amount", at, operand["sha256"], {"v": amount}, actual)
+            checked += 1
+    return operands, checked
+
+
+def check_claims(rows, payload, cells, stored, displayed, aisc_files, statuses=()):
     claims = payload["public_claims"]["cells"]
     by_locator = {claim["at"]: claim for claim in claims}
     ids = {claim.get("claim_id") for claim in claims}
@@ -381,6 +427,13 @@ def check_claims(rows, payload, cells, stored, displayed, aisc_files):
         actual = {k: claim.get(k) for k in source}
         if actual != source:
             difference("incorrect AISC Claim source", at, sha256, source, actual)
+        if at not in stored:
+            difference("no visible numeric AISC cell", at, sha256, None, claim.get("value"))
+            continue
+        record = status_record({"site": claim["subject"], "period": claim["period"]}, statuses)
+        expected = number_value(stored[at], displayed[at], numeric_status(record))
+        if claim.get("value") != expected:
+            difference("incorrect AISC Claim value", at, sha256, expected, claim.get("value"))
     for at in sorted(mine_claims - cells.keys()):
         claim = by_locator[at]
         difference("extra Claim", at, claim.get("sha256"), None, claim.get("value"))
@@ -397,14 +450,8 @@ def check_claims(rows, payload, cells, stored, displayed, aisc_files):
         elif isinstance(raw, str):
             expected = ({"kind": "nil", "reason": "unknown", "token": raw} if raw.strip() == "—"
                         else {"kind": "not_applicable", "token": raw})
-        elif raw == 0 and status:
-            expected = {"kind": "nil", "reason": status, "token": stored[at]}
         else:
-            kind, text = displayed[at]
-            expected = {"kind": "number", "stored": stored[at],
-                        "under_status": "after_disposal" if status == "disposed" else status,
-                        "displayed": None if kind == "refused" else text,
-                        "display_refusal": text.removeprefix("REFUSED:") if kind == "refused" else None}
+            expected = number_value(stored[at], displayed[at], status)
         if at not in by_locator:
             difference("missing Claim", at, sha256, expected, None)
             continue
@@ -428,7 +475,7 @@ def check_claims(rows, payload, cells, stored, displayed, aisc_files):
                        and "under_status" in value and value["under_status"] == expected["under_status"])
             shown = {k: expected[k] for k in ("displayed", "display_refusal")}
             actual = {k: value[k] for k in shown if k in value}
-            display_counts[kind] += 1
+            display_counts[displayed[at][0]] += 1
             if actual != shown:
                 display_mismatches += 1
                 print(json.dumps({
@@ -455,22 +502,15 @@ def check_claims(rows, payload, cells, stored, displayed, aisc_files):
         "mismatched": display_mismatches,
     }
     print("mine_stats_display=" + json.dumps(display_summary, sort_keys=True))
+    claim_errors = len(errors)
+    operands, checked = check_operands(payload, by_locator, stored, displayed, aisc_files, difference)
     if errors:
-        raise ValueError(f"{errors[0]} ({len(errors)} Claim differences, "
-                         f"{display_mismatches} additional display differences)")
+        raise ValueError(f"{errors[0]} ({claim_errors} Claim differences, "
+                         f"{display_mismatches} additional display differences, "
+                         f"{len(errors) - claim_errors} operand differences)")
     if display_mismatches:
         raise SystemExit(1)
-    operands = 0
-    for instance in payload["instances"]:
-        for operand in instance["cited"]["operands"]:
-            at = operand["at"]
-            if operand["role"] == "label_check":
-                continue
-            claim = by_locator.get(at)
-            if claim is None or (claim["claim_id"], claim["sha256"]) != (operand["claim_id"], operand["sha256"]):
-                raise ValueError(f"missing or inconsistent keyed operand {at}")
-            if at.split(":", 1)[0] in aisc_files:
-                operands += 1
+    print(f"visible_operand_amounts={checked}")
     print(f"mine_stats_claims={len(mine_claims)} aisc_operand_references={operands}")
     print("mine_stats_value_kinds=" + json.dumps(kinds, sort_keys=True))
     return by_locator
@@ -518,9 +558,10 @@ def main():
     sources = {}
     displayed = {}
     stored = {}
+    kinds = {"mine_stats", "aisc_reconciliation"} if args.assurance else {"mine_stats"}
     for source in profile["source"]:
         quarter = source["quarter"]
-        if source["kind"] != "mine_stats" or quarter > through:
+        if quarter > through or source["kind"] not in kinds:
             continue
         file = source["file"]
         cells = {}
@@ -529,7 +570,8 @@ def main():
         result = read_displayed(workbook, False, cells, stored=raw)
         if result["sha256"] != source["sha256"] or workbook.stat().st_size != source["bytes"]:
             raise SystemExit(f"unregistered bytes for {workbook}")
-        sources[file] = source["sha256"], quarter
+        if source["kind"] == "mine_stats":
+            sources[file] = source["sha256"], quarter
         displayed.update({f"{file}:{sheet}!{cell}": value for (sheet, cell), value in cells.items()})
         stored.update({f"{file}:{sheet}!{cell}": value for (sheet, cell), value in raw.items()})
     if not sources or {locator(row).split(":", 1)[0] for row in rows} != set(sources):
@@ -542,7 +584,12 @@ def main():
     payload = assurance_payload(read_json(args.assurance))
     ledger = payload["cross_vintage_ledger"]["mine_stats"]
     aisc_files = check_sources(payload, profile, through)
-    claims = check_claims(rows, payload, cells, stored, displayed, aisc_files)
+    count = payload["identity_ledger"]["instances"]["v"]
+    if type(count) is not int or count != len(payload["instances"]):
+        raise ValueError("identity instance count differs from the cited ledger")
+    if aisc_files and not count:
+        raise ValueError("no cited instances for the registered AISC sources")
+    claims = check_claims(rows, payload, cells, stored, displayed, aisc_files, profile["subject_status"])
     actual = receipt_pairs(ledger, sources, claims)
     missing = expected.keys() - actual.keys()
     extra = actual.keys() - expected.keys()
