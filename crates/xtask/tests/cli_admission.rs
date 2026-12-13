@@ -276,7 +276,7 @@ mod tests {
     fn test_cli_usage_errors() {
         let root = workspace_root();
         for bad in [
-            &["assure", "public", "--issuer", "newmont"][..],
+            &["assure", "public", "--issuer", "unregistered"][..],
             &["assure", "public"][..],
             &["assure", "public", "--issuer", "barrick", "--synthetic"][..],
             &["assure", "private"][..],
@@ -343,7 +343,7 @@ mod tests {
         }
         let env = execute_command(
             &CliCommand::AssurePublic {
-                issuer: "newmont".to_string(),
+                issuer: "unregistered".to_string(),
                 through: None,
             },
             &root,
@@ -407,7 +407,10 @@ mod tests {
         assert_eq!(env_rob.exit_code, 0);
         let rob = env_rob.to_json();
         assert!(rob.contains("\"FMT-ENV-1\""));
-        assert!(rob.contains("\"issuers\":[\"barrick\"]"), "{rob}");
+        assert!(
+            rob.contains("\"issuers\":[\"anglogold_ashanti\",\"barrick\",\"newmont\"]"),
+            "{rob}"
+        );
         assert!(rob.contains("{\"code\":\"FMINE-REF-502\",\"exit_code\":6,\"status\":\"active\","));
         assert!(rob.contains("{\"code\":\"FMINE-REF-506\",\"exit_code\":5,\"status\":\"active\","));
         assert_eq!(
@@ -955,13 +958,16 @@ mod tests {
     #[test]
     fn test_e2e_unknown_issuer_exit_2_no_refusal() {
         let root = workspace_root();
-        let err = parse_args(&args(&["assure", "public", "--issuer", "newmont"]), &root)
-            .expect_err("unregistered issuer is a usage error");
+        let err = parse_args(
+            &args(&["assure", "public", "--issuer", "unregistered"]),
+            &root,
+        )
+        .expect_err("unregistered issuer is a usage error");
         let env = fmine_cli::Envelope::usage_error("assure public", &err);
         assert_eq!(env.exit_code, 2);
         assert!(env.refusal.is_none(), "{}", env.to_json());
         let log = format!(
-            r#"{{"argv":["assure","public","--issuer","newmont"],"exit":{},"code":null,"files_named":0,"digests":[]}}"#,
+            r#"{{"argv":["assure","public","--issuer","unregistered"],"exit":{},"code":null,"files_named":0,"digests":[]}}"#,
             env.exit_code
         );
         let parsed = fmine_io::omf::json::parse(log.as_bytes()).expect("valid NDJSON log");

@@ -1,0 +1,118 @@
+# JV-sensitive. From public filings. No affiliation with either issuer implied.
+# FACT (bd-xzvb.1). EDGAR CIK 1973832, primary documents and filingDate from
+# https://data.sec.gov/submissions/CIK0001973832.json. Annual 20-F and Q4 operating
+# statistics have separate publication dates, filenames and digests.
+# FACT. One-based HTML table 27 labels Kibali at 45% attributable in au-20231231.htm
+# row 14, au-20241231.htm row 16 and au-20251231.htm row 16.
+# FACT. The seven operating-statistics 6-Ks also print Kibali at 45% attributable.
+# Gold production is on row 9 of table 4 for 2025Q2 and 2025Q3, table 5 otherwise.
+# The 2026Q3 filing separately reports gold sold on table 8 row 9.
+# DESIGN. These pins identify the filings only. No two-reader values are admitted.
+schema = "fmine.sources.v1"
+issuer = "anglogold_ashanti"
+corpus_dir = "corpus_of_input_docs/downloaded/partners"
+retrieved_utc = "2026-12-13T03:55:31Z/04:08:24Z"
+url_prefix = "https://www.sec.gov/Archives/edgar/data/1973832/"
+
+[[subject]]
+name = "Kibali"
+
+[[html]]
+file = "au-20231231.htm"
+release = "2023Q4"
+url = "https://www.sec.gov/Archives/edgar/data/1973832/000162828024017820/au-20231231.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2024-04-25"
+published_at_basis = "FACT: SEC 20-F 0001628280-24-017820 filing date"
+bytes = 26043665
+sha256 = "56ce4bd049ebdaa3dc61d73d04d3ceaace2d68852840df2af9039ac90ef5731d"
+
+[[html]]
+file = "au-20241231.htm"
+release = "2024Q4"
+url = "https://www.sec.gov/Archives/edgar/data/1973832/000162828025017760/au-20241231.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2025-04-15"
+published_at_basis = "FACT: SEC 20-F 0001628280-25-017760 filing date"
+bytes = 23181761
+sha256 = "7c907820f65c247596aa9b69e57bb657fa032726d61e36a4cab9ebf951ab5f21"
+
+[[html]]
+file = "agaq1mar2025operatingstati.htm"
+release = "2025Q1"
+url = "https://www.sec.gov/Archives/edgar/data/1973832/000162828025024036/agaq1mar2025operatingstati.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2025-05-09"
+published_at_basis = "FACT: SEC 6-K 0001628280-25-024036 filing date"
+bytes = 1563550
+sha256 = "ac206385888647d6139281fe3e64f7d4e2efb1db40d242cb0f55a2667bb4a4f7"
+
+[[html]]
+file = "agaq2jun2025operatingstati.htm"
+release = "2025Q2"
+url = "https://www.sec.gov/Archives/edgar/data/1973832/000162828025037118/agaq2jun2025operatingstati.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2025-08-01"
+published_at_basis = "FACT: SEC 6-K 0001628280-25-037118 filing date"
+bytes = 2452731
+sha256 = "7d9bb858d63ba88cb44307882022fd3411e00300920623c2bc3b2913e3a55a66"
+
+[[html]]
+file = "agaq3sep2025operatingstati.htm"
+release = "2025Q3"
+url = "https://www.sec.gov/Archives/edgar/data/1973832/000197383225000022/agaq3sep2025operatingstati.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2025-11-12"
+published_at_basis = "FACT: SEC 6-K 0001973832-25-000022 filing date"
+bytes = 2273990
+sha256 = "7d81e1b2cfb9f22bf370b1dbd78a3028a0c0aeaa4fc3f909cfe7cbb764c59382"
+
+[[html]]
+file = "agaq4december2025operating.htm"
+release = "2025Q4"
+url = "https://www.sec.gov/Archives/edgar/data/1973832/000197383226000010/agaq4december2025operating.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2026-02-20"
+published_at_basis = "FACT: SEC 6-K 0001973832-26-000010 filing date"
+bytes = 2078231
+sha256 = "e84605905951132d3d57e31dabbe081faeeec76d07e771f112512afe2c1e8aee"
+
+[[html]]
+file = "au-20251231.htm"
+release = "2025Q4"
+url = "https://www.sec.gov/Archives/edgar/data/1973832/000197383226000066/au-20251231.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2026-03-26"
+published_at_basis = "FACT: SEC 20-F 0001973832-26-000066 filing date"
+bytes = 19349322
+sha256 = "3aa93b23afcc27b7b93692518cfdda6120d7183e2eef5f31d362907b6437e928"
+
+[[html]]
+file = "agaq1march2026operatingsta.htm"
+release = "2026Q1"
+url = "https://www.sec.gov/Archives/edgar/data/1973832/000197383226000091/agaq1march2026operatingsta.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2026-05-08"
+published_at_basis = "FACT: SEC 6-K 0001973832-26-000091 filing date"
+bytes = 1182090
+sha256 = "32745574ff66a673b96fcd96d00b195216b3d7aa703369f00a63bf78c2e145de"
+
+[[html]]
+file = "agahy1june2026operatingsta.htm"
+release = "2026Q2"
+url = "https://www.sec.gov/Archives/edgar/data/1973832/000197383226000127/agahy1june2026operatingsta.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2026-07-31"
+published_at_basis = "FACT: SEC 6-K 0001973832-26-000127 filing date"
+bytes = 1854804
+sha256 = "79294ffb4a35c2c27a90e1584b531ccdedcba1bbc24f9bf90d3042ea827b41c8"
+
+[[html]]
+file = "agaq3sep2026operatingstati.htm"
+release = "2026Q3"
+url = "https://www.sec.gov/Archives/edgar/data/1973832/000197383226000173/agaq3sep2026operatingstati.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2026-11-05"
+published_at_basis = "FACT: SEC 6-K 0001973832-26-000173 filing date"
+bytes = 1871409
+sha256 = "98b6066708a9b0622b504054f1496801d3eeb664899d432a56887a40db6034b4"

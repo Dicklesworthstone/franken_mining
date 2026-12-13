@@ -43,6 +43,7 @@ pub(crate) const ROBOT_DOCS_JSON: &str = concat!(
 fn refusal_ahead(checks: &SourceChecks) -> Option<String> {
     match checks {
         Err(why) => Some(format!("its source registry does not load: {why}")),
+        Ok(files) if files.is_empty() => Some("no registered workbooks".into()),
         Ok(files) => {
             let (registered, present, verified) = source_counts(files);
             (verified < registered).then(|| {
@@ -65,7 +66,7 @@ pub(crate) fn execute(workspace_root: &Path) -> Envelope {
             vec![NextAction::new("fmine robot-docs", ROBOT_DOCS_WHY)],
         );
     }
-    let issuers = issuer_source_checks(workspace_root);
+    let issuers = issuer_source_checks(workspace_root, false);
     let mut attention = Vec::new();
     let mut markdown = String::from("# fmine triage\n\n");
     let mut rows = Vec::new();

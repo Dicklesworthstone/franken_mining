@@ -390,6 +390,53 @@ mod tests {
         ws
     }
 
+    #[test]
+    fn test_partner_html_pins_do_not_grant_workbook_assurance() {
+        let ws = doctor_workspace("partner-digest");
+        let dir = ws.join("filings");
+        std::fs::create_dir_all(&dir).expect("filing directory");
+        let mut registry = String::from(
+            "schema = \"fmine.sources.v1\"\nissuer = \"partner\"\ncorpus_dir = \"unused\"\n\
+             retrieved_utc = \"2026-05-01T00:00:00Z\"\nurl_prefix = \"https://example.invalid/\"\n\
+             [[subject]]\nname = \"Example\"\n",
+        );
+        for (file, text) in [("ok.htm", "123"), ("bad.htm", "456"), ("absent.htm", "789")] {
+            let sha = fmine_core::hash::sha256(text.as_bytes()).to_hex();
+            registry.push_str(&format!(
+                "[[html]]\nfile = \"{file}\"\ndir = \"filings\"\nrelease = \"2026Q1\"\n\
+                 url = \"https://example.invalid/{file}\"\nurl_basis = \"fetched and verified 2026-05-01\"\n\
+                 published_at = \"2026-04-30\"\npublished_at_basis = \"FACT: synthetic fixture\"\n\
+                 bytes = 3\nsha256 = \"{sha}\"\n"
+            ));
+        }
+        std::fs::write(registry_path(&ws, "partner"), registry).expect("registry");
+        std::fs::write(dir.join("ok.htm"), "123").expect("matching bytes");
+        std::fs::write(dir.join("bad.htm"), "457").expect("altered bytes");
+        let report = execute_command(&CliCommand::Doctor, &ws).to_json();
+        for expected in [
+            r#""issuer":"partner","registry_ok":true,"sources_registered":3,"sources_present":2,"sources_verified":1"#,
+            r#""file":"ok.htm","present":true,"bytes_ok":true,"digest_ok":true"#,
+            r#""file":"bad.htm","present":true,"bytes_ok":true,"digest_ok":false"#,
+            r#""file":"absent.htm","present":false,"bytes_ok":false,"digest_ok":false"#,
+            "issuer:partner:absent.htm: registered HTML filing was not found",
+        ] {
+            assert!(report.contains(expected), "{expected}: {report}");
+        }
+        let triage = execute_command(&CliCommand::Triage, &ws).to_json();
+        assert!(triage.contains(r#""issuer":"partner","what":"no registered workbooks""#));
+        let assurance = execute_command(
+            &CliCommand::AssurePublic {
+                issuer: "partner".into(),
+                through: None,
+            },
+            &ws,
+        );
+        assert_eq!(
+            assurance.refusal.expect("no workbooks").code,
+            "FMINE-REF-201"
+        );
+    }
+
     /// BD-339.S2: doctor checks each registered file's size and sha256. Every synthetic file verifies; after one
     /// byte of one file is flipped, that file alone is present with `digest_ok: false`.
     #[test]
@@ -829,7 +876,7 @@ mod tests {
                 "usage error (execute_command)",
                 execute_command(
                     &CliCommand::AssurePublic {
-                        issuer: "newmont".to_string(),
+                        issuer: "unregistered".to_string(),
                         through: None,
                     },
                     &workspace_root(),
@@ -946,7 +993,7 @@ mod tests {
             ),
             format!(
                 "{}\"certificate\":null,\"warnings\":[],\"next_actions\":[{robot_docs}],\
-                 \"payload\":{{\"error\":\"unknown issuer 'newmont' (registered: barrick)\"}},\"refusal\":null}}",
+                 \"payload\":{{\"error\":\"unknown issuer 'unregistered' (registered: anglogold_ashanti, barrick, newmont)\"}},\"refusal\":null}}",
                 head("assure public", "usage_error", 2, "null")
             ),
         ];
@@ -981,7 +1028,11 @@ mod tests {
         let root = workspace_root();
         assert!(!resolves("fmine frobnicate", &root));
         assert!(!resolves("fmine doctor --deep", &root));
-        assert!(!resolves("fmine assure public --issuer newmont", &root));
+        assert!(!resolves(
+            "fmine assure public --issuer unregistered",
+            &root
+        ));
+        assert!(resolves("fmine assure public --issuer newmont", &root));
         assert!(!resolves("repro/no-such-issuer/fetch.sh", &root));
         let ok_ws = synthetic_workspace("actions-ok");
         let none_ws = no_corpus_workspace("actions-none");

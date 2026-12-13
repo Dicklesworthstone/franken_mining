@@ -1,0 +1,108 @@
+# JV-sensitive. From public filings. No affiliation with either issuer implied.
+# FACT (bd-xzvb.1). EDGAR CIK 1164727, primary documents and filingDate from
+# https://data.sec.gov/submissions/CIK0001164727.json. Q4 denotes the annual filing.
+# FACT. nem-20251231.htm, one-based HTML table 23 row 2 names NGM at 38.5% ownership.
+# Table 74 row 17 reports NGM operating data. Table 13 row 11 separately labels
+# Pueblo Viejo (40%). Do not infer a common accounting perimeter from ownership.
+# DESIGN. These pins identify the filings only. No two-reader values are admitted.
+schema = "fmine.sources.v1"
+issuer = "newmont"
+corpus_dir = "corpus_of_input_docs/downloaded/partners"
+retrieved_utc = "2026-12-13T03:53:43Z/03:55:12Z"
+url_prefix = "https://www.sec.gov/Archives/edgar/data/1164727/"
+
+[[subject]]
+name = "NGM"
+
+[[subject]]
+name = "Pueblo Viejo"
+
+[[html]]
+file = "nem-20231231.htm"
+release = "2023Q4"
+url = "https://www.sec.gov/Archives/edgar/data/1164727/000116472724000016/nem-20231231.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2024-02-29"
+published_at_basis = "FACT: SEC 10-K 0001164727-24-000016 filing date"
+bytes = 8653136
+sha256 = "416cc5d19ac11cbd2598304f69eda4f0bcdeb730d27e7d0c92f18881e1685071"
+
+[[html]]
+file = "nem-20241231.htm"
+release = "2024Q4"
+url = "https://www.sec.gov/Archives/edgar/data/1164727/000116472725000011/nem-20241231.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2025-02-21"
+published_at_basis = "FACT: SEC 10-K 0001164727-25-000011 filing date"
+bytes = 9379112
+sha256 = "05e7d178d62646aa83557c66b114ea07b18605798f268bbd7b74e8527259380c"
+
+[[html]]
+file = "nem-20250331.htm"
+release = "2025Q1"
+url = "https://www.sec.gov/Archives/edgar/data/1164727/000116472725000020/nem-20250331.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2025-04-24"
+published_at_basis = "FACT: SEC 10-Q 0001164727-25-000020 filing date"
+bytes = 3350456
+sha256 = "90bb087fc6362ae03ac8a378cb98a317ee8c5680ae276424d0bb2a9c45540ec3"
+
+[[html]]
+file = "nem-20250630.htm"
+release = "2025Q2"
+url = "https://www.sec.gov/Archives/edgar/data/1164727/000116472725000035/nem-20250630.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2025-07-24"
+published_at_basis = "FACT: SEC 10-Q 0001164727-25-000035 filing date"
+bytes = 5011582
+sha256 = "970d3ca4233721d1c3676630d5f9e552ee6ef5571167fd68a2b07aa6523db74e"
+
+[[html]]
+file = "nem-20250930.htm"
+release = "2025Q3"
+url = "https://www.sec.gov/Archives/edgar/data/1164727/000116472725000046/nem-20250930.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2025-10-23"
+published_at_basis = "FACT: SEC 10-Q 0001164727-25-000046 filing date"
+bytes = 5043666
+sha256 = "19a842186fb6f7e890daa21d0d977c2218eb9ddc2b880069028456818a03d3e6"
+
+[[html]]
+file = "nem-20251231.htm"
+release = "2025Q4"
+url = "https://www.sec.gov/Archives/edgar/data/1164727/000116472726000010/nem-20251231.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2026-02-19"
+published_at_basis = "FACT: SEC 10-K 0001164727-26-000010 filing date"
+bytes = 9143816
+sha256 = "5626c01aca3dc561cc18c886d8aad11cab5f96d68b44fdb8e3a78a89b2beb8dc"
+
+[[html]]
+file = "nem-20260331.htm"
+release = "2026Q1"
+url = "https://www.sec.gov/Archives/edgar/data/1164727/000116472726000019/nem-20260331.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2026-04-23"
+published_at_basis = "FACT: SEC 10-Q 0001164727-26-000019 filing date"
+bytes = 2999251
+sha256 = "d1766dc5ad5ab9a3e51e319df164ad4aee5e1b57541fa0c2c555cb32e53da140"
+
+[[html]]
+file = "nem-20260630.htm"
+release = "2026Q2"
+url = "https://www.sec.gov/Archives/edgar/data/1164727/000116472726000036/nem-20260630.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2026-07-23"
+published_at_basis = "FACT: SEC 10-Q 0001164727-26-000036 filing date"
+bytes = 4553014
+sha256 = "6a2da4a5006999d43a4a3f1a1bfe0ef73b2036ac0adfb7850c10267e3e19fcf7"
+
+[[html]]
+file = "nem-20260930.htm"
+release = "2026Q3"
+url = "https://www.sec.gov/Archives/edgar/data/1164727/000116472726000043/nem-20260930.htm"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2026-10-22"
+published_at_basis = "FACT: SEC 10-Q 0001164727-26-000043 filing date"
+bytes = 4616750
+sha256 = "96e6437eb3c6dde0fe95180ec958e50c21f99200313aed43473dbae197779992"

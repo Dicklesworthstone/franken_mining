@@ -17,7 +17,7 @@
 use std::cmp::Ordering;
 use std::collections::BTreeMap;
 use std::fs::{self, File, OpenOptions};
-use std::io::Write;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 
 use fmine_core::cert::{RecoveryClearance, VerifiedHeadBinding};
@@ -467,14 +467,47 @@ pub(crate) fn source_counts(files: &[(String, [bool; 3])]) -> (usize, usize, usi
     (files.len(), present, verified)
 }
 
-/// Every registered issuer's sources, read from its corpus directory. Bare `fmine` triage reads the same checks.
-pub(crate) fn issuer_source_checks(workspace_root: &Path) -> Vec<(String, SourceChecks)> {
+/// DESIGN (bd-xzvb.1). Verify the original filing, including annual reports larger than the
+/// table parser accepts. A digest match grants neither parsing nor two-reader agreement.
+fn html_source_check(root: &Path, source: &fmine_public::sources::HtmlSourceRow) -> [bool; 3] {
+    let path = root.join(&source.dir).join(&source.file);
+    let Ok(resolved) = path.canonicalize() else {
+        return [path.exists(), false, false];
+    };
+    if !root.canonicalize().is_ok_and(|r| resolved.starts_with(r)) || !resolved.is_file() {
+        return [true, false, false];
+    }
+    let Ok(file) = File::open(resolved) else {
+        return [true, false, false];
+    };
+    let mut bytes = Vec::new();
+    if file
+        .take(source.bytes.saturating_add(1))
+        .read_to_end(&mut bytes)
+        .is_err()
+        || bytes.len() as u64 != source.bytes
+    {
+        return [true, false, false];
+    }
+    [true, true, sha256(&bytes).to_hex() == source.sha256]
+}
+
+/// Bare triage predicts workbook assurance. Only doctor includes optional HTML filings.
+pub(crate) fn issuer_source_checks(
+    workspace_root: &Path,
+    include_html: bool,
+) -> Vec<(String, SourceChecks)> {
     registered_issuers(workspace_root)
         .into_iter()
         .map(|name| {
             let checks = load_issuer_profile(workspace_root, &name)
                 .map(|p| {
                     let dir = workspace_root.join(&p.corpus_dir);
+                    let html = p
+                        .html_sources
+                        .iter()
+                        .filter(|_| include_html)
+                        .map(|s| (s.file.clone(), html_source_check(workspace_root, s)));
                     p.sources
                         .iter()
                         .map(|s| {
@@ -491,6 +524,7 @@ pub(crate) fn issuer_source_checks(workspace_root: &Path) -> Vec<(String, Source
                             };
                             (s.file_name.clone(), check)
                         })
+                        .chain(html)
                         .collect()
                 })
                 .map_err(|r| r.what);
@@ -500,7 +534,7 @@ pub(crate) fn issuer_source_checks(workspace_root: &Path) -> Vec<(String, Source
 }
 
 fn diagnose_issuers(workspace_root: &Path, findings: &mut Vec<String>) -> Vec<String> {
-    issuer_source_checks(workspace_root)
+    issuer_source_checks(workspace_root, true)
         .iter()
         .map(|(name, checks)| match checks {
             Ok(checks) => {
@@ -509,8 +543,13 @@ fn diagnose_issuers(workspace_root: &Path, findings: &mut Vec<String>) -> Vec<St
                     .iter()
                     .map(|(file, [present, bytes_ok, digest_ok])| {
                         if !*present {
+                            let kind = if file.ends_with(".htm") || file.ends_with(".html") {
+                                "HTML filing"
+                            } else {
+                                "workbook"
+                            };
                             findings.push(format!(
-                                "issuer:{name}:{file}: registered workbook was not found or could not be accessed"
+                                "issuer:{name}:{file}: registered {kind} was not found or could not be accessed"
                             ));
                         } else if !*bytes_ok || !*digest_ok {
                             findings.push(format!(

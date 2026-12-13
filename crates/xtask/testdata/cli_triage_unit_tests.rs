@@ -13,7 +13,10 @@ mod tests {
     #[test]
     fn test_triage_names_each_issuer_run_that_would_refuse() {
         assert_eq!(refusal_ahead(&files(&[[true; 3], [true; 3]])), None);
-        assert_eq!(refusal_ahead(&files(&[])), None);
+        assert_eq!(
+            refusal_ahead(&files(&[])).as_deref(),
+            Some("no registered workbooks")
+        );
         assert_eq!(
             refusal_ahead(&files(&[[true; 3], [false; 3], [true, true, false]])).as_deref(),
             Some(
@@ -45,7 +48,7 @@ mod tests {
         );
         // The corpus is not in git, so whether Barrick's sources verify depends on the checkout; the payload
         // must agree with the checks either way.
-        let issuers = issuer_source_checks(&root);
+        let issuers = issuer_source_checks(&root, false);
         assert!(
             issuers.iter().any(|(name, _)| name == "barrick"),
             "{issuers:?}"

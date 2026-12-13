@@ -117,7 +117,7 @@ mod source_contract {
         assert!(load_issuer_profile(&dir, "../etc").is_err());
         assert_eq!(
             registered_issuers(&workspace_root()),
-            vec!["barrick".to_string()]
+            vec!["anglogold_ashanti", "barrick", "newmont"]
         );
         let _ = std::fs::remove_dir_all(&dir);
     }

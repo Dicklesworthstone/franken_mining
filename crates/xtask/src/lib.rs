@@ -969,7 +969,7 @@ pub fn check_sources_registry(root: &Path) -> Result<Vec<String>, Vec<String>> {
         let issuer = reg.issuer.replace('\\', "\\\\").replace('"', "\\\"");
         lines.push(format!(
             "{{\"stage\":\"registry\",\"issuer\":\"{issuer}\",\"sources\":{},\"subjects\":{},\"reconstructions\":{},\
-             \"label_checks\":{},\"mine_stats_labels\":{},\"documents\":{},\"check\":\"pass\"}}",
+             \"label_checks\":{},\"mine_stats_labels\":{},\"documents\":{},\"html\":{},\"check\":\"pass\"}}",
             reg.sources.len(),
             reg.subjects.len(),
             reg.reconstructions.len(),
@@ -978,7 +978,8 @@ pub fn check_sources_registry(root: &Path) -> Result<Vec<String>, Vec<String>> {
                 .map(|r| r.label_checks.len())
                 .sum::<usize>(),
             reg.mine_stats_labels.len(),
-            reg.documents.len()
+            reg.documents.len(),
+            reg.html_sources.len()
         ));
         let tp = root
             .join("registries")
@@ -2094,17 +2095,18 @@ mod tests {
             })
             .sum();
         assert_eq!(
-            lines[0],
+            lines[1],
             format!(
                 "{{\"stage\":\"registry\",\"issuer\":\"barrick\",\"sources\":{},\"subjects\":{},\
                  \"reconstructions\":{},\"label_checks\":{},\"mine_stats_labels\":{},\"documents\":{},\
-                 \"check\":\"pass\"}}",
+                 \"html\":{},\"check\":\"pass\"}}",
                 count("[[source]]"),
                 count("[[subject]]"),
                 count("[[reconstruction]]"),
                 applied,
                 count("[[mine_stats_label]]"),
-                count("[[document]]")
+                count("[[document]]"),
+                count("[[html]]")
             )
         );
         // A local (git-ignored) transcription registry adds its own line; CI and a fresh clone have none.
@@ -2120,7 +2122,14 @@ mod tests {
             lines.last().expect("metrics registry log"),
             &format!("{{\"stage\":\"metrics\",\"definitions\":{definitions},\"check\":\"pass\"}}")
         );
-        assert_eq!(lines.len(), 2 + usize::from(local), "{lines:?}");
+        assert_eq!(lines.len(), 4 + usize::from(local), "{lines:?}");
+        for (index, issuer, html) in [
+            (0, "anglogold_ashanti", 10),
+            (2 + usize::from(local), "newmont", 9),
+        ] {
+            assert!(lines[index].contains(&format!("\"issuer\":\"{issuer}\"")));
+            assert!(lines[index].contains(&format!("\"html\":{html},\"check\":\"pass\"")));
+        }
         let scratch = std::env::temp_dir().join(format!("xtask-registry-{}", std::process::id()));
         let dir = scratch.join("registries").join("sources");
         fs::create_dir_all(&dir).expect("scratch dir");
