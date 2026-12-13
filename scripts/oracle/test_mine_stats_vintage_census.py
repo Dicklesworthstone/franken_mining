@@ -3,7 +3,7 @@ import json
 import unittest
 from contextlib import redirect_stdout
 
-from mine_stats_vintage_census import check_claims, locator
+from mine_stats_vintage_census import check_claims, locator, receipt_pairs
 
 
 class MineStatsClaimDisplayTest(unittest.TestCase):
@@ -29,15 +29,66 @@ class MineStatsClaimDisplayTest(unittest.TestCase):
             self.claims.append({
                 "at": at, "claim_id": cell, "sha256": self.digest, "subject": row["site"],
                 "period": row["period"], "vintage": "2026Q3", "ownership_basis": "fixture basis",
-                "scope": "site", "unit": "fixture unit", "line": "fixture metric",
+                "scope": {"kind": "site"}, "unit": "fixture unit", "line": "fixture metric",
                 "value": {"kind": "number", "stored": stored, "displayed": shown,
                           "display_refusal": refusal, "under_status": None},
             })
 
-    def check(self):
+    def check(self, statuses=()):
         payload = {"public_claims": {"cells": self.claims}, "instances": []}
-        check_claims(self.rows, payload, {"share": [], "subject_status": []},
-                     self.sources, self.displayed)
+        profile = {"share": [], "subject_status": statuses, "subject": [
+            {"name": "Example Mine"}, {"name": "Rest of World", "kind": "region"}]}
+        return check_claims(self.rows, payload, profile, self.sources, self.displayed)
+
+    def test_site_quarter_scope_changes_cannot_hide_behind_matching_displays(self):
+        self.rows[0]["site"] = self.claims[0]["subject"] = "Rest of World"
+        with self.assertRaisesRegex(ValueError, "scope.*QTD!B6"):
+            self.check()
+        self.claims[0]["scope"] = {"kind": "region", "map_version": "fixture"}
+        for scope in ({"kind": "company"}, "site", None):
+            self.claims[1]["scope"] = scope
+            with self.assertRaisesRegex(ValueError, "scope.*QTD!B7"):
+                self.check()
+        del self.claims[1]["scope"]
+        with self.assertRaisesRegex(ValueError, "scope.*QTD!B7"):
+            self.check()
+        self.claims[1]["scope"] = {"kind": "site"}
+        self.rows[1]["period"] = self.claims[1]["period"] = "2026H1"
+        log = io.StringIO()
+        with redirect_stdout(log):
+            self.check()
+        self.assertIn('mine_stats_site_quarters={"display_refused": 1, "numeric": 3}', log.getvalue())
+
+    def test_withheld_number_and_disposed_zero_remain_outside_site_count(self):
+        self.rows[0]["period"] = self.claims[0]["period"] = "2025Q3"
+        self.claims[0]["value"]["under_status"] = "withheld"
+        self.rows[-1]["site"] = self.claims[-1]["subject"] = "Sold Mine"
+        self.rows[-1]["view"] = "minestats"
+        self.claims[-1]["value"] = {"kind": "nil", "reason": "disposed", "token": "0"}
+        log = io.StringIO()
+        with redirect_stdout(log):
+            self.check([{"subject": "Example Mine", "status": "withheld",
+                         "first": "2025Q1", "last": "2025Q3"},
+                        {"subject": "Sold Mine", "status": "disposed", "closed": "2025-12-01"}])
+        self.assertIn('mine_stats_site_quarters={"display_refused": 1, "numeric": 3}', log.getvalue())
+
+    def test_each_vintage_reference_must_name_its_own_claim(self):
+        sources = {"first.xlsx": ("a" * 64, "2025Q3"), "later.xlsx": ("b" * 64, "2026Q3")}
+        refs = [{"at": file + ":QTD!B6", "claim_id": name, "sha256": digest, "release": release}
+                for name, (file, (digest, release)) in zip(("original", "comparison"), sources.items())]
+        claims = {ref["at"]: ref.copy() for ref in refs}
+        ledger = {"entries": [{
+            "first": refs[:1], "current": refs[1:], "state": "i", "exclusion": None,
+            "comparison": {"state": "unchanged", "reason": None, "token_glyph_changed": False},
+        }]}
+        self.assertEqual(len(receipt_pairs(ledger, sources, claims)), 1)
+        for ref, other in (refs, refs[::-1]):
+            for key in ("claim_id", "at"):
+                original = ref[key]
+                ref[key] = other[key] if key == "claim_id" else ref[key] + "0"
+                with self.assertRaisesRegex(ValueError, "invalid citation"):
+                    receipt_pairs(ledger, sources, claims)
+                ref[key] = original
 
     def test_exact_display_admits_numbers_tokens_and_refusals(self):
         log = io.StringIO()

@@ -139,14 +139,16 @@ def expected_pairs(rows, profile, displayed):
     return pairs
 
 
-def receipt_pairs(ledger, sources):
+def receipt_pairs(ledger, sources, claims):
     pairs = {}
     for entry in ledger["entries"]:
         first, = entry["first"]
         later, = entry["current"]
         for ref in (first, later):
-            source = sources[ref["at"].split(":", 1)[0]]
-            if (ref["sha256"], ref["release"]) != source or not ref["claim_id"]:
+            source = sources.get(ref["at"].split(":", 1)[0])
+            cell = claims.get(ref["at"])
+            if (source != (ref["sha256"], ref["release"]) or not cell
+                    or not ref.get("claim_id") or ref["claim_id"] != cell["claim_id"]):
                 raise ValueError(f"invalid citation {ref}")
         pair = first["at"], later["at"]
         if pair in pairs:
@@ -176,6 +178,12 @@ def receipt_pairs(ledger, sources):
 
 def check_claims(rows, payload, profile, sources, displayed):
     aliases = {row["label"]: row["subject"] for row in profile["share"] if "label" in row}
+    # DESIGN (bd-272.4). The gold registry omits copper sites. Require a named
+    # detail column in the same W1 release before admitting an unlisted site.
+    scopes = {s["name"]: s.get("kind", "site") for s in profile["subject"]}
+    scopes.update({"Total Gold": "company", "Total Copper": "company"})
+    details = {(r["file"], r["site"]) for r in rows if r.get("view") == "minestats"}
+    site_quarters = Counter(numeric=0, display_refused=0)
     claims = payload["public_claims"]["cells"]
     by_locator = {claim["at"]: claim for claim in claims}
     if len(by_locator) != len(claims) or len({claim["claim_id"] for claim in claims}) != len(claims):
@@ -191,9 +199,15 @@ def check_claims(rows, payload, profile, sources, displayed):
         claim = by_locator[at]
         subject = aliases.get(row["site"], row["site"])
         sha256, vintage = sources[at.split(":", 1)[0]]
+        scope = scopes.get(subject)
+        if scope is None and (row["file"], row["site"]) in details:
+            scope = "site"
+        actual_scope = claim.get("scope")
+        if not scope or not isinstance(actual_scope, dict) or actual_scope.get("kind") != scope:
+            raise ValueError(f"incorrect Claim scope for {at}: expected {scope}, got {actual_scope}")
         if (claim["subject"], claim["period"], claim["vintage"], claim["sha256"]) != (
             subject, row["period"], vintage, sha256
-        ) or not all(claim[key] for key in ("ownership_basis", "scope", "unit", "line")):
+        ) or not all(claim[key] for key in ("ownership_basis", "unit", "line")):
             raise ValueError(f"incorrect Claim key for {at}")
         value = claim["value"]
         raw = row["value"]
@@ -214,6 +228,10 @@ def check_claims(rows, payload, profile, sources, displayed):
             if at not in displayed:
                 raise ValueError(f"independent display read missing for numeric Claim {at}")
             kind, text = displayed[at]
+            if (scope == "site" and row["period"][4:] in ("Q1", "Q2", "Q3", "Q4")
+                    and status != "withheld"):
+                site_quarters["numeric"] += 1
+                site_quarters["display_refused"] += int(kind == "refused")
             expected = {"displayed": text, "display_refusal": None}
             if kind == "refused":
                 expected = {"displayed": None, "display_refusal": text.removeprefix("REFUSED:")}
@@ -238,6 +256,7 @@ def check_claims(rows, payload, profile, sources, displayed):
         "mismatched": display_mismatches,
     }
     print("mine_stats_display=" + json.dumps(display_summary, sort_keys=True))
+    print("mine_stats_site_quarters=" + json.dumps(site_quarters, sort_keys=True))
     if display_mismatches:
         raise SystemExit(1)
     operands = 0
@@ -252,6 +271,7 @@ def check_claims(rows, payload, profile, sources, displayed):
             operands += 1
     print(f"mine_stats_claims={len(mine_claims)} aisc_operand_references={operands}")
     print("mine_stats_value_kinds=" + json.dumps(kinds, sort_keys=True))
+    return by_locator
 
 
 def main():
@@ -283,7 +303,8 @@ def main():
         raise SystemExit("independent extraction does not cover the registered file set")
     ledger = payload["cross_vintage_ledger"]["mine_stats"]
     expected = expected_pairs(rows, profile, displayed)
-    actual = receipt_pairs(ledger, sources)
+    claims = check_claims(rows, payload, profile, sources, displayed)
+    actual = receipt_pairs(ledger, sources, claims)
     missing = expected.keys() - actual.keys()
     extra = actual.keys() - expected.keys()
     mismatches = {pair for pair in expected.keys() & actual.keys() if expected[pair] != actual[pair]}
@@ -311,7 +332,6 @@ def main():
         print(f"{name}={count}")
     print(f"token_changes={sum(reason == 'token' for _, _, reason, _ in expected.values())}")
     print(f"glyph_changes={sum(glyph for _, _, _, glyph in expected.values())}")
-    check_claims(rows, payload, profile, sources, displayed)
 
 
 if __name__ == "__main__":
