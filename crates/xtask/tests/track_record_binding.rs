@@ -695,6 +695,44 @@ fn one_sided_guidance_preserves_inclusive_boundaries_sources_and_missing_members
 }
 
 #[test]
+fn compact_copper_cost_of_sales_keeps_the_printed_scale_and_sold_basis() {
+    use fmine_registry::transcriptions::parse_token_for_unit;
+    let raw = "4.80 -5.10";
+    let price = parse_token_for_unit(raw, "usd_per_lb").unwrap();
+    assert_eq!(price, parse_token("4.80 - 5.10").unwrap());
+    assert_ne!(price, parse_token("4.8 - 5.1").unwrap());
+    assert!(parse_token(raw).is_err());
+    for unit in ["usd_per_oz", "usd_m", "percent", "kt"] {
+        assert!(parse_token_for_unit(raw, unit).is_err());
+    }
+    for bad in [
+        "4.80 -5.1",
+        "4.8 -5.10",
+        "-4.80 -5.10",
+        "4.80 --5.10",
+        "5.10 -4.80",
+        "4.80 -5.10 -6.00",
+        "4.80-5.10",
+    ] {
+        assert!(parse_token_for_unit(bad, "usd_per_lb").is_err(), "{bad}");
+    }
+    let (mut t, _) = track_record::synthetic_evidence().unwrap();
+    t.agreement.accepted.truncate(1);
+    let a = &mut t.agreement.accepted[0];
+    a.quantity = "guidance_example_mine_cos_usd_per_lb".into();
+    a.unit = "usd_per_lb".into();
+    a.basis.push_str(";cos=issuer-reported-per-sold-lb");
+    a.token = raw.into();
+    a.value = price;
+    let report = assess(&t, &[], &[]).unwrap();
+    assert_eq!(report.rows[0].guidance_source.token, raw);
+    assert!(report.rows[0].original.score.is_none());
+    let a = &mut t.agreement.accepted[0];
+    a.basis = a.basis.replace(";cos=", ";c1=");
+    assert!(assess(&t, &[], &[]).is_err());
+}
+
+#[test]
 fn dollar_guidance_keeps_both_currency_signs_precision_and_units() {
     use fmine_registry::transcriptions::parse_token_for_unit;
     let raw = "$3.40 to $3.75";

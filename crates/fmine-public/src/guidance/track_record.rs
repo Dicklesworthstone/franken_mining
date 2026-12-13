@@ -29,10 +29,12 @@ use crate::{js, mine_ledger::rat_text};
 pub mod clusters;
 
 pub const NO_CLAIM: &str = "Descriptive comparison of registered issuer guidance and reported outcomes; no forecast, calibration verdict, site ranking or proof of historical forecast registration. From public filings; no affiliation implied. Capital comparisons use the declared issuer-reported line only; cash/accrual, lease treatment and cross-definition reconciliation are not established.";
-const METRICS: [&str; 10] = [
+const METRICS: [&str; 12] = [
     "production_koz",
     "production_kt",
     "production_mlb",
+    "cos_usd_per_oz",
+    "cos_usd_per_lb",
     "aisc_usd_per_oz",
     "aisc_usd_per_lb",
     "tcc_usd_per_oz",
@@ -508,12 +510,8 @@ fn release_end(release: &str) -> Option<String> {
     if !fmine_registry::sources::is_quarter(release) {
         return None;
     }
-    let end = match release.as_bytes()[5] {
-        b'1' => "03-31",
-        b'2' => "06-30",
-        b'3' => "09-30",
-        _ => "12-31",
-    };
+    let quarter = usize::from(release.as_bytes()[5] - b'1');
+    let end = ["03-31", "06-30", "09-30", "12-31"][quarter];
     Some(format!("{}-{end}", &release[..4]))
 }
 
@@ -712,7 +710,7 @@ pub fn assess_with_workspace(
     }
     let mut summaries = Vec::new();
     for ((year, metric, basis), members) in groups {
-        for latest in [false, true] {
+        for (selector, latest) in [("first_published", false), ("latest_registered", true)] {
             let scores: Vec<_> = members
                 .iter()
                 .map(|(first, last)| if latest { last.clone() } else { first.clone() })
@@ -721,11 +719,7 @@ pub fn assess_with_workspace(
                 year,
                 metric: metric.clone(),
                 basis: basis.clone(),
-                selector: if latest {
-                    "latest_registered"
-                } else {
-                    "first_published"
-                },
+                selector,
                 members: members.iter().map(|(first, _)| first.id.clone()).collect(),
                 scores: guidance_scores::summarize(&scores).map_err(|e| {
                     refuse(RefusalCode::NumericalCertificateFailed207, e.to_string())

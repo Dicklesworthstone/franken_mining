@@ -1,6 +1,6 @@
 """Read dated Barrick MD&A guidance into a new local registry (bd-bi9f.7).
 
-python3 -I scripts/oracle/barrick_guidance.py NEW_REGISTRY [--workspace ROOT] [--include-aif] [--include-lumwana] [--include-hemlo] [--include-prices] [--include-mlb]
+python3 -I scripts/oracle/barrick_guidance.py NEW_REGISTRY [--workspace ROOT] [--include-aif] [--include-lumwana] [--include-hemlo] [--include-prices] [--include-mlb] [--include-cos]
 Two software extractions, no human sign-off or evidence of advance registration.
 The MD&A tables include NGM components and omit their aggregate, unlabelled
 Hemlo and Lumwana, and dashes. --include-lumwana adds the latter only with
@@ -8,8 +8,10 @@ its same-filing operating share. --include-hemlo requires the operating evidence
 from 2023Q1 through the 2025Q4 disposal, including the linked 2024Q4 results release.
 --include-aif also reads North Mara and Lumwana
 from FY2025 AIF PDF pages 31 and 32 with operating ownership checked separately.
---include-mlb keeps FY2023 copper production in M lbs, outside the kt series. Copper costs
+--include-mlb keeps FY2023 copper production in M lbs, outside the kt series. Copper C1 and AISC
 require a reconciliation labelling the pounds sold as attributable.
+--include-cos uses the MD&A operating table's own cost of sales definition per sold unit.
+It excludes the separately adjusted FY2026 Loulo-Gounkoto forecast.
 --include-prices pairs each MD&A's guidance assumptions with the original
 company price series. The CLI requires explicit --price-subject company.
 """
@@ -121,8 +123,25 @@ def check_header(text, year, copper):
     matches = re.findall(r"(?<!\S)" + header + " " + metal + r"(?=\s|$)", text)
     if len(matches) != 1:
         raise ValueError(f"{year}: missing or ambiguous {metal} forecast columns")
-    production, _, cash, aisc = matches[0]
-    return production, cash, aisc
+    return matches[0]
+
+
+def check_cos_basis(text):
+    """FACT (bd-bi9f.20). Operating Division Guidance footnote a defines both COS denominators."""
+    flat = " ".join(text.split()).replace("’", "'")
+    share = " (both on an attributable basis using Barrick's ownership share)."
+    _, total, notes = flat.partition("Total Copper")
+    _, start, tail = notes.partition(" a. ")
+    note, end, _ = tail.partition(" b. ")
+    if not total or not start or not end or flat.count("Total Copper") != 1 or notes.count(" a. ") != 1:
+        raise ValueError("missing or ambiguous operating cost of sales footnote")
+    for gold, copper in (("cost of sales per ounce", "cost of sales per pound"), ("COS/oz", "COS/lb")):
+        if note == (f"Gold {gold} is calculated as cost of sales across our gold operations "
+                    "(excluding sites in closure or care and maintenance) divided by ounces sold" + share +
+                    f" Copper {copper} is calculated as cost of sales across our copper operations "
+                    "divided by pounds sold" + share):
+            return
+    raise ValueError("expected attributable gold and copper cost of sales per sold unit")
 
 
 def forecasts(text, site, share, annual, copper, layout, *, missing_actual=False):
@@ -149,16 +168,16 @@ def forecasts(text, site, share, annual, copper, layout, *, missing_actual=False
     if missing_actual:
         actual = "— — — — "
     production = rf"({integer} - {integer})"
-    # FACT. FY2025 p12 prints a compact hyphen in Zaldívar COS. COS is
-    # consumed for alignment only. The three reported tokens keep their spacing.
+    # FACT. Q4 2025 p12 and Q1 2026 p10 print a compact hyphen in Zaldívar COS.
+    cos = rf"({price} - ?{price})" if copper else rf"({price} - {price})"
     cost = rf"({price} - {price})"
-    pattern = label + actual + rf"{production} {price} - ?{price} {cost} {cost}"
+    pattern = label + actual + rf"{production} {cos} {cost} {cost}"
     row = re.fullmatch(pattern, text) if layout else re.search(r"\b" + pattern + r"(?=$| [A-Z])", text)
     if not row:
         raise ValueError(f"{site}: unexpected share, actuals or forecast columns")
     label, *tokens = row.groups()
     for token in tokens:
-        lo, hi = token.replace(",", "").split(" - ")
+        lo, hi = token.replace(",", "").split(" -")
         if Fraction(lo) > Fraction(hi):
             raise ValueError(f"{site}: reversed guidance range")
     return label, tuple(tokens)
@@ -200,7 +219,7 @@ def filing(profile, quarter):
     return docs[0]
 
 
-def readings(root, profile, *, include_lumwana=False, include_hemlo=False, include_mlb=False):
+def readings(root, profile, *, include_lumwana=False, include_hemlo=False, include_mlb=False, include_cos=False):
     if profile["issuer"] != "barrick" or profile["schema"] != "fmine.sources.v1":
         raise ValueError("expected the Barrick source profile")
     for quarter, (_, page, gold_page, copper_page) in PAGES.items():
@@ -218,7 +237,7 @@ def readings(root, profile, *, include_lumwana=False, include_hemlo=False, inclu
         operating_basis = {}
         operating = LUMWANA_PAGES.get(quarter)
         # DESIGN. The filing supplies the forecast basis even before an outcome workbook is available.
-        if quarter in {"2023Q1", "2023Q2"} and (include_mlb or any(
+        if quarter in {"2023Q1", "2023Q2"} and (include_mlb or include_cos or any(
                 s["kind"] == "mine_stats" and s["quarter"] == quarter for s in profile["source"])):
             operating = 68 if quarter == "2023Q1" else 37
         if include_lumwana and operating is not None:
@@ -230,7 +249,7 @@ def readings(root, profile, *, include_lumwana=False, include_hemlo=False, inclu
                        "quantity": f"workbook_ownership_lumwana_{quarter.lower()}", "unit": "percent",
                        "basis": "operating_site_ownership", "period": quarter, "reader": reader, "reader_kind": "agent"}
             # DESIGN. Keep the literal forecast row. Only the operating summary prints the share.
-            if include_mlb or quarter not in CONSOLIDATED_COPPER_SALES:
+            if include_mlb or include_cos or quarter not in CONSOLIDATED_COPPER_SALES:
                 copper_sites["Lumwana"] = None
         if include_hemlo and quarter in HEMLO_PAGES:
             proof = doc
@@ -252,6 +271,12 @@ def readings(root, profile, *, include_lumwana=False, include_hemlo=False, inclu
             if quarter != "2025Q4":
                 gold_sites["Hemlo"] = None
         tables = dict(page_texts(root, profile, doc, page, include_raw=True))
+        if include_cos:
+            for text in (tables["poppler_raw"], tables["mupdf_text"]):
+                check_cos_basis(text)
+                exclusion = "forecast cost of sales does not include the impact of the Loulo-Gounkoto purchase price allocation"
+                if " ".join(text.split()).count(exclusion) != int(year == 2026):
+                    raise ValueError(f"{quarter}: unexpected Loulo-Gounkoto cost of sales definition")
         # Keep Poppler's physical row boundaries and check its multiline column
         # labels separately, without borrowing MuPDF's reading of a heading.
         poppler_headers = " ".join(tables.pop("poppler_raw").split())
@@ -297,10 +322,12 @@ def readings(root, profile, *, include_lumwana=False, include_hemlo=False, inclu
                     ownership = operating_basis[site, reader] if share is None else f"attributable:{Fraction(share) / 100}"
                     label, tokens = forecasts(text, site, share, annual, copper, reader == "poppler_layout",
                                               missing_actual=quarter == "2023Q4" and site == "Porgera")
-                    for kind, token, column in zip(("production", metric, "aisc"), tokens, columns, strict=True):
+                    for kind, token, column in zip(("production", "cos", metric, "aisc"), tokens, columns, strict=True):
                         if kind == "production" and volume == "Mlb" and not include_mlb:
                             continue
-                        if kind != "production" and copper and quarter in CONSOLIDATED_COPPER_SALES:
+                        if kind == "cos" and (not include_cos or (site == "Loulo-Gounkoto" and year == 2026)):
+                            continue
+                        if kind in ("c1", "aisc") and copper and quarter in CONSOLIDATED_COPPER_SALES:
                             continue
                         measure = volume if kind == "production" else f"usd_per_{unit}"
                         definition = "" if kind == "production" else f";{kind}=issuer-reported-per-sold-{unit}"
@@ -478,11 +505,12 @@ if __name__ == "__main__":
         parser.add_argument("--include-hemlo", action="store_true")
         parser.add_argument("--include-prices", action="store_true")
         parser.add_argument("--include-mlb", action="store_true", help="include FY2023 copper production in million lb")
+        parser.add_argument("--include-cos", action="store_true", help="include operating cost of sales per sold unit")
         args = parser.parse_args()
 
         def selected(root, profile):
             yield from readings(root, profile, include_lumwana=args.include_lumwana, include_hemlo=args.include_hemlo,
-                                include_mlb=args.include_mlb)
+                                include_mlb=args.include_mlb, include_cos=args.include_cos)
             if args.include_aif:
                 yield from aif_readings(root, profile)
             if args.include_prices:

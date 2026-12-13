@@ -220,7 +220,7 @@ class OperatingGuidanceTest(unittest.TestCase):
         line = "Hemlo 140 - 160 1,470 - 1,570 1,210 - 1,290 1,600 - 1,700"
         for layout in (True, False):
             self.assertEqual(guidance.forecasts(line, "Hemlo", None, False, False, layout),
-                             ("Hemlo", ("140 - 160", "1,210 - 1,290", "1,600 - 1,700")))
+                             ("Hemlo", ("140 - 160", "1,470 - 1,570", "1,210 - 1,290", "1,600 - 1,700")))
             for bad in (line + "\n" + line, line.replace("140", "(50%) 140"), line + " 3"):
                 with self.assertRaises(ValueError):
                     guidance.forecasts(bad, "Hemlo", None, False, False, layout)
@@ -261,7 +261,7 @@ class OperatingGuidanceTest(unittest.TestCase):
         row = "Lumwana 130 - 150 2.85 - 3.15 2.05 - 2.30 3.40 - 3.75"
         for layout in (True, False):
             self.assertEqual(guidance.forecasts(row, "Lumwana", None, False, True, layout),
-                             ("Lumwana", ("130 - 150", "2.05 - 2.30", "3.40 - 3.75")))
+                             ("Lumwana", ("130 - 150", "2.85 - 3.15", "2.05 - 2.30", "3.40 - 3.75")))
             for bad in (row + "\n" + row, row.replace("130", "(50%) 130"), row + " 3"):
                 with self.assertRaises(ValueError):
                     guidance.forecasts(bad, "Lumwana", None, False, True, layout)
@@ -433,7 +433,7 @@ class OperatingGuidanceTest(unittest.TestCase):
             text = row if layout else row + " Beta (50%) 1 2 3 4"
             label, values = guidance.forecasts(text, "Alpha", "84", True, False, layout)
             self.assertEqual(label, "Alpha (84%)c")
-            self.assertEqual(values, ("210 - 220", "990 - 999", "1,400 - 1,500"))
+            self.assertEqual(values, ("210 - 220", "1,200 - 1,300", "990 - 999", "1,400 - 1,500"))
             for bad in (row * 2, row.replace("84%", "48%"), row.replace("194 ", ""),
                         row.replace("990 - 999 ", ""), row + " 1 - 2", row.replace("220", "200")):
                 with self.subTest(bad=bad, layout=layout), self.assertRaises(ValueError):
@@ -441,11 +441,12 @@ class OperatingGuidanceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             guidance.forecasts(row, "Alpha", "84", False, False, True)
 
-    def test_copper_keeps_decimal_scale_and_ignores_only_the_cos_column(self):
+    def test_copper_keeps_decimal_scale_and_compact_cos_column(self):
         row = "Beta (50%) 10 - 12 3.10 -3.20 1.50 - 2.00 3.00 - 3.20"
         self.assertEqual(guidance.forecasts(row, "Beta", "50", False, True, True),
-                         ("Beta (50%)", ("10 - 12", "1.50 - 2.00", "3.00 - 3.20")))
-        for bad in (row.replace("3.10 -3.20 ", ""), row.replace("1.50", "1,500"), row.replace("2.00", "2")):
+                         ("Beta (50%)", ("10 - 12", "3.10 -3.20", "1.50 - 2.00", "3.00 - 3.20")))
+        for bad in (row.replace("3.10 -3.20 ", ""), row.replace("1.50", "1,500"), row.replace("2.00", "2"),
+                    row.replace("3.10", "3.21"), row.replace("3.10", "3.1")):
             with self.assertRaises(ValueError):
                 guidance.forecasts(bad, "Beta", "50", False, True, True)
 
@@ -453,13 +454,49 @@ class OperatingGuidanceTest(unittest.TestCase):
         text = ("2027 forecast attributable production (koz) 2027 forecast COSa ($/oz) "
                 "2027 forecast TCCb ($/oz) 2027 forecast AISCb ($/oz) Gold")
         self.assertEqual(guidance.check_header(text, 2027, False),
-                         ("2027 forecast attributable production (koz)", "2027 forecast TCCb ($/oz)",
-                          "2027 forecast AISCb ($/oz)"))
+                         ("2027 forecast attributable production (koz)", "2027 forecast COSa ($/oz)",
+                          "2027 forecast TCCb ($/oz)", "2027 forecast AISCb ($/oz)"))
         for bad in (text * 2, text + " " + text, text.replace("2027", "2026", 1), text.replace("koz", "kt"),
                     text.replace("TCCb", "AISCb"), text.replace("$/oz", "$/lb"),
                     text.replace("attributable", "total")):
             with self.assertRaises(ValueError):
                 guidance.check_header(bad, 2027, False)
+
+    def test_cos_needs_the_operating_tables_own_attributable_sales_note(self):
+        share = " (both on an attributable basis using Barrick’s ownership share)."
+        text = ("Total Copper 10 - 20 a. Gold COS/oz is calculated as cost of sales across our gold operations "
+                "(excluding sites in closure or care and maintenance) divided by ounces sold" + share +
+                " Copper COS/lb is calculated as cost of sales across our copper operations divided by pounds sold"
+                + share + " b. Further information")
+        guidance.check_cos_basis(text)
+        for bad in (text * 2, text.replace("ounces sold", "ounces produced"), text.replace("COS/lb", "COS/oz"),
+                    text.replace("attributable", "consolidated", 1), text.replace("pounds sold", "pounds produced"),
+                    text.replace(" a. ", " z. "), text.replace(" b. ", " except Zaldívar b. ")):
+            with self.assertRaises(ValueError):
+                guidance.check_cos_basis(bad)
+
+    @unittest.skipUnless(os.environ.get("FMINE_REAL_FILES") == "1", "needs registered filings and both readers")
+    def test_cos_stays_separate_from_cash_costs_and_discontinued_or_adjusted_definitions(self):
+        root = Path(__file__).resolve().parents[2]
+        profile = tomllib.loads((root / "registries/sources/barrick.toml").read_text())
+        rows = list(guidance.readings(root, profile, include_hemlo=True, include_lumwana=True, include_cos=True))
+        cos = [r for r in rows if "_cos_" in r["quantity"]]
+        self.assertEqual(Counter((r["period"], r["unit"]) for r in cos),
+                         {(f"{yr}FY", unit): 2 * n for yr, gold, copper in
+                          [(2023, 51, 11), (2024, 52, 12), (2025, 48, 12), (2026, 40, 12)]
+                          for unit, n in [("usd_per_oz", gold), ("usd_per_lb", copper)]})
+        for a, b in zip(cos[::2], cos[1::2], strict=True):
+            self.assertEqual({a["reader"], b["reader"]}, {"poppler_layout", "mupdf_text"})
+            self.assertEqual(dict(a, reader=b["reader"]), b)
+            self.assertTrue(a["basis"].endswith(";cos=issuer-reported-per-sold-" + a["unit"][-2:]))
+            self.assertNotEqual((a["period"], a["quantity"]), ("2026FY", "guidance_loulo_gounkoto_cos_usd_per_oz"))
+        self.assertEqual([r["doc"] for r in cos[::2] if r["token"] == "4.80 -5.10"],
+                         ["Barrick_Q4_2025_MD-A.pdf", "Barrick_Q1_2026_MD-A.pdf"])
+        first = [r for r in rows if r["doc"] == "Barrick_Q4_2022_MD-A.pdf" and r["reader"] == "mupdf_text"]
+        self.assertEqual([(r["row"], r["token"]) for r in first if r["unit"] == "usd_per_lb"],
+                         [("Zaldívar (50%)", "3.40 - 3.70"), ("Jabal Sayid (50%)", "1.80 - 2.10")])
+        self.assertEqual(next(r["token"] for r in first if r["quantity"] == "guidance_carlin_cos_usd_per_oz"),
+                         "1,030 - 1,110")
 
     def test_sales_basis_requires_the_right_metal_and_both_rates(self):
         text = "Pounds sold - attributable basis (Mlb) C1 cash costs/lb AISC/lb"

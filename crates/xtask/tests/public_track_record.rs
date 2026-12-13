@@ -903,6 +903,18 @@ fn production_and_cost_metrics_require_their_own_units_and_sold_definitions() {
     for (metric, unit, line, definition) in [
         ("production_kt", "kt", "cu_prod_attr_kt", ""),
         (
+            "cos_usd_per_oz",
+            "usd_per_oz",
+            "cos_usd_per_oz",
+            ";cos=issuer-reported-per-sold-oz",
+        ),
+        (
+            "cos_usd_per_lb",
+            "usd_per_lb",
+            "cos_usd_per_lb",
+            ";cos=issuer-reported-per-sold-lb",
+        ),
+        (
             "aisc_usd_per_oz",
             "usd_per_oz",
             "aisc_usd_per_oz",

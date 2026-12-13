@@ -98,18 +98,6 @@ pub enum Token {
     AtLeast(Decimal),
 }
 
-fn ten_pow(n: u32) -> Option<i128> {
-    10_i128.checked_pow(n)
-}
-
-/// `a` against `b`, exactly; `None` on overflow.
-fn compare(a: Decimal, b: Decimal) -> Option<std::cmp::Ordering> {
-    let scale = a.scale.max(b.scale);
-    let x = a.mantissa.checked_mul(ten_pow(scale - a.scale)?)?;
-    let y = b.mantissa.checked_mul(ten_pow(scale - b.scale)?)?;
-    Some(x.cmp(&y))
-}
-
 /// One number: digits with optional thousands commas and decimal point, negative in parentheses or after a
 /// minus sign (`-` or U+2212).
 fn parse_number(s: &str) -> Result<Decimal, String> {
@@ -117,7 +105,7 @@ fn parse_number(s: &str) -> Result<Decimal, String> {
     let (negative, body) =
         if let Some(inner) = s.strip_prefix('(').and_then(|r| r.strip_suffix(')')) {
             (true, inner)
-        } else if let Some(rest) = s.strip_prefix('-').or_else(|| s.strip_prefix('\u{2212}')) {
+        } else if let Some(rest) = s.strip_prefix(['-', '\u{2212}']) {
             (true, rest)
         } else {
             (false, s)
@@ -158,20 +146,14 @@ fn parse_number(s: &str) -> Result<Decimal, String> {
 /// The reason names no value, so it can be logged.
 pub fn parse_token(token: &str) -> Result<Token, String> {
     let token = token.trim();
-    for prefix in ["<=", "≤", "at most "] {
-        if let Some(value) = token.strip_prefix(prefix) {
-            return parse_number(value).map(Token::AtMost);
-        }
+    let bound = |prefixes: [&str; 3]| prefixes.into_iter().find_map(|p| token.strip_prefix(p));
+    if let Some(value) = bound(["<=", "≤", "at most "]) {
+        return parse_number(value).map(Token::AtMost);
     }
-    for prefix in [">=", "≥", "at least "] {
-        if let Some(value) = token.strip_prefix(prefix) {
-            return parse_number(value).map(Token::AtLeast);
-        }
+    if let Some(value) = bound([">=", "≥", "at least "]) {
+        return parse_number(value).map(Token::AtLeast);
     }
-    let range = token
-        .split_once(" - ")
-        .or_else(|| token.split_once('\u{2013}'));
-    match range {
+    match token.split_once(" - ").or_else(|| token.split_once('–')) {
         Some((lo, hi)) => parse_range(lo, hi),
         None => parse_number(token).map(Token::Point),
     }
@@ -179,21 +161,34 @@ pub fn parse_token(token: &str) -> Result<Token, String> {
 
 fn parse_range(lo: &str, hi: &str) -> Result<Token, String> {
     let (lo, hi) = (parse_number(lo)?, parse_number(hi)?);
-    match compare(lo, hi) {
-        Some(std::cmp::Ordering::Greater) => {
-            Err("a range whose low end exceeds its high end".into())
-        }
-        Some(_) => Ok(Token::Range(lo, hi)),
-        None => Err("too many digits".into()),
+    let scale = lo.scale.max(hi.scale);
+    let scaled = |d: Decimal| {
+        let factor = 10_i128.checked_pow(scale - d.scale)?;
+        d.mantissa.checked_mul(factor)
+    };
+    if scaled(lo).ok_or("too many digits")? > scaled(hi).ok_or("too many digits")? {
+        return Err("a range whose low end exceeds its high end".into());
     }
+    Ok(Token::Range(lo, hi))
 }
 
 /// Interpret a printed token with its declared unit, including currency and percentage signs.
 pub fn parse_token_for_unit(token: &str, unit: &str) -> Result<Token, String> {
-    if let ("percent", Some(value)) = (unit, token.trim().strip_suffix('%')) {
+    let token = token.trim();
+    if let ("percent", Some(value)) = (unit, token.strip_suffix('%')) {
         return parse_number(value.trim_end()).map(Token::Point);
     }
-    match (unit, token.trim().strip_prefix('$')) {
+    // FACT (bd-bi9f.20). Zaldívar prints "4.80 -5.10". Keep this form specific to unsigned cents.
+    if unit == "usd_per_lb"
+        && let Some((lo, hi)) = token.split_once(" -")
+        && [lo, hi].iter().all(|s| {
+            s.starts_with(|c: char| c.is_ascii_digit())
+                && s.split_once('.').is_some_and(|(_, f)| f.len() == 2)
+        })
+    {
+        return parse_range(lo, hi);
+    }
+    match (unit, token.strip_prefix('$')) {
         ("usd_per_oz" | "usd_per_lb", Some(price)) => match price.split_once(" to $") {
             Some((lo, hi)) => parse_range(lo, hi),
             None => parse_number(price).map(Token::Point),

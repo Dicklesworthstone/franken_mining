@@ -534,8 +534,9 @@ fn operating_share<'a>(c: &KeyedCell, shares: &'a OperatingShares) -> Option<&'a
 }
 
 fn needs_operating_share(c: &KeyedCell) -> bool {
-    const GOLD: [&str; 3] = [
+    const GOLD: [&str; 4] = [
         "summary:au_sold_attr_koz",
+        "summary:cos_usd_per_oz",
         "summary:aisc_usd_per_oz",
         "summary:tcc_usd_per_oz",
     ];
@@ -547,7 +548,10 @@ fn needs_operating_share(c: &KeyedCell) -> bool {
             || (key.issuer == "barrick" && key.subject == "Hemlo" && GOLD.contains(&line))
             || matches!(
                 line,
-                COPPER_PRODUCTION_MLB | "summary:aisc_usd_per_lb" | "summary:c1_usd_per_lb"
+                COPPER_PRODUCTION_MLB
+                    | "summary:cos_usd_per_lb"
+                    | "summary:aisc_usd_per_lb"
+                    | "summary:c1_usd_per_lb"
             ))
 }
 

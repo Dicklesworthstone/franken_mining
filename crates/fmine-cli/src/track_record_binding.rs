@@ -223,17 +223,8 @@ fn decimal(d: Decimal) -> Result<Rat> {
 }
 
 fn digest(hex: &str) -> Result<[u8; 32]> {
-    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(refusal(
-            RefusalCode::DigestMismatch505,
-            "invalid source digest",
-        ));
-    }
-    let mut out = [0; 32];
-    for (i, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hex[2 * i..2 * i + 2], 16)
-            .map_err(|_| refusal(RefusalCode::DigestMismatch505, "invalid source digest"))?;
-    }
+    let out = fmine_calib::record::parse_hex32(&hex.to_ascii_lowercase())
+        .ok_or_else(|| refusal(RefusalCode::DigestMismatch505, "invalid source digest"))?;
     if out == [0; 32] {
         return Err(refusal(
             RefusalCode::DigestMismatch505,
@@ -248,6 +239,8 @@ fn definition(metric: &str) -> Option<&'static str> {
         return Some(suffix);
     }
     match metric {
+        "cos_usd_per_oz" => Some(";cos=issuer-reported-per-sold-oz"),
+        "cos_usd_per_lb" => Some(";cos=issuer-reported-per-sold-lb"),
         "aisc_usd_per_oz" => Some(";aisc=issuer-reported-per-sold-oz"),
         "aisc_usd_per_lb" => Some(";aisc=issuer-reported-per-sold-lb"),
         "tcc_usd_per_oz" => Some(";tcc=issuer-reported-per-sold-oz"),
@@ -307,7 +300,7 @@ fn field(metric: &str, full: bool) -> (&'static str, String) {
         "production_koz" => ("koz", format!("summary:au_prod_{share}_koz")),
         "production_kt" => ("kt", format!("summary:cu_prod_{share}_kt")),
         "production_mlb" => ("Mlb", fmine_public::guidance::COPPER_PRODUCTION_MLB.into()),
-        "aisc_usd_per_oz" | "tcc_usd_per_oz" => ("usd_per_oz", format!("summary:{metric}")),
+        _ if metric.ends_with("_per_oz") => ("usd_per_oz", format!("summary:{metric}")),
         _ => ("usd_per_lb", format!("summary:{metric}")),
     }
 }
