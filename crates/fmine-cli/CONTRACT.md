@@ -2001,6 +2001,19 @@ names the cohort, cut, selector, flag and resolved/total count before the full r
 Neither journal is changed and no outcomes are invented. Relevance is operator-declared;
 there is no automatic payoff-model linkage, causal decision-quality conclusion or external time proof.
 
+DESIGN (bd-2u9x.1). `decide journal show --journal <choices> --head <decision-head>
+--forecast-journal <forecasts> --forecast-head <forecast-head>` compares every retained choice
+with one pinned forecast history. JSON schema `fmine.decision-forecast-coverage.v1` lists choices
+in decision sequence order and registrations in forecast ID order. Each link is checked at its
+original prefix before later outcomes enter replay. A missing or different prefix refuses the
+comparison. An empty history with the `fmine.decision/v1:` cell prefix cannot serve as a
+forecast journal. Unlinked decisions remain visible, with eligibility unknown. Within a choice, a
+member of two cohorts counts once. Registrations unused by any recorded choice have zero uses.
+An explicit missing event differs from no event. Restatements keep the first publication digest
+and its availability and recording instants. Times are signed Unix nanoseconds encoded as strings.
+The view omits names, rationale, source paths, raw outcomes and scores. These local pins cannot
+prove that the journals contain every decision or that every resolvable claim has a forecast.
+
 ### Issued-output reliance (BD-347)
 
 `assure public --output <new-path>` requires `--journal`, `--head`, `--release-key`, `--trust-host-clock`,

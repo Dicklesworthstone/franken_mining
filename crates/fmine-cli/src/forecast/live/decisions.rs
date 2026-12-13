@@ -5,6 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use fmine_calib::ledger::OutcomeKind;
 use fmine_core::ObjectId;
 
 use super::{
@@ -112,8 +113,107 @@ pub(crate) fn admit(
     Ok((journal, commitments))
 }
 
-/// Reconstruct the retained prefix first, then advance through its verified continuation. A fresh
-/// same-named cohort in another history cannot substitute for the decision's original predictions.
+/// DESIGN (bd-2u9x.1). Verify each decision at its own prefix, before later outcomes
+/// enter the replay. Decisions can share a prefix or refer to prefixes out of order.
+fn verified_replay(journal: &Journal, mut checks: Vec<&Commitments>) -> Result<Replay, Refusal> {
+    checks.sort_by_key(|c| c.sequence);
+    let mut state = Replay {
+        lane: "supplied".into(),
+        ..Replay::default()
+    };
+    let mut next = 1;
+    for commitments in checks {
+        let position = usize::try_from(commitments.sequence)
+            .map_err(|_| invalid("decision forecast prefix sequence exceeds capacity"))?;
+        let prefix = journal
+            .records()
+            .get(position)
+            .filter(|record| matches!(record.entry, Entry::Operation(_)))
+            .ok_or_else(|| absent("decision forecast prefix is absent from this history"))?;
+        if journal.header().cell_id != commitments.cell_id
+            || prefix.chain_head()? != commitments.head
+            || prefix.time_bounds(journal.header())?.1 != commitments.latest_ns
+        {
+            return Err(integrity(
+                "decision forecast prefix does not match the retained commitment",
+            ));
+        }
+        for record in &journal.records()[next..position + 1] {
+            apply(&mut state, record, journal.header(), None)?;
+        }
+        next = position + 1;
+        let names = commitments
+            .cohorts
+            .iter()
+            .map(|c| c.name.clone())
+            .collect::<Vec<_>>();
+        if references(&state, &names)? != commitments.cohorts {
+            return Err(integrity(
+                "decision forecast cohorts differ from their retained identities or complete membership",
+            ));
+        }
+    }
+    for record in &journal.records()[next..] {
+        apply(&mut state, record, journal.header(), None)?;
+    }
+    Ok(state)
+}
+
+pub(crate) struct Publication {
+    pub digest: Digest32,
+    pub available_ns: i64,
+    pub recorded_ns: i64,
+}
+
+pub(crate) struct Registration {
+    pub id: ObjectId,
+    pub registered_ns: i64,
+    pub due_ns: i64,
+    pub first_published: Option<Publication>,
+    pub last_event: Option<Digest32>,
+    pub status: &'static str,
+}
+
+pub(crate) fn registrations(
+    journal: &Journal,
+    checks: Vec<&Commitments>,
+) -> Result<Vec<Registration>, Refusal> {
+    let state = verified_replay(journal, checks)?;
+    state
+        .aliases
+        .keys()
+        .map(|&id| {
+            let forecast = state
+                .ledger
+                .forecast(id)
+                .ok_or_else(|| absent("missing forecast registration"))?;
+            let events = state.ledger.outcomes(id);
+            let first = events
+                .iter()
+                .find(|event| matches!(event.kind, OutcomeKind::Published { .. }));
+            let status = match events.last().map(|event| &event.kind) {
+                None => "no_outcome",
+                Some(OutcomeKind::Missing { .. }) => "missing",
+                Some(OutcomeKind::Published { .. }) => "published",
+                Some(OutcomeKind::Restated { .. }) => "restated",
+            };
+            Ok(Registration {
+                id,
+                registered_ns: forecast.registered_ns,
+                due_ns: forecast.freeze_time_ns,
+                first_published: first.map(|event| Publication {
+                    digest: event.digest,
+                    available_ns: event.availability_time_ns,
+                    recorded_ns: event.record_time_ns,
+                }),
+                last_event: events.last().map(|event| event.digest),
+                status,
+            })
+        })
+        .collect()
+}
+
+/// A fresh same-named cohort in another history cannot substitute for the original predictions.
 pub(crate) fn assessments(
     path: &Path,
     head: Digest32,
@@ -124,42 +224,7 @@ pub(crate) fn assessments(
         return Err(invalid("select one through 64 saved forecast assessments"));
     }
     let journal = Journal::open_read(path, Some(head))?;
-    let position = usize::try_from(commitments.sequence)
-        .map_err(|_| invalid("decision forecast prefix sequence exceeds capacity"))?;
-    let prefix = journal
-        .records()
-        .get(position)
-        .ok_or_else(|| absent("decision forecast prefix is absent from this history"))?;
-    if journal.header().cell_id != commitments.cell_id
-        || prefix.chain_head()? != commitments.head
-        || prefix.time_bounds(journal.header())?.1 != commitments.latest_ns
-    {
-        return Err(integrity(
-            "decision forecast prefix does not match the retained commitment",
-        ));
-    }
-    let mut state = Replay {
-        lane: "supplied".into(),
-        ..Replay::default()
-    };
-    for record in &journal.records()[..=position] {
-        if matches!(record.entry, Entry::Operation(_)) {
-            apply(&mut state, record, journal.header(), None)?;
-        }
-    }
-    let names = commitments
-        .cohorts
-        .iter()
-        .map(|cohort| cohort.name.clone())
-        .collect::<Vec<_>>();
-    if references(&state, &names)? != commitments.cohorts {
-        return Err(integrity(
-            "decision forecast cohorts differ from their retained identities or complete membership",
-        ));
-    }
-    for record in &journal.records()[position + 1..] {
-        apply(&mut state, record, journal.header(), None)?;
-    }
+    let mut state = verified_replay(&journal, vec![commitments])?;
     let cohort_ids: BTreeSet<_> = commitments.cohorts.iter().map(|c| c.digest).collect();
     let mut seen = BTreeSet::new();
     let mut reports = Vec::new();

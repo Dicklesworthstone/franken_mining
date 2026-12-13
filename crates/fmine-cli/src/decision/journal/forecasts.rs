@@ -2,7 +2,7 @@
 //! This connection supplies no automatic decision, model provenance or evaluation of decision quality.
 //! Determinism: DeterministicPerIsa (exact references, inherited forecast score replay).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
@@ -295,6 +295,139 @@ fn cohort_json(cohort: &CohortReference) -> String {
             .collect::<Vec<_>>()
             .join(",")
     )
+}
+
+/// DESIGN (bd-2u9x.1). Start with all retained choices, including those with no
+/// forecast selection. Count a shared member only once per decision.
+pub(super) fn coverage(
+    journal: &Journal,
+    snapshots: &[Snapshot],
+    forecast_path: &Path,
+    forecast_head: Digest32,
+) -> Result<Envelope, Refusal> {
+    const SCOPE: &str = "Local pinned journals only. A verified link checks the declared cohorts and clock bounds. A decision without a link has unknown eligibility. No signed population, external time proof, completeness verdict, score or execution authority.";
+    let forecasts = Journal::open_read(forecast_path, Some(forecast_head))?;
+    // DESIGN. Genesis alone has no operation to distinguish the two FJR1 protocols.
+    if forecasts.records().len() == 1 && forecasts.header().cell_id.starts_with(super::CELL_PREFIX)
+    {
+        return Err(integrity("expected forecasts, found a decision journal"));
+    }
+    let checks = snapshots
+        .iter()
+        .filter_map(|s| s.forecasts.as_ref().map(|f| &f.commitments))
+        .collect();
+    let registrations = decisions::registrations(&forecasts, checks)?;
+    let mut usage = BTreeMap::<ObjectId, usize>::new();
+    let mut unlinked = 0;
+    let mut choices = Vec::new();
+    let mut markdown = format!(
+        "# Forecast coverage of recorded decisions\n\n{SCOPE}\n\nDecision head `{}`\n\nForecast head `{forecast_head}`\n\n| Decision sequence | Link | Distinct forecasts | Record head |\n|---|---|---|---|\n",
+        journal.head()
+    );
+    for (record, snapshot) in journal.records().iter().skip(1).zip(snapshots) {
+        let (lower, upper) = record.time_bounds(journal.header())?;
+        let head = record.chain_head()?;
+        let mut members = BTreeSet::new();
+        let (status, prefix) = if let Some(links) = &snapshot.forecasts {
+            let c = &links.commitments;
+            let mut cohorts = Vec::new();
+            for cohort in &c.cohorts {
+                members.extend(cohort.members.iter().copied());
+                cohorts.push(js(&cohort.digest.to_hex()));
+            }
+            (
+                "verified",
+                format!(
+                    r#"{{"head":"{}","sequence":{},"latest_ns":"{}","cohort_digests":[{}]}}"#,
+                    c.head,
+                    c.sequence,
+                    c.latest_ns,
+                    cohorts.join(",")
+                ),
+            )
+        } else {
+            unlinked += 1;
+            ("unlinked", "null".to_owned())
+        };
+        for id in &members {
+            *usage.entry(*id).or_default() += 1;
+        }
+        let _ = writeln!(
+            markdown,
+            "| {} | {status} | {} | `{head}` |",
+            record.sequence,
+            members.len()
+        );
+        let ids = members
+            .iter()
+            .map(|id| js(&id.to_string()))
+            .collect::<Vec<_>>()
+            .join(",");
+        choices.push(format!(
+            r#"{{"sequence":{},"record_head":"{head}","claim_id":{},"declared_code_revision":{},"time_bounds_ns":["{lower}","{upper}"],"status":"{status}","prefix":{prefix},"forecast_ids":[{ids}]}}"#,
+            record.sequence, js(&snapshot.claim_id), js(&snapshot.code_revision)
+        ));
+    }
+    let mut rows = Vec::new();
+    let mut unused = 0;
+    markdown.push_str(
+        "\n| Forecast | Decisions | Latest event | First publication digest |\n|---|---|---|---|\n",
+    );
+    for r in registrations {
+        let n = usage.remove(&r.id).unwrap_or_default();
+        unused += usize::from(n == 0);
+        let _ = writeln!(
+            markdown,
+            "| `{}` | {n} | {} | {} |",
+            r.id,
+            r.status,
+            r.first_published
+                .as_ref()
+                .map_or_else(|| "—".to_owned(), |p| p.digest.to_hex())
+        );
+        let first = r.first_published.map_or_else(
+            || "null".to_owned(),
+            |p| {
+                format!(
+                    r#"{{"digest":"{}","available_ns":"{}","recorded_ns":"{}"}}"#,
+                    p.digest, p.available_ns, p.recorded_ns
+                )
+            },
+        );
+        let last = r
+            .last_event
+            .map_or_else(|| "null".to_owned(), |d| js(&d.to_hex()));
+        rows.push(format!(
+            r#"{{"forecast_id":"{}","n_decisions":{n},"registered_ns":"{}","outcome_due_ns":"{}","latest_event":"{}","latest_event_digest":{last},"first_published":{first}}}"#,
+            r.id, r.registered_ns, r.due_ns, r.status
+        ));
+    }
+    if !usage.is_empty() {
+        return Err(integrity(
+            "committed forecast absent from the registration population",
+        ));
+    }
+    let _ = writeln!(
+        markdown,
+        "\nUnlinked decisions {unlinked} of {}. Unreferenced registrations {unused} of {}.",
+        choices.len(),
+        rows.len()
+    );
+    let mut envelope = Envelope::ok(
+        "decide journal show",
+        format!(
+            r#"{{"schema":"fmine.decision-forecast-coverage.v1","read_only":true,"decision_journal_head":"{}","forecast_journal_head":"{forecast_head}","n_decisions":{},"n_unlinked_decisions":{unlinked},"n_registrations":{},"n_unreferenced_registrations":{unused},"decisions":[{}],"registrations":[{}]}}"#,
+            journal.head(),
+            choices.len(),
+            rows.len(),
+            choices.join(","),
+            rows.join(",")
+        ),
+        Vec::new(),
+    );
+    envelope.no_claim = Some(SCOPE);
+    envelope.rendered_markdown = Some(markdown);
+    Ok(envelope)
 }
 
 pub(super) fn review(

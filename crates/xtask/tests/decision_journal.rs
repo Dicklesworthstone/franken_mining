@@ -3315,6 +3315,189 @@ fn decision_forecasts_retain_complete_members_and_retrieve_saved_weighted_scores
 }
 
 #[test]
+fn coverage_distinguishes_empty_forecasts_from_decision_genesis() {
+    let f = Fixture::new();
+    let compare = |forecast_journal, forecast_head| {
+        execute_with_clock(
+            &Command::ForecastCoverage {
+                journal: f.journal.clone(),
+                head: f.initial,
+                forecast_journal,
+                forecast_head,
+            },
+            &f.root,
+            &NoClock,
+        )
+    };
+    let mistaken = compare(f.journal.clone(), f.initial);
+    assert_eq!(mistaken.refusal.unwrap().code, "FMINE-REF-505");
+    assert_eq!(mistaken.payload_json, "null");
+    let forecast = f.root.join("empty.forecast");
+    let pin = Journal::create(&forecast, "synthetic-forecasts", 10, &Clock(100))
+        .unwrap()
+        .head();
+    let empty = successful(compare(forecast, pin));
+    let doc = parse_json(empty.payload_json.as_bytes()).unwrap();
+    assert_eq!(doc.get("n_decisions").unwrap().u64(), Some(0));
+    assert_eq!(doc.get("n_registrations").unwrap().u64(), Some(0));
+}
+
+#[test]
+fn pinned_coverage_starts_from_every_choice_and_preserves_original_publications() {
+    let f = Fixture::new();
+    let mut p = Predictions::new(&f.root, "coverage");
+    let coverage = |head, predictions: &Predictions| Command::ForecastCoverage {
+        journal: f.journal.clone(),
+        head,
+        forecast_journal: predictions.journal.clone(),
+        forecast_head: predictions.head,
+    };
+    let read = |pin, p: &Predictions| {
+        let env = successful(execute_with_clock(&coverage(pin, p), &f.root, &NoClock));
+        assert!(!env.payload_json.contains("rationale"));
+        assert!(!env.payload_json.contains("model.toml"));
+        parse_json(env.payload_json.as_bytes()).unwrap()
+    };
+    let empty = read(f.initial, &p);
+    assert_eq!(empty.get("n_decisions").unwrap().u64(), Some(0));
+    assert_eq!(
+        empty.get("n_unreferenced_registrations").unwrap().u64(),
+        Some(3)
+    );
+    let record = |pin, name, selection, at| {
+        let mut cmd = f.record(pin, name, "build");
+        let Command::Record { forecasts, .. } = &mut cmd else {
+            panic!("record")
+        };
+        *forecasts = selection;
+        head(&successful(execute_with_clock(&cmd, &f.root, &Clock(at))))
+    };
+    let prefix = p.head;
+    let pin = record(f.initial, "one", Some(p.selection(&["primary"])), 1_000);
+    let pin = record(pin, "no-forecasts", None, 1_050);
+    let earlier = record(pin, "same-prefix", Some(p.selection(&["primary"])), 1_100);
+    p.append("[[cohort]]\nname = \"overlap\"\nmembers = \"f1\"\nresolution_rule = \"Additional view\"\neligible_sources = \"synthetic:issuer\"\nalpha = \"0.2\"\noutcome_lo = \"0\"\noutcome_hi = \"4\"\n", 1_200);
+    let pin = record(
+        earlier,
+        "later",
+        Some(p.selection(&["primary", "overlap"])),
+        1_300,
+    );
+    let before = read(pin, &p);
+    assert_eq!(before.get("n_unlinked_decisions").unwrap().u64(), Some(1));
+    assert_eq!(
+        before.get("n_unreferenced_registrations").unwrap().u64(),
+        Some(1)
+    );
+    let choices = before.get("decisions").unwrap().as_array().unwrap();
+    assert_eq!(choices.len(), 4);
+    assert_eq!(choices[1].get("status").unwrap().as_str(), Some("unlinked"));
+    assert_eq!(
+        choices[1]
+            .get("forecast_ids")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        0
+    );
+    assert_eq!(
+        json_field(&choices[0], &["prefix", "head"]).as_str(),
+        Some(prefix.to_hex().as_str())
+    );
+    assert_eq!(
+        json_field(&choices[3], &["prefix", "head"]).as_str(),
+        Some(p.head.to_hex().as_str())
+    );
+    assert_eq!(
+        choices[3]
+            .get("forecast_ids")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .len(),
+        2
+    );
+    let stale = coverage(pin, &p);
+    p.publish();
+    for bad in [
+        stale,
+        coverage(earlier, &p),
+        coverage(pin, &Predictions::new(&f.root, "other")),
+    ] {
+        let refused = execute_with_clock(&bad, &f.root, &NoClock);
+        assert_ne!(refused.exit_code, 0);
+        assert_eq!(refused.payload_json, "null");
+    }
+    let published = read(pin, &p);
+    let row = |doc: &Json, status: &str| {
+        doc.get("registrations")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|r| r.get("latest_event").unwrap().as_str() == Some(status))
+            .unwrap()
+            .clone()
+    };
+    let original = row(&published, "published");
+    assert_eq!(original.get("n_decisions").unwrap().u64(), Some(3));
+    assert_eq!(
+        row(&published, "missing").get("n_decisions").unwrap().u64(),
+        Some(3)
+    );
+    assert_eq!(
+        row(&published, "no_outcome")
+            .get("n_decisions")
+            .unwrap()
+            .u64(),
+        Some(0)
+    );
+    p.append(&format!("[[outcome]]\nforecast = \"f1\"\nkind = \"restated\"\nsupersedes = 1\navailable_at = \"1970-01-01T00:00:03Z\"\nvalue = \"2\"\nsource = \"synthetic:issuer\"\nvintage = \"revision\"\nlocator = \"Synthetic!B1\"\nsha256 = \"{}\"\n","cd".repeat(32)), 3_000_000_020);
+    let bytes = || (fs::read(&p.journal).unwrap(), fs::read(&f.journal).unwrap());
+    let unchanged = bytes();
+    let revised = read(pin, &p);
+    assert_eq!(revised.get("decisions"), before.get("decisions"));
+    let now = row(&revised, "restated");
+    assert_eq!(now.get("first_published"), original.get("first_published"));
+    assert_eq!(
+        json_field(&now, &["first_published", "digest"]),
+        original.get("latest_event_digest").unwrap()
+    );
+    assert_ne!(
+        now.get("latest_event_digest"),
+        original.get("latest_event_digest")
+    );
+    for format in ["json", "markdown"] {
+        let output = Process::new(binary())
+            .args(["decide", "journal", "show", "--journal"])
+            .arg(&f.journal)
+            .args(["--head", &pin.to_hex(), "--forecast-journal"])
+            .arg(&p.journal)
+            .args(["--forecast-head", &p.head.to_hex(), "--format", format])
+            .output()
+            .unwrap();
+        assert!(
+            output.status.success(),
+            "{}",
+            String::from_utf8_lossy(&output.stdout)
+        );
+        if format == "json" {
+            assert_eq!(
+                parse_json(&output.stdout).unwrap().get("payload"),
+                Some(&revised)
+            );
+        } else {
+            let text = String::from_utf8(output.stdout).unwrap();
+            assert!(text.contains("Unlinked decisions 1 of 4"));
+            assert!(text.contains("restated"));
+            assert!(text.contains("Unreferenced registrations 1 of 3"));
+        }
+    }
+    assert_eq!(bytes(), unchanged);
+}
+
+#[test]
 fn decision_forecast_admission_enforces_clock_bounds_frozen_members_and_current_head() {
     let f = Fixture::new();
     let mut p = Predictions::new(&f.root, "prospective");
@@ -3487,6 +3670,20 @@ fn decision_review_requires_a_persisted_score_digest_and_original_complete_membe
             .collect::<Vec<_>>(),
     )
     .unwrap();
+    let coverage = Command::ForecastCoverage {
+        journal: altered.clone(),
+        head: altered_pin,
+        forecast_journal: p.journal.clone(),
+        forecast_head: p.head,
+    };
+    let refused = execute_with_clock(&coverage, &f.root, &NoClock);
+    assert!(
+        refused
+            .refusal
+            .unwrap()
+            .what
+            .contains("complete membership")
+    );
     let mut command = decision_review(&f, pin, &p, vec![assessment]);
     let Command::Assess { journal, head, .. } = &mut command else {
         panic!("assess")
@@ -3582,6 +3779,19 @@ fn decision_forecast_cli_requires_complete_pins_and_read_only_review() {
         &pin,
     ];
     let args = base.iter().map(|s| (*s).to_owned()).collect::<Vec<_>>();
+    let mut show = args[..7].to_vec();
+    show[2] = "show".into();
+    show.extend_from_slice(&args[9..13]);
+    assert!(matches!(
+        parse_args(&show, &root).unwrap().0,
+        CliCommand::DecisionJournal(Command::ForecastCoverage { .. })
+    ));
+    for flag in ["--head", "--forecast-head", "--forecast-journal"] {
+        let mut omitted = show.clone();
+        let position = omitted.iter().position(|value| value == flag).unwrap();
+        omitted.drain(position..position + 2);
+        assert!(parse_args(&omitted, &root).is_err());
+    }
     let (command, _, _) = parse_args(&args, &root).unwrap();
     assert!(matches!(
         command,

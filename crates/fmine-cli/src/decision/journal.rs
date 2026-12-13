@@ -39,10 +39,11 @@ const LINKED_REPORT_SCHEMA: &str = "fmine.decision-journal.v3";
 pub const NO_CLAIM: &str = "Local record of an explicitly supplied choice and rationale, append-only through this writer. Model inputs remain Assumed, Internal and uncalibrated. The writer retains the evaluated card; replay verifies stored byte integrity, not independent evaluation provenance. This is not a new evaluation or evidence of approval, human identity, sign-off, execution authority or external time proof. Code revision and host-clock accuracy are operator declarations. Only an independently retained final-head pin detects rollback or whole-history rewriting.";
 pub const INIT_USAGE: &str = "decide journal init --journal <new-path> --cell <cell-id> --trust-host-clock [--max-clock-skew-ms <bound>]";
 pub const RECORD_USAGE: &str = "decide journal record --journal <path> --expected-head <hex> --model <path> [--expected-card-sha256 <hex>] --decision <id> (--action <id> | --information-option <id> --policy expected-value|downside-optimized) --reason <text> --code-revision <git-sha> [--forecast-journal <path> --forecast-head <hex> --forecast-cohorts <name,...>] --trust-host-clock";
-pub const SHOW_USAGE: &str = "decide journal show --journal <path> [--head <hex>]";
+pub const SHOW_USAGE: &str = "decide journal show --journal <path> [--head <hex> [--forecast-journal <path> --forecast-head <hex>]]";
 pub const ASSESS_USAGE: &str = "decide journal assess --journal <path> --head <hex> --decision <id> --forecast-journal <path> --forecast-head <hex> --assessments <digest,...> [--format json|markdown]";
 pub const ROBOT_DOCS_JSON: &str = concat!(
     r#"{"reviewed_card":"Use optional --expected-card-sha256 on record with payload.card_sha256 from decide card or decide recovery-bounds. FMINE-REF-505 refuses a different comparison before append.", "#,
+    r#""forecast_coverage":"On show, supply --head, --forecast-journal and --forecast-head together to compare every recorded choice with one pinned forecast history. Returns fmine.decision-forecast-coverage.v1, including unlinked choices and unused registrations. No eligibility or scoring verdict.", "#,
     r#""schema":"fmine.decision-journal.v3","operations":["init","record","show","assess"],"storage":"Existing FJR1 append-only journal; decision-specific genesis and versioned opaque operations; OS locking, expected-head comparison and sync before success","choice":"Exactly one --action id or --information-option id with explicit --policy expected-value|downside-optimized; the complete unchanged comparison remains visible","policy":"Expected-value retains the displayed nominal signal policy and posterior ties. Downside-optimized requires a feasible optimizer result and retains its canonical complete mapping, exact co-optimal count and nominal or Wasserstein screen. Choosing an option never implicitly chooses a policy","identity":"Unique decision id per journal; another choice needs a new id and rationale; code revision is an explicit 40- or 64-character lowercase Git hash declaration","snapshot":"Exact model bytes, source path, SHA-256, output Claim id and evaluated JSON artifact with its own SHA-256. Information choices also retain an exact source-bound policy selection artifact and SHA-256. Retained artifacts are not re-evaluated on show","forecast_commitments":"Optional --forecast-journal, --forecast-head and --forecast-cohorts must occur together. One checked current final head binds one through 32 complete frozen cohorts; the shared forecast lock stays held through the decision append. The latest forecast-prefix clock bound must precede the earliest decision time, and the latest decision time must precede every member deadline and plant support start. Recorded member outcomes refuse. Relevance to the choice is declared, not inferred","assess":"Read-only: requires --journal, --head, --decision, --forecast-journal, --forecast-head and one through 64 distinct --assessments digests. Verifies the original prefix in the extended forecast history and retrieves only previously persisted, digest-bound assessments of committed cohorts. Every committed cohort remains visible, including no_assessment_selected; no score is pooled across cohorts and neither journal is changed","compatibility":"Unlinked act-now v1 and information v2/v3 operations retain their existing bytes. Linked decisions use v4 operations and v3 history reports. Assess emits fmine.decision-assessment.v1 without changing the original card, choice or forecasts","bounds":"Every encoded operation must fit the existing 65536-byte limit; oversized models, cards or commitments refuse before append","clock":"Mutations require --trust-host-clock; init declares the maximum host-clock skew, default 1000 ms. Read-only show and assess never sample a clock. Host bounds are operator declarations, not external proof","show":"Reopens and verifies the complete hash chain and retained content digests without reading the mutable model or forecast source; --head pins the exact final head; without it rollback is not checked","scope":"Internal decision support only; forecast scores do not establish decision quality, causality, calibration, approval, sign-off or execution authorization"}"#
 );
 
@@ -68,6 +69,12 @@ pub enum Command {
         journal: PathBuf,
         head: Option<Digest32>,
     },
+    ForecastCoverage {
+        journal: PathBuf,
+        head: Digest32,
+        forecast_journal: PathBuf,
+        forecast_head: Digest32,
+    },
     Assess {
         journal: PathBuf,
         head: Digest32,
@@ -83,7 +90,7 @@ impl Command {
         match self {
             Self::Init { .. } => "decide journal init",
             Self::Record { .. } => "decide journal record",
-            Self::Show { .. } => "decide journal show",
+            Self::Show { .. } | Self::ForecastCoverage { .. } => "decide journal show",
             Self::Assess { .. } => "decide journal assess",
         }
     }
@@ -177,6 +184,17 @@ pub(crate) fn parse(
                 rationale: take(&mut fields, "--reason")?,
                 code_revision: take(&mut fields, "--code-revision")?,
                 forecasts: ForecastSelection::parse(&mut fields)?,
+            }
+        }
+        "show"
+            if fields.contains_key("--forecast-journal")
+                || fields.contains_key("--forecast-head") =>
+        {
+            Command::ForecastCoverage {
+                journal,
+                head: digest(&take(&mut fields, "--head")?)?,
+                forecast_journal: PathBuf::from(take(&mut fields, "--forecast-journal")?),
+                forecast_head: digest(&take(&mut fields, "--forecast-head")?)?,
             }
         }
         "show" => Command::Show {
@@ -806,6 +824,21 @@ pub fn execute_with_clock(command: &Command, root: &Path, clock: &dyn WallClock)
                 let journal = Journal::open_read(&root.join(journal), *head)?;
                 let history = replay(&journal)?;
                 report(&journal, &history.snapshots, command.verb())
+            }
+            Command::ForecastCoverage {
+                journal,
+                head,
+                forecast_journal,
+                forecast_head,
+            } => {
+                let journal = Journal::open_read(&root.join(journal), Some(*head))?;
+                let history = replay(&journal)?;
+                forecasts::coverage(
+                    &journal,
+                    &history.snapshots,
+                    &root.join(forecast_journal),
+                    *forecast_head,
+                )
             }
             Command::Assess {
                 journal,
