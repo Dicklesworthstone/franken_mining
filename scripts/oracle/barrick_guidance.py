@@ -17,14 +17,19 @@ from hemlo_ownership import page_texts, write_registry
 
 
 # FACT. One-based PDF pages for operating guidance, gold and copper reconciliations.
-# The registry binds each publication date to the corresponding SEC acceptance.
+# The registry records the SEC acceptance or dated issuer listing for each filing.
 PAGES = {
+    "2024Q1": ("2024-05-01", 13, 57, 65),
+    "2024Q2": ("2024-08-12", 13, 61, 72),
     "2024Q3": ("2024-11-07", 11, 49, 59),
     "2024Q4": ("2025-02-12", 10, 62, 72),
     "2025Q1": ("2025-05-07", 10, 41, 47),
     "2025Q2": ("2025-08-11", 11, 47, 57),
     "2025Q3": ("2025-11-10", 12, 46, 56),
     "2025Q4": ("2026-02-05", 12, 60, 66),
+    "2026Q1": ("2026-05-11", 10, 39, 43),
+    "2026Q2": ("2026-08-10", 10, 47, 53),
+    "2026Q3": ("2026-11-09", 10, 47, 53),
 }
 GOLD = {"Carlin": "61.5", "Cortez": "61.5", "Turquoise Ridge": "61.5", "Phoenix": "61.5",
         "Pueblo Viejo": "60", "Veladero": "50", "Porgera": "24.5", "Loulo-Gounkoto": "80",
@@ -100,6 +105,7 @@ def filing(profile, quarter):
     links = [s for s in profile["source"] if s["quarter"] == quarter and s["kind"] == "mine_stats"]
     date, _, _, last = PAGES[quarter]
     if (len(docs) != 1 or len(links) != 1 or docs[0]["kind"] != "mda" or docs[0]["pages"] < last
+            or docs[0]["url"] != links[0]["filing_pdf_url"]
             or docs[0]["sha256"] != links[0]["filing_pdf_sha256"] or docs[0]["published_at"] != date
             or not docs[0]["published_at_basis"].strip()):
         raise ValueError(f"{name}: expected one dated document linked to {quarter}")
@@ -113,6 +119,11 @@ def readings(root, profile):
         doc = filing(profile, quarter)
         annual = quarter.endswith("Q4")
         year = int(quarter[:4]) + annual
+        # FACT. FY2025 p12 prints divested sites with dashes. The 2026
+        # interim reports omit those rows entirely from the operating table.
+        gold_sites = GOLD.copy()
+        if quarter.startswith("2026"):
+            del gold_sites["Tongon"]
         tables = dict(page_texts(root, profile, doc, page, include_raw=True))
         # Keep Poppler's physical row boundaries and check its multiline column
         # labels separately, without borrowing MuPDF's reading of a heading.
@@ -126,7 +137,8 @@ def readings(root, profile):
                     or headings.count(f"{year} forecast") != 5 or gold.count(f"{year} forecast") != 4
                     or headings.count("($/oz)") != (6 if annual else 3)
                     or gold.count("($/lb)") != (6 if annual else 3) or not end
-                    or any(site + " (" not in gold for site in GOLD)
+                    or any(site + " (" not in gold for site in gold_sites)
+                    or ("Tongon" in gold) != ("Tongon" in gold_sites)
                     or any(site + " (" not in copper_rows for site in COPPER)
                     or (f"Our {quarter[:4]} actual gold and copper production" in flat) != annual):
                 raise ValueError(f"{quarter}: wrong guidance table or year in {reader}")
@@ -141,7 +153,7 @@ def readings(root, profile):
                 except ValueError as error:
                     raise ValueError(f"{quarter} p{reconciliation} {reader}: {error}") from error
             volume, unit, metric = ("kt", "lb", "c1") if copper else ("koz", "oz", "tcc")
-            for site, share in (COPPER if copper else GOLD).items():
+            for site, share in (COPPER if copper else gold_sites).items():
                 if (site, year) in {("Loulo-Gounkoto", 2025), ("Tongon", 2026)}:
                     # Only omit a row where the complete forecast block is four printed dashes.
                     missing = re.escape(f"{site} ({share}%)") + r"[a-z]? " + (r"(?:[\d,]+ ){4}" if annual else "")

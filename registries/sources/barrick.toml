@@ -1291,3 +1291,60 @@ label = "C1 cash costs"
 
 [[mine_stats_label]]
 label = "Revenue ($ millions)"
+
+# FACT (bd-bi9f.10). The E865 feed snapshots list these PDFs separately from the workbooks.
+# Publication days are inferred from the matching document URL. Retrieval verified the bytes later.
+[[document]]
+file = "Barrick_Q1_2024_MD-A.pdf"
+kind = "mda"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2024/q1/Barrick_Q1_2024_MD-A.pdf"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2024-05-01"
+published_at_basis = "INFERENCE: exact MD&A URL in Barrick Quarterly Reports entry 2702, document 7461 (E865)"
+pages = 86
+bytes = 1_702_165
+sha256 = "09a50ed4ce1eb71351692ba5beaaa851c472ac1a979b582280190d1812a5583d"
+
+[[document]]
+file = "Barrick_Q2_2024_MD-A.pdf"
+kind = "mda"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2024/q2/Barrick_Q2_2024_MD-A.pdf"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2024-08-12"
+published_at_basis = "INFERENCE: exact MD&A URL in Barrick Quarterly Reports entry 2704, document 7474 (E865)"
+pages = 98
+bytes = 1_842_743
+sha256 = "3ddfc7dcbc1721f7c54bea7f309979d29972ffbee98348a71644c4edcadcdd24"
+
+[[document]]
+file = "Barrick_Q1_2026_MD-A.pdf"
+kind = "mda"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2026/q1/Barrick_Q1_2026_MD-A.pdf"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2026-05-11"
+published_at_basis = "INFERENCE: exact MD&A URL in Barrick Quarterly Reports entry 2729, document 7613 (E865)"
+pages = 64
+bytes = 1_551_260
+sha256 = "2bbc4b75b00b440a81b6d782f68b869abf1ac47ec3018069f06a39493551e1bc"
+
+[[document]]
+file = "Barrick_Q2_2026_MD-A.pdf"
+kind = "mda"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2026/q2/Barrick_Q2_2026_MD-A.pdf"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2026-08-10"
+published_at_basis = "INFERENCE: exact MD&A URL in Barrick Quarterly Reports entry 2737, document 7629 (E865)"
+pages = 76
+bytes = 1_650_987
+sha256 = "08ee992f8a98886c79ef79909bf7dc690d16f0f7d169b5b8d470e9bc22e05139"
+
+[[document]]
+file = "Barrick_Q3_2026_MD-A.pdf"
+kind = "mda"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2026/q3/Barrick_Q3_2026_MD-A.pdf"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2026-11-09"
+published_at_basis = "INFERENCE: exact MD&A URL in Barrick Quarterly Reports entry 2733, document 7649 (E859)"
+pages = 74
+bytes = 1_869_430
+sha256 = "0da29ad5913e76f523ffb94885e894b7bf50206b10dd0c24948e092c33eae7eb"

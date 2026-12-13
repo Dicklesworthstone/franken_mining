@@ -97,20 +97,19 @@ class OperatingOwnershipTest(unittest.TestCase):
 
 class OperatingGuidanceTest(unittest.TestCase):
     @unittest.skipUnless(os.environ.get("FMINE_REAL_FILES") == "1", "needs registered MD&As, Poppler and MuPDF")
-    def test_six_registered_tables_keep_every_supported_site_and_vintage(self):
+    def test_registered_tables_keep_every_supported_site_and_vintage(self):
         root = Path(__file__).resolve().parents[2]
         profile = tomllib.loads((root / "registries/sources/barrick.toml").read_text())
         base = b'schema = "fmine.transcriptions.v2"\nissuer = "barrick"\n'
         rows = tomllib.loads(hemlo.merge(base, guidance.readings(root, profile)).decode())["entry"]
-        # FACT. The six operating tables in PAGES have 14 percentage-labelled
-        # sites each. Four exclude Loulo-Gounkoto and the last excludes Tongon.
+        # FACT. FY2025 excludes Loulo-Gounkoto and FY2026 excludes Tongon.
         self.assertEqual(Counter(r["period"] for r in rows),
-                         {"2024FY": 14 * 3 * 2, "2025FY": 4 * 13 * 3 * 2, "2026FY": 13 * 3 * 2})
-        self.assertEqual(len({r["doc"] for r in rows}), 6)
+                         {"2024FY": 3 * 14 * 3 * 2, "2025FY": 4 * 13 * 3 * 2, "2026FY": 4 * 13 * 3 * 2})
+        self.assertEqual(len({r["doc"] for r in rows}), 11)
         pairs = {}
         for row in rows:
             pairs.setdefault((row["doc"], row["quantity"]), []).append(row)
-        self.assertEqual(len(pairs), 237)
+        self.assertEqual(len(pairs), 438)
         for a, b in pairs.values():
             self.assertEqual({a["reader"], b["reader"]}, {"poppler_layout", "mupdf_text"})
             self.assertEqual(dict(a, reader=b["reader"]), b)
@@ -163,13 +162,13 @@ class OperatingGuidanceTest(unittest.TestCase):
             guidance.check_sales(text, False)
 
     def test_publication_is_bound_to_the_linked_filing(self):
-        doc = dict(file="Barrick_Q4_2025_MD-A.pdf", kind="mda", pages=140, sha256="a" * 64,
+        doc = dict(file="Barrick_Q4_2025_MD-A.pdf", kind="mda", pages=140, sha256="a" * 64, url="https://issuer/a",
                    published_at="2026-02-05", published_at_basis="acceptance")
-        source = dict(kind="mine_stats", quarter="2025Q4", filing_pdf_sha256="a" * 64)
+        source = dict(kind="mine_stats", quarter="2025Q4", filing_pdf_sha256="a" * 64, filing_pdf_url=doc["url"])
         profile = dict(document=[doc], source=[source])
         self.assertEqual(guidance.filing(profile, "2025Q4"), doc)
         for change in (dict(sha256="b" * 64), dict(pages=12), dict(published_at_basis=""),
-                       dict(kind="aif"), dict(published_at="2025-02-05")):
+                       dict(kind="aif"), dict(published_at="2025-02-05"), dict(url="https://issuer/b")):
             with self.assertRaises(ValueError):
                 guidance.filing(dict(profile, document=[dict(doc, **change)]), "2025Q4")
         with self.assertRaises(ValueError):
