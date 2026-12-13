@@ -173,6 +173,31 @@ share on PDF pages 24 and 12 respectively. The FY2025 workbook footnote at `YTD!
 the results to the November 26 closing date. The 12 guidance rows for that year remain unscored.
 The Q4 2025 MD&A lists Hemlo under divested sites and supplies no FY2026 ranges.
 
+### Checking the price explanation for an AISC miss
+
+DESIGN (bd-bi9f.18). Use a fresh FY2023 replay directory as above. In place of its transcription
+step, request the assumptions and company prices. Select the proxy explicitly when scoring.
+
+```sh
+python3 -I scripts/oracle/barrick_guidance.py --workspace "$replay" --include-prices "$replay/registries/transcriptions/barrick.toml"
+fmine track-record --workspace "$replay" --issuer barrick --site north-mara --price-subject company --as-of 2026-12-13 --format markdown
+(cd scripts/oracle && FMINE_WORKSPACE="$replay" FMINE_REAL_FILES=1 python3 -B -m unittest test_mine_stats_vintage_census.OperatingGuidanceTest.test_royalty_proportionality_gate_real_quarters)
+```
+
+FACT. Each of the 16 MD&As has its own gold and copper assumptions. Annual reports give next
+year's assumptions in the outlook sensitivity table. Interim reports give the current year's
+assumptions under company guidance. Financial and Operating Highlights gives realized prices for
+FY2023–FY2025 and the ten quarters from 2024Q1 through 2026Q2. On page 6 of the Q4 2024 MD&A,
+the quarter and the year both end on December 31. Their realized gold prices are $2,657/oz and
+$2,397/oz respectively.
+
+DESIGN. The comparison uses the company's realized price as a proxy for the site's price.
+The guidance assumption and realized price retain separate citations. Omitting `--price-subject`
+requires site prices. The report keeps the unconditional score when evidence is missing or no
+single royalty percentage fits every quarter within printed rounding. For North Mara, compare
+the bounds for 2024Q1 and 2026Q1 under `ProportionalityRefuted`. This test cannot establish
+what caused the miss.
+
 ### First-registered AISC counts
 
 To reproduce the first-registered AISC counts independently of Rust after fetching the workbooks:

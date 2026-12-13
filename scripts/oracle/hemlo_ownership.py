@@ -109,8 +109,8 @@ def merge(base, additions):
             if old["reader"] == row["reader"] and old.get("reader_kind", "agent") != "agent":
                 raise ValueError(f"conflicting reader kind for {row['reader']}")
             same_cell = all(old[k] == row[k] for k in ("doc", "page", "table", "row", "col"))
-            if row["quantity"].startswith("guidance_"):
-                # One site/metric can recur in several filings, including within a single FY.
+            if row["quantity"].startswith(("guidance_", "aisc_price_assumption_")):
+                # Each guidance vintage carries its own assumptions, even within a single FY.
                 same_scope = old["doc"] == row["doc"] and old["quantity"] == row["quantity"]
             else:
                 same_scope = old["quantity"] == row["quantity"] or (

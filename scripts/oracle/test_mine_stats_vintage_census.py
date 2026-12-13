@@ -1,6 +1,7 @@
 import io
 import json
 import os
+import subprocess
 import tomllib
 import unittest
 from collections import Counter
@@ -101,6 +102,112 @@ class OperatingOwnershipTest(unittest.TestCase):
 
 
 class OperatingGuidanceTest(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("FMINE_REAL_FILES") == "1" and os.environ.get("FMINE_WORKSPACE"),
+                         "needs fmine on PATH and the --include-prices replay")
+    def test_royalty_proportionality_gate_real_quarters(self):
+        root = Path(os.environ["FMINE_WORKSPACE"]).resolve(strict=True)
+
+        def report(*flags):
+            output = subprocess.check_output(
+                ["fmine", "track-record", "--workspace", root, "--issuer", "barrick", "--site", "north-mara",
+                 "--as-of", "2026-12-13", "--json", *flags], timeout=120)
+            return json.loads(output)["payload"]
+
+        local, proxy = report(), report("--price-subject", "company")
+        self.assertEqual(local["comparison_digest"], proxy["comparison_digest"])
+        self.assertEqual(local["rows"], proxy["rows"])
+        self.assertNotEqual(local["digest"], proxy["digest"])
+        for row in local["price_sensitivity"]["rows"]:
+            self.assertFalse(row["first_published"]["explicit_proxy"])
+            self.assertIsNone(row["first_published"]["paired_report"])
+        # FACT. North Mara Minestats3!H26 and Financial and Operating Highlights p5
+        # give (royalty, realized price) of (159, 2075) and (314, 4823) in the two Q1 releases.
+        low, high = Fraction(2 * 159 - 1, 2 * 2075 + 1), Fraction(2 * 314 + 1, 2 * 4823 - 1)
+        self.assertGreater(low, high)
+        scored = [r for r in proxy["price_sensitivity"]["rows"] if r["year"] == 2024]
+        self.assertEqual(len(scored), 4)
+        for row in scored:
+            first = row["first_published"]
+            self.assertTrue(first["explicit_proxy"])
+            self.assertEqual(len(first["required_quarters"]), 10)
+            scores = first["paired_report"]["scores"]
+            self.assertEqual(scores["gate"]["witness_quarters"], ["2024Q1", "2026Q1"])
+            left, right = scores["gate"]["bounds"]
+            for raw, expected in ((left["lo"], low), (right["hi"], high)):
+                self.assertEqual(Fraction(int(raw["num"]), int(raw["den"])), expected)
+            self.assertEqual(scores["unconditional"]["side"], "inside")
+            self.assertIsNone(scores["adjustment"])
+
+    def test_price_assumptions_are_bound_to_year_unit_and_filing(self):
+        table = ("Guidance ($ millions, except per oz/lb data) 2025 Estimate Gold production "
+                 "Key assumptions (used for guidance) Gold Price ($/oz) 2,400 Copper Price ($/lb) 4.00 Oil Price ")
+        gold, copper = guidance.assumed_prices(table + "80", "2025Q1")
+        self.assertEqual(gold[3:], ("2,400", "2025FY", "oz"))
+        self.assertEqual(copper[3:], ("4.00", "2025FY", "lb"))
+        for bad in (table + table, table.replace("2025", "2024"), table.replace("oz)", "lb)"),
+                    table.replace("4.00", "4.0"), table.replace("2,400", "2,400 2,450")):
+            with self.assertRaises(ValueError):
+                list(guidance.assumed_prices(bad + "80", "2025Q1"))
+        base = b'schema = "fmine.transcriptions.v2"\nissuer = "barrick"\n'
+        row = dict(doc="q1.pdf", page=9, table=gold[0], row=gold[1], col=gold[2], token=gold[3],
+                   quantity="aisc_price_assumption_all_sites_2025fy_usd_per_oz", period="2025FY",
+                   reader="a", unit="usd_per_oz")
+        revised = dict(row, doc="q2.pdf", token="2,450")
+        both = hemlo.merge(base, [row, revised])
+        self.assertEqual(tomllib.loads(both.decode())["entry"], [row, revised])
+        with self.assertRaises(ValueError):
+            hemlo.merge(both, [dict(revised, page=10)])
+
+    def test_full_year_prices_cannot_borrow_quarter_comparative_or_market_columns(self):
+        table = ("Financial and Operating Highlights For the three months ended For the years ended "
+                 "12/31/24 9/30/24 % Change 12/31/24 12/31/23 % Change 12/31/22 Financial Results "
+                 "Market gold price ($/oz) 2,663 2,474 8% 2,386 1,941 23% 1,800 "
+                 "Realized gold priceb,g ($/oz) 2,657 2,494 7% 2,397 1,948 23% 1,795 Gold cost of sales "
+                 "Realized copper priceb,g ($/lb) 3.96 4.27 (7)% 4.15 3.85 8% 3.85 Copper cost of sales")
+        rows = list(guidance.realized_prices(table, "2024Q4"))
+        self.assertEqual([r[3:] for r in rows], [
+            ("2,657", "2024Q4", "oz"), ("2,397", "2024FY", "oz"),
+            ("3.96", "2024Q4", "lb"), ("4.15", "2024FY", "lb")])
+        for bad in (table.replace("Realized gold", "Market gold"), table + " Realized gold price",
+                    table.replace("12/31/23", "12/31/22"), table.replace("2,494 ", ""),
+                    table.replace("4.15", "4.15 4.16"), table.replace("($/lb)", "($/oz)")):
+            with self.assertRaises(ValueError):
+                list(guidance.realized_prices(bad, "2024Q4"))
+
+    @unittest.skipUnless(os.environ.get("FMINE_REAL_FILES") == "1", "needs registered reports and both readers")
+    def test_two_price_readings_per_original_period_and_guidance_document(self):
+        root = Path(__file__).resolve().parents[2]
+        profile = tomllib.loads((root / "registries/sources/barrick.toml").read_text())
+        rows = list(guidance.price_readings(root, profile))
+        self.assertEqual(len(rows), 116)
+        # FACT. Financial and Operating Highlights, Q4 PDF p6 and interim PDF p5.
+        actual = {"2023FY": ("1,948", "3.85"), "2024FY": ("2,397", "4.15"), "2025FY": ("3,501", "4.72"),
+                  "2024Q1": ("2,075", "3.86"), "2024Q2": ("2,344", "4.53"), "2024Q3": ("2,494", "4.27"),
+                  "2024Q4": ("2,657", "3.96"), "2025Q1": ("2,898", "4.51"), "2025Q2": ("3,295", "4.36"),
+                  "2025Q3": ("3,457", "4.39"), "2025Q4": ("4,177", "5.42"), "2026Q1": ("4,823", "5.79"),
+                  "2026Q2": ("4,417", "6.15")}
+        assumptions = {2023: ("1,650", "3.50"), 2024: ("1,900", "3.50"),
+                       2025: ("2,400", "4.00"), 2026: ("4,500", "5.50")}
+        for q in guidance.PAGES:
+            doc = guidance.filing(profile, q)
+            annual = q.endswith("Q4")
+            year = int(q[:4]) + annual
+            periods = [(f"{year}FY", "aisc_price_assumption_all_sites", assumptions[year])]
+            for period in (q, q[:4] + "FY" if annual else ""):
+                if period in actual:
+                    periods.append((period, "realized_price_company", actual[period]))
+            for period, prefix, tokens in periods:
+                assumed = prefix.startswith("aisc_")
+                for unit, token in zip(("oz", "lb"), tokens, strict=True):
+                    key = f"{prefix}_{period.lower()}_usd_per_{unit}"
+                    a, b = [r for r in rows if r["doc"] == doc["file"] and r["quantity"] == key]
+                    self.assertEqual(dict(a, reader=b["reader"]), b)
+                    self.assertEqual({a["reader"], b["reader"]},
+                                     {"mupdf_text", "poppler_raw" if assumed else "poppler_layout"})
+                    self.assertEqual(a["doc_sha256"], doc["sha256"])
+                    self.assertEqual(a["period"], period)
+                    self.assertEqual(a["token"], ("$" if assumed and annual else "") + token)
+
     def test_hemlo_needs_the_original_operating_context(self):
         heading = hemlo.RESULTS + " For the three months ended For the years ended 12/31/23 "
         row = "Hemlo (100%) Gold produced (000s oz)"

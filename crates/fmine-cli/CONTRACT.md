@@ -3092,6 +3092,8 @@ None: every failure is a usage error or a typed refusal.
   missing releases or unusable inputs leave
   the row unsplit with its reason and evidence. Price assumptions must come from the same guidance document;
   realized-price documents must be dated at or after the end of their stated period.
+  DESIGN (bd-bi9f.18). Price transcriptions use the point rechecked against the printed token and its
+  declared unit. Keep dollar signs in the evidence and reject ranges as price inputs.
   An explicitly transcribed `all_sites` assumption can serve several guidance rows from that same document
   without duplicating its physical locator; overlapping site/shared assumptions are retained as ambiguous.
   Site prices are the default. `--price-subject` explicitly chooses a differently named price series and the

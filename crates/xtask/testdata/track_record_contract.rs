@@ -1072,29 +1072,38 @@ mod tests {
         root
     }
 
-    fn price_at(root: &Path, cut: &str, subject: Option<&str>) -> Envelope {
-        let mut args: Vec<String> = ["track-record", "--issuer", "pricecut", "--as-of", cut]
-            .into_iter()
-            .map(str::to_owned)
-            .collect();
-        if let Some(subject) = subject {
-            args.extend(["--price-subject".into(), subject.into()]);
-        }
-        let (result, format) = fmine_cli::invoke(&args, root);
+    fn checked_price_at(root: &Path) -> Envelope {
+        let args = ["track-record", "--issuer", "pricecut", "--as-of", "2024-07-01"];
+        let (result, format) = fmine_cli::invoke(&args.map(str::to_owned), root);
         assert_eq!(format, OutputFormat::Json);
-        result
-    }
-
-    fn checked_price_at(root: &Path, cut: &str, subject: Option<&str>) -> Envelope {
-        let result = price_at(root, cut, subject);
         assert_eq!(result.exit_code, 0, "{}", result.to_json());
         result
     }
 
     #[test]
+    fn currency_marked_assumptions_retain_the_original_token_and_exact_split() {
+        let root = as_of_price_workspace("asof-dollar-assumption", "site_a");
+        let path = transcriptions_path(&root, "pricecut");
+        let readings = std::fs::read_to_string(&path).unwrap();
+        let assess = |token: &str| {
+            let revised = readings.replace("token = \"1500\"", &format!("token = \"{token}\""));
+            std::fs::write(&path, revised).unwrap();
+            checked_price_at(&root).payload_json
+        };
+        let priced = assess("$1,500");
+        assert!(priced.contains("\"token\":\"$1,500\""));
+        let split = "\"price_contribution\":{\"num\":\"25\",\"den\":\"1\"}";
+        assert_eq!(priced.matches(split).count(), 2);
+        let range = assess("$1,500 to $1,550");
+        assert!(range.contains("unusable_price_assumption"));
+        assert!(!range.contains(split));
+    }
+
+    #[test]
     fn as_of_prices_preserve_base_population_and_bind_both_selections() {
         let root = as_of_price_workspace("asof-paired", "site_a");
-        let result = checked_price_at(&root, "2024-07-01", None);
+        let result = checked_price_at(&root);
+        let payload = &result.payload_json;
         let base = fmine_public::guidance::track_record::run(&root, "pricecut", None, "2024-07-01")
             .unwrap();
         let base_json = base.to_json();
@@ -1104,29 +1113,15 @@ mod tests {
             .unwrap()
             .strip_suffix('}')
             .unwrap();
+        assert!(payload.contains(body), "base rows and denominators changed");
+        let comparison = format!("\"comparison_digest\":\"{}\"", base.digest);
+        assert!(payload.contains(&comparison));
         assert!(
-            result.payload_json.contains(body),
-            "base rows and denominators changed"
-        );
-        assert!(
-            result
-                .payload_json
-                .contains(&format!("\"comparison_digest\":\"{}\"", base.digest))
-        );
-        assert!(
-            !result.payload_json.starts_with(&prefix),
+            !payload.starts_with(&prefix),
             "combined digest must bind price evidence"
         );
-        assert!(
-            result
-                .payload_json
-                .contains("\"digest_scope\":\"base_comparison_and_both_price_selections\"")
-        );
-        let prices = result
-            .payload_json
-            .split_once("\"price_sensitivity\":")
-            .unwrap()
-            .1;
+        assert!(payload.contains("\"digest_scope\":\"base_comparison_and_both_price_selections\""));
+        let (_, prices) = payload.split_once("\"price_sensitivity\":").unwrap();
         assert_eq!(
             prices
                 .matches("\"price_contribution\":{\"num\":\"25\",\"den\":\"1\"}")
@@ -1137,7 +1132,7 @@ mod tests {
         assert!(prices.contains("\"price_subject\":\"Site A\""), "{prices}");
         assert!(prices.contains("\"required_quarters\":[\"2024Q1\",\"2024Q2\"]"));
         assert!(!prices.contains("explicitly requested --through"));
-        assert_eq!(result, checked_price_at(&root, "2024-07-01", None));
+        assert_eq!(result, checked_price_at(&root));
         let markdown = result.rendered_markdown.as_ref().unwrap();
         assert!(markdown.contains("#### First published"));
         assert!(markdown.contains("#### Latest registered"));

@@ -82,8 +82,8 @@ fn exact(d: Decimal) -> Result<Rat, String> {
         .ok_or("decimal scale overflow")?;
     Rat::new(d.mantissa, denominator).map_err(|e| format!("{e:?}"))
 }
-fn printed(token: &str) -> Result<PrintedOutcome, String> {
-    let Token::Point(d) = parse_token(token).map_err(|e| e.to_string())? else {
+fn printed(token: Token) -> Result<PrintedOutcome, String> {
+    let Token::Point(d) = token else {
         return Err("a royalty or price must print one value".into());
     };
     let value = exact(d)?;
@@ -216,7 +216,7 @@ impl PriceAssessment {
                 }
             }
             Ok(price::CitedValue {
-                printed: printed(&a.token)?,
+                printed: printed(a.value)?,
                 unit,
                 subject: subject.into(),
                 period: a.period.clone(),
@@ -492,7 +492,7 @@ fn checked_cell(
         );
     }
     Ok(price::CitedValue {
-        printed: printed(token)?,
+        printed: printed(parse_token(token)?)?,
         unit,
         subject: c.key.subject.clone(),
         period: c.key.valid_period.code(),

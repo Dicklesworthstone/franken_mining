@@ -1,6 +1,6 @@
 """Read dated Barrick MD&A guidance into a new local registry (bd-bi9f.7).
 
-python3 -I scripts/oracle/barrick_guidance.py NEW_REGISTRY [--workspace ROOT] [--include-aif] [--include-lumwana] [--include-hemlo]
+python3 -I scripts/oracle/barrick_guidance.py NEW_REGISTRY [--workspace ROOT] [--include-aif] [--include-lumwana] [--include-hemlo] [--include-prices]
 Two software extractions, no human sign-off or evidence of advance registration.
 The MD&A tables include NGM components and omit their aggregate, unlabelled
 Hemlo and Lumwana, and dashes. --include-lumwana adds the latter only with
@@ -10,6 +10,8 @@ from 2023Q1 through the 2025Q4 disposal, including the linked 2024Q4 results rel
 from FY2025 AIF PDF pages 31 and 32 with operating ownership checked separately.
 FY2023 copper production is in M lbs, outside the kt series. Copper costs
 require a reconciliation labelling the pounds sold as attributable.
+--include-prices pairs each MD&A's guidance assumptions with the original
+company price series. The CLI requires explicit --price-subject company.
 """
 
 import re
@@ -304,6 +306,105 @@ def readings(root, profile, *, include_lumwana=False, include_hemlo=False):
                                    basis=ownership + definition, period=f"{year}FY", reader=reader, reader_kind="agent")
 
 
+OUTLOOK = "Outlook Assumptions and Economic Sensitivity Analysis"
+ASSUMPTIONS = "Key assumptions (used for guidance)"
+HIGHLIGHTS = "Financial and Operating Highlights"
+OUTLOOK_PAGES = {"2022Q4": 15, "2023Q4": 14, "2024Q4": 13, "2025Q4": 15}
+METALS = (("Gold", "oz", r"[1-9],[0-9]{3}"), ("Copper", "lb", r"[1-9]\.[0-9]{2}"))
+
+
+def assumed_prices(text, quarter):
+    """FACT. Q4 gives next year's assumptions beside hypothetical changes. Interims print the current year."""
+    flat = " ".join(text.split())
+    annual = quarter.endswith("Q4")
+    year = int(quarter[:4]) + annual
+    if annual:
+        table, col = OUTLOOK, f"{year} Guidance Assumption"
+        impacts = ("Impact on EBITDAa (millions) Impact on TCC and AISCa" if year < 2025 else
+                   "Consolidated impact on EBITDAa (millions) Attributable impact on EBITDAa (millions) "
+                   "Attributable impact on TCC and AISCa")
+        heading = f"{table} {col} Hypothetical Change {impacts} "
+        body = flat.partition(heading)[2]
+        if (flat.count(table) != 1 or not body.startswith("Gold price sensitivity ")
+                or body.count("Gold price sensitivity") != 1 or body.count("Copper price sensitivity") != 1):
+            raise ValueError(f"{quarter}: ambiguous outlook assumptions")
+        for metal, unit, amount in METALS:
+            row = f"{metal} price sensitivity"
+            match = re.search(rf"{row} (\${amount})/{unit} ‘?\+/-", body)
+            if not match:
+                raise ValueError(f"{quarter}: missing {row} assumption")
+            yield table, row, col, match[1], f"{year}FY", unit
+    else:
+        col = f"{year} Estimate"
+        units = "ounce/pound" if year < 2025 else "oz/lb"
+        heading = f"Guidance ($ millions, except per {units} data) {col} Gold production"
+        body = flat.partition(heading)[2]
+        pair = " ".join(rf"{metal} Price \(\$/{unit}\) ({amount})" for metal, unit, amount in METALS)
+        pair += " Oil Price "
+        match = re.match(pair, body.partition(ASSUMPTIONS + " ")[2])
+        if (not match or flat.count(heading) != 1 or flat.count(ASSUMPTIONS) != 1
+                or body.count("Gold Price (") != 1 or body.count("Copper Price (") != 1):
+            raise ValueError(f"{quarter}: missing or ambiguous guidance assumptions")
+        for (metal, unit, _), token in zip(METALS, match.groups(), strict=True):
+            yield ASSUMPTIONS, f"{metal} Price ($/{unit})", col, token, f"{year}FY", unit
+
+
+def realized_prices(text, quarter):
+    """Bind the complete price row to its date columns. The fourth Q4 field is the FY price."""
+    flat = " ".join(text.split())
+    q, y = int(quarter[-1]), int(quarter[2:4])
+    end = ("3/31", "6/30", "9/30", "12/31")
+    date, prior = f"{end[q - 1]}/{y}", f"{end[q - 1]}/{y - 1}"
+    change = "Change" if quarter == "2023Q4" else "% Change"
+    prev = f"{end[q - 2]}/{y}" if q > 1 else f"12/31/{y - 1}"
+    columns = f"{date} {prev} {change} {prior} {change}"
+    span = ("", "For the six months ended ", "For the nine months ended ", "For the years ended ")[q - 1]
+    if q == 4:
+        columns = f"{date} {prev} {change} {date} {prior} {change} 12/31/{y - 2}"
+    elif q > 1:
+        columns += f" {date} {prior} {change}"
+    heading = f"{HIGHLIGHTS} For the three months ended {span}{columns} Financial Results"
+    if flat.count(HIGHLIGHTS) != 1 or heading not in flat:
+        raise ValueError(f"{quarter}: wrong price period or column order")
+    body = flat.partition(heading)[2]
+    pct = r"(?:[0-9]+|\([0-9]+\)) ?%"
+    for metal, unit, amount in METALS:
+        label = f"Realized {metal.lower()} price"
+        fields = rf"({amount}) {amount} {pct} "
+        if q == 4:
+            fields += rf"({amount}) {amount} {pct} {amount}"
+        else:
+            fields += rf"{amount} {pct}"
+            if q > 1:
+                fields += rf" {amount} {amount} {pct}"
+        match = re.search(rf"({label}b,[fg] \(\$/{unit}\)) {fields} {metal} (?:COS|cost of sales)", body)
+        if not match or flat.count(label) != 1:
+            raise ValueError(f"{quarter}: missing or ambiguous {label}")
+        if quarter >= "2024Q1":
+            yield HIGHLIGHTS, match[1], f"For the three months ended {date}", match[2], quarter, unit
+        if q == 4:
+            yield HIGHLIGHTS, match[1], f"For the years ended {date}", match[3], quarter[:4] + "FY", unit
+
+
+def price_readings(root, profile):
+    for quarter, (_, page, _, _) in PAGES.items():
+        doc = filing(profile, quarter)
+        jobs = [(OUTLOOK_PAGES.get(quarter, page - 1), assumed_prices, "aisc_price_assumption_all_sites")]
+        if "2023Q4" <= quarter <= "2026Q2":
+            jobs.append((6 if quarter.endswith("Q4") else 5, realized_prices, "realized_price_company"))
+        for number, parse, prefix in jobs:
+            # Poppler's raw order keeps the guidance table separate from the adjacent narrative.
+            raw = parse is assumed_prices
+            for reader, text in page_texts(root, profile, doc, number, include_raw=raw):
+                if raw and reader == "poppler_layout":
+                    continue
+                for table, row, col, token, period, unit in parse(text, quarter):
+                    yield dict(doc=doc["file"], doc_sha256=doc["sha256"], page=number, table=table,
+                               row=row, col=col, token=token, quantity=f"{prefix}_{period.lower()}_usd_per_{unit}",
+                               unit=f"usd_per_{unit}", basis=f"Barrick USD/{unit} guidance vs company realized proxy",
+                               period=period, reader=reader, reader_kind="agent")
+
+
 def aif_ranges(text, site):
     """FACT. E586/E587 give production, COS, cash costs and AISC in that order."""
     gold = site == "North Mara"
@@ -371,12 +472,15 @@ if __name__ == "__main__":
         parser.add_argument("--include-aif", action="store_true")
         parser.add_argument("--include-lumwana", action="store_true")
         parser.add_argument("--include-hemlo", action="store_true")
+        parser.add_argument("--include-prices", action="store_true")
         args = parser.parse_args()
 
         def selected(root, profile):
             yield from readings(root, profile, include_lumwana=args.include_lumwana, include_hemlo=args.include_hemlo)
             if args.include_aif:
                 yield from aif_readings(root, profile)
+            if args.include_prices:
+                yield from price_readings(root, profile)
 
         write_registry(args, selected)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
