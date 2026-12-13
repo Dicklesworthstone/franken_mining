@@ -10,7 +10,9 @@ from mine_stats_census import Op
 from mine_stats_extract3 import detail_metal
 from mine_stats_vintage_census import (
     ORE,
+    OXIDE,
     PROCESSED,
+    RECOVERY,
     STRIP,
     WASTE,
     aisc_result,
@@ -343,7 +345,7 @@ class SiteRatesTest(unittest.TestCase):
             self.shown[ratio] = "shown", text
             self.assertEqual(self.report()["checks"][0]["result"], expected)
         self.shown[ore] = "shown", "0"
-        self.assertEqual(self.report()["checks"][0]["reason"], "nonpositive_tonnes")
+        self.assertEqual(self.report()["checks"][0]["reason"], "nonpositive_weight")
 
     def test_rate_and_tonne_sum_need_the_same_weights(self):
         # Independently variable weights in [1,3] would allow means in [1,3].
@@ -378,7 +380,7 @@ class SiteRatesTest(unittest.TestCase):
             at = self.add(block, line, "usd_per_t", rate)
             pit_ore = self.add(block, ORE, "kt", ore)
             pit_waste = self.add(block, WASTE, "kt", waste)
-        other = self.add(1, "site::recovery rate (percent)", "mass_fraction", "90%")
+        other = self.add(1, RECOVERY, "mass_fraction", "90%")
         report = self.report(other)
         self.assertEqual(report["checks"][0]["result"], "fits")
         self.assertEqual(report["cells_by_result"]["no_check"], [other])
@@ -410,6 +412,68 @@ class SiteRatesTest(unittest.TestCase):
         report = self.report()
         self.assertEqual(report["checks"][0]["reason"], "nil")
         self.assertEqual(report["inputs"][at]["text"], "— ")
+
+    def test_grade_footnote_requires_oxide_and_cannot_cross_a_header(self):
+        line = "site:average grade (grams per tonne):processed"
+        for block, (grade, tonnes) in enumerate((("1.00", "100"), ("3.00", "300"), ("2.50", "400"))):
+            self.add(block, line, "g_per_t", grade)
+            self.add(block, OXIDE, "kt", tonnes)
+            self.add(block, PROCESSED, "kt", ("300", "300", "600")[block])
+        for cell, _ in self.cells.values():
+            cell["subject"] = "Phoenix"
+        note = "4 At Phoenix, stated grades relate to material slated for processing at the oxide mill."
+        self.labels.update({"2025Q1.xlsx:A!A21": note, "2025Q2.xlsx:B!A40": "For the six months",
+                            "2025Q2.xlsx:B!A90": note})
+        self.assertEqual(self.report()["checks"][0]["reason"], "missing_oxide_note")
+        self.labels["2025Q2.xlsx:B!A20"] = note
+        report = self.report()
+        self.assertEqual(report["checks"][0]["result"], "fits")
+        self.assertEqual(report["inputs"][report["checks"][0]["anchor"]]["support_note"]["at"],
+                         "2025Q2.xlsx:B!A90")
+        for cell, _ in self.cells.values():
+            if cell["line"] == line:
+                cell["line"] = "site:average grade (grams per tonne):open pit mined"
+        self.assertEqual(self.report()["checks"][0]["reason"], "missing_oxide_ore_mined")
+
+    def test_royalty_requires_sales_even_when_production_matches(self):
+        for block, (rate, ounces) in enumerate((("100", "100"), ("200", "300"), ("175", "400"))):
+            heading = "costs per ounce ($/oz)" if block else "costs per ounce"
+            total = self.add(block, f"site:{heading}:royalties", "usd_per_oz", rate)
+            self.add(block, "site::production (thousands of ounces)", "koz", ounces)
+        self.assertEqual(self.report()["checks"][0]["reason"], "missing")
+        for block, ounces in enumerate(("100", "300", "400")):
+            sales = self.add(block, "site::sales (thousands of ounces)", "koz", ounces)
+        self.assertEqual(self.report()["checks"][0]["result"], "fits")
+        self.shown[sales] = "shown", "402"
+        self.assertEqual(self.report()["checks"][0]["result"], "infeasible_sales")
+        self.cells[sales][0]["unit"] = "kt"
+        self.assertEqual(self.report()["checks"][0]["reason"], "wrong_weight_unit")
+        self.shown.pop(total)
+        self.claims[total]["value"] = {"kind": "nil", "token": "—"}
+        self.assertEqual(self.report()["checks"][0]["reason"], "nil")
+
+    def test_copper_sales_use_tonnes_for_both_rate_periods(self):
+        for block, (amount, cost) in enumerate((("10", "1.00"), ("30", "3.00"), ("40", "2.50"))):
+            self.add(block, "site:costs per pound:depreciation", "usd_per_lb", cost)
+            self.add(block, "site::sales (thousands of tonnes)", "kt", amount)
+        self.labels = dict.fromkeys(self.labels, "Mine Statistics (Copper)")
+        self.assertEqual(self.report()["checks"][0]["result"], "fits")
+
+    def test_recovery_uses_implied_feed_and_the_matching_circuit(self):
+        for block, pct in enumerate(("40%", "80%", "53%")):
+            rate = self.add(block, "site:recovery rate (percent):roasters", "mass_fraction", pct)
+            self.add(block, "site::production (thousands of ounces)", "koz", "800")
+        self.assertEqual(self.report()["checks"][0]["reason"], "missing")
+        for block, ounces in enumerate(("400", "400", "800")):
+            production = self.add(block, "site:production (thousands of ounces):roasters", "koz", ounces)
+        # Equal production, feeds of 1000 and 500. The overall recovery is 8/15.
+        self.assertEqual(self.report()["checks"][0]["result"], "fits")
+        self.shown[rate] = "shown", "60%"
+        self.assertEqual(self.report()["checks"][0]["result"], "infeasible_rate")
+        self.shown[production] = "shown", "900"
+        self.assertEqual(self.report()["checks"][0]["result"], "infeasible_production")
+        self.shown[rate] = "shown", "0%"
+        self.assertEqual(self.report()["checks"][0]["reason"], "recovery_domain")
 
     def test_incomplete_or_conflicting_inputs_never_get_credit(self):
         ratio = self.add(0, STRIP, "ratio", "2.00")

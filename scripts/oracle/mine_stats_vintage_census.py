@@ -355,13 +355,15 @@ def site_coverage(population, identities, files, pairs, displayed, *, anchors):
                 multiple_states=sum(n > 1 for n in hits.values())), uncovered
 
 
-# DESIGN (bd-272.13, W1 T7 and E846). Conditional checks only. Recovery would
-# need contained metal, and depreciation and royalties need a confirmed sales basis.
+# DESIGN (bd-272.13/14, W1 T7, E846 and C1 site-sheet dictionary). Conditional
+# checks only. Each weight stays in the same unit throughout the three periods.
 ORE = "site:tonnes mined (thousands):open pit ore"
 WASTE = "site:tonnes mined (thousands):open pit waste"
 UNDERGROUND = "site:tonnes mined (thousands):underground"
 PROCESSED = "site::tonnes processed (thousands)"
 STRIP = "site::strip ratio"
+RECOVERY = "site::recovery rate (percent)"
+OXIDE = "site:tonnes processed (thousands):oxide mill"
 SITE_WEIGHTS = {
     "site:cost per tonne mined ($/tonne):open pit": (ORE, WASTE),
     "site:cost per tonne mined ($/tonne):underground": (UNDERGROUND,),
@@ -374,6 +376,47 @@ SITE_WEIGHTS = {
        for stream, weight in (("open pit mined", ORE), ("underground mined", UNDERGROUND),
                               ("processed", PROCESSED))},
 }
+
+
+def site_rule(line, metal, subject):
+    if line == STRIP:
+        return "strip_ratio", (ORE, WASTE)
+    if line in SITE_WEIGHTS:
+        if not line.startswith("site:average grade"):
+            return "weighted_cost", SITE_WEIGHTS[line]
+        if subject == "Phoenix":
+            # W1 T9. No mined-tonnage row isolates ore destined for the oxide mill.
+            return "weighted_grade", (OXIDE,) if line.endswith(":processed") else ()
+        return "weighted_grade", SITE_WEIGHTS[line]
+    # E110. A fixed copper kt-to-lb scale cancels from the weighted mean.
+    if metal == "au" and line in ("site:costs per ounce:depreciation", "site:costs per ounce:royalties"):
+        return "sales_weighted_cost", ("site::sales (thousands of ounces)",)
+    if metal == "cu" and line == "site:costs per pound:depreciation":
+        return "sales_weighted_cost", ("site::sales (thousands of tonnes)",)
+    if line == RECOVERY:
+        production = "production (thousands of ounces)" if metal == "au" else "production (thousands of tonnes)"
+        return "recovery", ("site::" + production,)
+    if metal == "au" and line.startswith("site:recovery rate (percent):"):
+        return "recovery", (line.replace("recovery rate (percent)", "production (thousands of ounces)"),)
+    return None
+
+
+def oxide_notes(labels):
+    """Index the Phoenix grade note and period boundaries on each site sheet."""
+    notes = defaultdict(list)
+    for at, value in labels.items():
+        sheet, address = at.rsplit("!", 1)
+        if not re.fullmatch("A[0-9]+", address):
+            continue
+        text = str(value).strip()
+        if text.startswith("For the"):
+            notes[sheet].append((int(address[1:]), None))
+        elif re.fullmatch(r"\d+ At Phoenix, stated grades relate to material slated for processing at the oxide mill\.",
+                          text):
+            notes[sheet].append((int(address[1:]), {"at": at, "text": text}))
+    for rows in notes.values():
+        rows.sort(key=lambda row: row[0])
+    return notes
 
 
 def site_box(text, unit):
@@ -393,7 +436,7 @@ def site_box(text, unit):
 
 
 def weighted_site_bounds(previous, quarter, weights):
-    """Each weight stream supplies positive (previous, quarter, cumulative) tonne intervals."""
+    """Each stream supplies positive (previous, quarter, cumulative) amount intervals."""
     low_a = high_a = low_b = high_b = 0
     for (a_min, a_max), (b_min, b_max), (total_min, total_max) in weights:
         if a_max + b_max < total_min or a_min + b_min > total_max:
@@ -412,10 +455,14 @@ def weighted_site_bounds(previous, quarter, weights):
     return min(bounds), max(bounds)
 
 
-def check_site_rate(line, groups, inputs, ambiguous):
+def reciprocal(box):
+    return 1 / box[1], 1 / box[0]
+
+
+def check_site_rate(anchor, family, line, streams, groups, inputs, ambiguous):
     boxes = {}
-    basis = None
-    unit = None
+    basis = inputs[anchor]["ownership_basis"]
+    unit = inputs[anchor]["unit"]
     for role, group in groups.items():
         for field, refs in group.items():
             if len(refs) != 1:
@@ -430,32 +477,41 @@ def check_site_rate(line, groups, inputs, ambiguous):
                     reason = "ambiguous_site_column"
                 elif owner["kind"] == "unprinted":
                     reason = "unprinted_basis"
-                elif basis is not None and owner != basis:
+                elif owner != basis:
                     reason = "changed_basis"
                 elif cell["display_kind"] != "shown":
                     reason = cell["display_kind"]
-                elif field != line and cell["unit"] != "kt":
+                elif "support_note" in cell and cell["support_note"] is None:
+                    reason = "missing_oxide_note"
+                elif field != line and cell["unit"] != ("koz" if "(thousands of ounces)" in field else "kt"):
                     reason = "wrong_weight_unit"
-                elif field == line and unit is not None and cell["unit"] != unit:
+                elif field == line and cell["unit"] != unit:
                     reason = "changed_rate_unit"
             if reason:
                 return {"result": "unavailable", "reason": reason, "at": at}
-            basis = owner
-            if field == line:
-                unit = cell["unit"]
             box = site_box(cell["text"], cell["unit"])
             if field != line and box[0] <= 0:
-                return {"result": "unavailable", "reason": "nonpositive_tonnes", "at": at}
+                return {"result": "unavailable", "reason": "nonpositive_weight", "at": at}
+            if field == line and family == "recovery" and (unit != "mass_fraction" or box[0] <= 0 or box[1] > 1):
+                return {"result": "unavailable", "reason": "recovery_domain", "at": at}
             boxes[role, field] = box
     target = boxes["target", line]
     if line == STRIP:
         ore, waste = boxes["target", ORE], boxes["target", WASTE]
         implied = waste[0] / ore[1], waste[1] / ore[0]
     else:
-        weights = [(boxes["previous", w], boxes["quarter", w], boxes["target", w]) for w in SITE_WEIGHTS[line]]
-        implied = weighted_site_bounds(boxes["previous", line], boxes["quarter", line], weights)
+        weights = [(boxes["previous", w], boxes["quarter", w], boxes["target", w]) for w in streams]
+        previous, quarter = boxes["previous", line], boxes["quarter", line]
+        # HYPOTHESIS. If recovered metal P and feed metal P/R both add,
+        # then 1/R is a production-weighted mean. No feed grade is assumed.
+        if family == "recovery":
+            previous, quarter = reciprocal(previous), reciprocal(quarter)
+        implied = weighted_site_bounds(previous, quarter, weights)
         if implied is None:
-            return {"result": "infeasible_tonnes"}
+            failures = {"recovery": "infeasible_production", "sales_weighted_cost": "infeasible_sales"}
+            return {"result": failures.get(family, "infeasible_tonnes")}
+        if family == "recovery":
+            implied = reciprocal(implied)
     fits = max(implied[0], target[0]) <= min(implied[1], target[1])
     bounds = {"implied": list(map(str, implied)), "printed": list(map(str, target))}
     if not fits and line == STRIP and target[0] == target[1]:
@@ -464,8 +520,9 @@ def check_site_rate(line, groups, inputs, ambiguous):
 
 
 def site_checks(cells, displayed, labels, claims, uncovered):
-    """Check numeric site targets after Claim reconciliation. Never alter the scored ledger."""
+    """Check site rates after Claim reconciliation. Never alter the scored ledger."""
     index, columns = defaultdict(list), defaultdict(set)
+    notes = oxide_notes(labels)
     targets = []
     for at, (cell, _) in sorted(cells.items()):
         line = cell["line"]
@@ -474,10 +531,13 @@ def site_checks(cells, displayed, labels, claims, uncovered):
         sheet, address = at.rsplit("!", 1)
         metal = detail_metal(labels[sheet + "!A1"], sheet)
         key = cell["subject"], metal, cell["vintage"], cell["period"]
+        # As in series_key, Pueblo Viejo's move adds a redundant unit to the section.
+        line = line.replace("site:costs per ounce ($/oz):", "site:costs per ounce:")
         index[key, line].append(at)
         columns[key].add((sheet, address.rstrip("0123456789")))
-        if at in displayed and (line == STRIP or (line in SITE_WEIGHTS and cell["period"][4:] in mine.CUM.values())):
-            targets.append((at, key, line))
+        if line == STRIP or cell["period"][4:] in mine.CUM.values():
+            if rule := site_rule(line, metal, cell["subject"]):
+                targets.append((at, key, line, *rule))
     ambiguous = {at for (key, _), refs in index.items() if len(columns[key]) > 1 for at in refs}
     inputs, checks, counts = {}, [], defaultdict(Counter)
     outcomes = defaultdict(set)
@@ -490,17 +550,19 @@ def site_checks(cells, displayed, labels, claims, uncovered):
             value = claims[ref]["value"]
             kind, text = value["kind"], value.get("token")
         inputs[ref] = dict(cell, status=status, display_kind=kind, text=text, claim_id=claims[ref]["claim_id"])
+        if cell["subject"] == "Phoenix" and cell["line"].startswith("site:average grade"):
+            sheet, address = ref.rsplit("!", 1)
+            row = int(re.sub("^[A-Z]+", "", address))
+            # A period heading before a note prevents borrowing the next block's note.
+            inputs[ref]["support_note"] = next((note for n, note in notes[sheet] if n > row), None)
 
     for ref in uncovered:
         cite(ref)
-    for at, key, line in targets:
+    for at, key, line, family, streams in targets:
         subject, metal, vintage, period = key
         groups = {"target": key}
-        family = "strip_ratio"
-        fields = (line, ORE, WASTE)
+        fields = (line, *streams)
         if line != STRIP:
-            family = "weighted_grade" if line.startswith("site:average grade") else "weighted_cost"
-            fields = (line, *SITE_WEIGHTS[line])
             q = int(vintage[-1])
             year = period[:4]
             if mine.CUM.get(q) != period[4:] or int(vintage[:4]) - int(year) not in (0, 1):
@@ -508,11 +570,18 @@ def site_checks(cells, displayed, labels, claims, uncovered):
             groups["previous"] = subject, metal, vintage[:5] + str(q - 1), year + mine.PREV_KIND[q]
             groups["quarter"] = subject, metal, vintage, year + f"Q{q}"
         refs = {role: {field: index.get((block, field), []) for field in fields} for role, block in groups.items()}
+        # Keep a nil target when a component rate is numeric, e.g. Turquoise
+        # Ridge royalties in 2024Q4. A missing total must not read as zero.
+        if not any(ref in displayed for group in refs.values() for ref in group[line]):
+            continue
         used = {ref for group in refs.values() for matches in group.values() for ref in matches}
         for ref in used:
             if ref not in inputs:
                 cite(ref)
-        outcome = check_site_rate(line, refs, inputs, ambiguous)
+        if streams:
+            outcome = check_site_rate(at, family, line, streams, refs, inputs, ambiguous)
+        else:
+            outcome = {"result": "unavailable", "reason": "missing_oxide_ore_mined"}
         checks.append(dict(outcome, anchor=at, metal=metal, family=family, operands=refs))
         counts[family][outcome["result"]] += 1
         outcomes[outcome["result"]].update(used & uncovered)
@@ -522,6 +591,8 @@ def site_checks(cells, displayed, labels, claims, uncovered):
                "distinct_cells": {result: len(refs) for result, refs in outcomes.items()},
                "multiple_results": sum(n > 1 for n in hits.values())}
     return {"scope": "conditional_known_file", "summary": summary, "inputs": inputs, "checks": checks,
+            "assumptions": {"recovery": "Production P and implied feed metal P/R both add over these periods.",
+                            "sales_weighted_cost": "Royalties and depreciation use metal sold (C1, E110)."},
             "cells_by_result": {result: sorted(refs) for result, refs in outcomes.items()}}
 
 
@@ -1136,7 +1207,7 @@ def main():
     parser.add_argument("--site-quarters", type=Path,
                         help="create a new population file without ASSURANCE, or verify it before comparison")
     parser.add_argument("--site-checks", type=Path,
-                        help="write supplemental strip and tonnage-weighted checks to a new JSON file")
+                        help="write supplemental strip, grade, unit cost and recovery checks to a new JSON file")
     args = parser.parse_args()
     if args.site_checks and not args.assurance:
         parser.error("--site-checks requires ASSURANCE")

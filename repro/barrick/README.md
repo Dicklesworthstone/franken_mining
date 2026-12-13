@@ -140,7 +140,7 @@ value gives no arithmetic credit. Display refusals count as refused. Cells with 
 count as extraction only. A cell with several outcomes appears in each applicable count and once in
 `multiple_states`, so the outcome counts can overlap. Joint decisions are reported separately.
 
-### Checking site rates against reported tonnes
+### Checking site rates against reported quantities
 
 DESIGN (bd-272.13, W1 T7 and E846). Add `--site-checks "$scratch/rates.json"` to the comparison
 command above. After the receipt checks pass, the census writes a new file and prints a summary.
@@ -150,9 +150,17 @@ to see its file hash, receipt Claim ID, period, ownership and display. Keep the 
 - Strip ratio uses open-pit waste divided by open-pit ore in the same block.
 - For H1, 9M and FY, the previous release's year-to-date rate and this quarter's rate must reproduce
   the cumulative rate. Compare the same physical year, site, metal and ownership, even across sheet moves.
-  Weight grades by ore or processed tonnes, G&A by processed tonnes, processing costs by the named stream
-  and mining costs by tonnes mined. Open-pit cost uses ore plus waste. Each stream must also reproduce
-  its cumulative tonnes using the very same weights.
+  Each stream must also reproduce its cumulative quantity using the very same weights.
+- Weight grades by ore or processed tonnes, G&A by processed tonnes, processing costs by the named stream
+  and mining costs by tonnes mined. Open-pit cost uses ore plus waste. The Phoenix grade footnote (W1 T9)
+  limits processed grades to the oxide mill. The mine reports no separate mined tonnes destined for that
+  mill, so its mined grade stays unresolved.
+- Following the C1 site-sheet dictionary and E110, weight royalties and depreciation by sales. Copper
+  quantities stay in kt throughout. The scale factor to pounds cancels from the mean.
+- HYPOTHESIS (bd-272.14). Recovery can be checked if production P and implied feed metal P/R both add
+  across periods. Then the reciprocal of cumulative recovery is the production-weighted mean of 1/R.
+  Match the same circuit throughout. A timing difference between production and processing could break
+  this assumption. No estimate of actual feed or stockpile movements follows.
 - Bounds are exact fractions in the input unit. Allow half a displayed digit on either side, including
   endpoints. For a strip ratio printed with fewer than two decimals, test the point alone and report
   unknown precision if it misses. Missing, ambiguous, withheld or unprinted support earns no credit.
@@ -160,8 +168,9 @@ to see its file hash, receipt Claim ID, period, ownership and display. Keep the 
 INFERENCE. A fit shows that one equation is possible under those assumptions. A miss can reflect a
 different weighting rule or a change of scope. Neither result changes the scored ledger. `by_family`
 counts equations. `distinct_cells` and `cells_by_result` cover only the original participating view's
-extraction-only site quarters. A locator counts once per result. `no_check` includes recovery, royalties
-and depreciation, which need different weights. `multiple_results` reports overlap.
+extraction-only site quarters. A locator counts once per result. A numeric quarter with a nil cumulative
+rate has an `unavailable` comparison citing that nil. `no_check` counts cells outside all the checks,
+and `multiple_results` reports overlap.
 
 ### Historical files and cutoffs
 
