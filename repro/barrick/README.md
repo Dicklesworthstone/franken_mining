@@ -97,8 +97,12 @@ numbers the issuer printed in a withheld period. Both years of comparison column
 The second census checks the file byte for byte before opening the receipt. Omitting `--site-quarters`
 on a comparison computes the population in memory without verifying an earlier copy.
 
-The checker compares each numeric Mine Stats Claim with the stored OOXML decimal and the independent
-displayed text or refusal. It reports missing, extra and unequal cells by locator before failing.
+DESIGN (bd-272.8). The checker compares each Mine Stats Claim with W1 and the issuer profile. It checks
+the printed and effective ownership, metric, unit, regional membership version and evidence, including
+the registered Porgera share and copper label corrections. It compares numeric values with the stored
+OOXML decimal and the independent displayed text or refusal. It reports differences by locator.
+The comparison checks AISC Claim sources against the registry and links keyed operands to those Claims.
+It requires a successful public receipt with all four authority flags false. It does not issue a gate verdict.
 `mine_stats_display` counts numeric comparisons across all scopes and periods. The narrower
 `mine_stats_site_quarters` count is independent of receipt contents. Neither count scores identities.
 

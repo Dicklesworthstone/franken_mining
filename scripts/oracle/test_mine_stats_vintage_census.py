@@ -5,11 +5,59 @@ from contextlib import redirect_stdout
 
 from mine_stats_extract3 import detail_metal
 from mine_stats_vintage_census import (
-    check_claims, check_sources, independent_cells, locator, receipt_pairs, site_quarters,
+    assurance_payload,
+    check_claims,
+    check_sources,
+    independent_cells,
+    locator,
+    receipt_pairs,
+    row_metadata,
+    site_quarters,
 )
 
 
+def reported_differences(log):
+    return [json.loads(line) for line in log.getvalue().splitlines() if line.startswith("{")]
+
+
 class MineStatsDetailTest(unittest.TestCase):
+    def test_registered_corrections_preserve_the_printed_unit_and_share(self):
+        profile = {
+            "printed_share_correction": [{"subject": "Porgera", "printed": "47.5",
+                                          "num": 49, "den": 200, "evidence": "W1-DR-01"}],
+            "mine_stats_label_alias": [{"label": "Sales (millions of pounds)", "first": "2024Q1",
+                                        "last": "2024Q4", "reads_as": "Sales (Thousands of tonnes)",
+                                        "evidence": "W1-DR-02"}],
+        }
+        row = {"view": "summary", "site_raw": "Porgera (47.5%)4", "field": "au_prod_attr_koz",
+               "fy": 2024, "fq": 2, "metric": "Gold produced (000s ozs attributable share)"}
+        key = row_metadata(row, profile, "Porgera")
+        self.assertEqual(key["printed_basis"], {"kind": "attributable", "source": "printed", "share": "19/40"})
+        self.assertEqual(key["ownership_basis"], {"kind": "attributable", "source": "registry", "share": "49/200"})
+        self.assertEqual(key["basis_evidence"], "W1-DR-01")
+        full = row_metadata(dict(row, field="au_prod_100_koz"), profile, "Porgera")
+        self.assertEqual(full["ownership_basis"], {"kind": "consolidated100"})
+        self.assertIsNone(full["basis_evidence"])
+        row.update(view="minestats", site_raw="Lumwana", field=None, section=None, metric="Sales (millions of pounds)")
+        copper = row_metadata(row, profile, "Lumwana")
+        self.assertEqual(copper["label_as_printed"], row["metric"])
+        self.assertEqual((copper["unit"], copper["unit_evidence"]), ("kt", "W1-DR-02"))
+        later = row_metadata(dict(row, fy=2025), profile, "Lumwana")
+        self.assertEqual((later["unit"], later["unit_evidence"]), ("Mlb", None))
+
+    def test_refused_synthetic_or_authorizing_receipts_cannot_qualify(self):
+        flags = dict.fromkeys(("reserve_disclosure_claim", "execution_authorized",
+                               "geotechnical_signoff", "regulatory_compliance_claim"), False)
+        payload = {"issuer": "barrick", "lane": "public"}
+        receipt = {"schema_version": "fmine.env.v1", "verb": "assure public", "status": "ok",
+                   "refusal": None, "exit_code": 0, "flags": flags, "payload": payload}
+        self.assertIs(assurance_payload(receipt), payload)
+        for change in ({"status": "refused"}, {"refusal": {}}, {"verb": "doctor"}, {"exit_code": False},
+                       {"flags": dict(flags, execution_authorized=0)}, {"flags": dict(flags, geotechnical_signoff=True)},
+                       {"payload": dict(payload, lane="synthetic")}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "successful Barrick"):
+                assurance_payload(dict(receipt, **change))
+
     def test_same_tab_can_report_different_metals_across_releases(self):
         self.assertEqual(detail_metal("Mine Statistics (Gold)", "Minestats3"), "au")
         self.assertEqual(detail_metal("Mine Statistics (Copper)", "Minestats3"), "cu")
@@ -35,16 +83,23 @@ class MineStatsClaimDisplayTest(unittest.TestCase):
             ("B9", "1.25", ("refused", "REFUSED:general_non_integer"), None, "general_non_integer"),
             ("B10", "0", ("token", "—"), "—", None),
         ):
+            metric = "Recovery rate (percent)" if cell == "B8" else "Production (Thousands of ounces)"
             row = {"file": "Q3_2026", "fy": 2026, "fq": 3, "sheet": "QTD", "cell": cell,
+                   "site_raw": "Example Mine (61.5%)", "view": "minestats", "field": None,
+                   "metric": metric, "section": None, "fmt": "0.00%" if cell == "B8" else "0",
                    "site": "Example Mine", "period": "2026Q3", "value": float(stored)}
+            basis = {"kind": "attributable", "source": "printed", "share": "123/200"}
             at = locator(row)
             self.rows.append(row)
             self.displayed[at] = independent
             self.stored[at] = stored
             self.claims.append({
                 "at": at, "issuer": "barrick", "claim_id": cell, "sha256": self.digest, "subject": row["site"],
-                "period": row["period"], "vintage": "2026Q3", "ownership_basis": "fixture basis",
-                "scope": {"kind": "site"}, "unit": "fixture unit", "line": "fixture metric",
+                "period": row["period"], "vintage": "2026Q3", "ownership_basis": basis,
+                "printed_basis": basis.copy(), "basis_evidence": None, "unit_evidence": None,
+                "scope": {"kind": "site"}, "unit": "mass_fraction" if cell == "B8" else "koz",
+                "line": "site::" + metric.lower(), "occurrence": 0, "label_as_printed": metric,
+                "evidence": "issuer_assertion", "knowledge": "known", "status_evidence": None,
                 "value": {"kind": "number", "stored": stored, "displayed": shown,
                           "display_refusal": refusal, "under_status": None},
             })
@@ -58,7 +113,35 @@ class MineStatsClaimDisplayTest(unittest.TestCase):
         cells, population = self.independent(statuses)
         site_quarters(population, self.displayed, None, True)
         payload = {"public_claims": {"cells": self.claims}, "instances": []}
-        return check_claims(self.rows, payload, cells, self.stored, self.displayed, set())
+        return check_claims(self.rows, payload, cells, self.stored, self.displayed, {})
+
+    def test_same_numbers_cannot_change_units_shares_labels_or_evidence(self):
+        self.claims[0]["ownership_basis"] = {"kind": "consolidated100"}
+        self.claims[1]["printed_basis"]["share"] = "1/2"
+        self.claims[2]["unit"] = "percent"
+        self.claims[3]["line"] = "site::sales (thousands of ounces)"
+        self.claims[4]["evidence"] = "measured"
+        log = io.StringIO()
+        with redirect_stdout(log), self.assertRaisesRegex(ValueError, "5 Claim differences"):
+            self.check()
+        errors = reported_differences(log)
+        self.assertEqual([e["at"] for e in errors], [locator(r) for r in self.rows])
+        self.assertEqual(errors[0]["expected"]["ownership_basis"]["share"], "123/200")
+        self.assertEqual(errors[2]["expected"]["unit"], "mass_fraction")
+
+    def test_coordinated_aisc_hash_change_still_conflicts_with_registered_source(self):
+        cells, _ = self.independent()
+        file = "Barrick_Q3_2026_AISC.xlsx"
+        at = file + ":Q3 2026!C20"
+        ref = {"at": at, "sha256": self.digest, "claim_id": "rate"}
+        claim = dict(ref, issuer="barrick", vintage="2026Q3")
+        payload = {"public_claims": {"cells": self.claims + [claim]},
+                   "instances": [{"cited": {"operands": [dict(ref, role="rate")]}}]}
+        with redirect_stdout(io.StringIO()):
+            check_claims(self.rows, payload, cells, self.stored, self.displayed, {file: (self.digest, "2026Q3")})
+            for source in (("b" * 64, "2026Q3"), (self.digest, "2026Q2")):
+                with self.assertRaisesRegex(ValueError, "AISC.*C20"):
+                    check_claims(self.rows, payload, cells, self.stored, self.displayed, {file: source})
 
     def test_independent_population_rejects_reused_or_misdated_cells(self):
         self.rows.append(dict(self.rows[0], field="second_metric"))
@@ -103,7 +186,7 @@ class MineStatsClaimDisplayTest(unittest.TestCase):
         profile = {"source": [source]}
         item = dict(source, bytes={"v": 123})
         payload = {"sources": [item], "through": "2026Q3"}
-        self.assertEqual(check_sources(payload, profile, "2026Q3"), set())
+        self.assertEqual(check_sources(payload, profile, "2026Q3"), {})
         with self.assertRaisesRegex(ValueError, "cutoff"):
             check_sources(payload, profile, "2026Q2")
         for invalid in ([], [item, item], [dict(item, kind="aisc_reconciliation")],
@@ -120,8 +203,7 @@ class MineStatsClaimDisplayTest(unittest.TestCase):
         log = io.StringIO()
         with redirect_stdout(log), self.assertRaisesRegex(ValueError, "4 Claim differences"):
             self.check()
-        items = [json.loads(line) for line in log.getvalue().splitlines() if line.startswith("{")]
-        diffs = {item["at"]: item for item in items}
+        diffs = {item["at"]: item for item in reported_differences(log)}
         self.assertEqual(diffs[extra]["reason"], "extra Claim")
         self.assertEqual(diffs[locator(self.rows[0])]["expected"]["stored"], "203")
         self.assertIs(diffs[locator(self.rows[1])]["actual"]["stored"], True)
@@ -136,7 +218,7 @@ class MineStatsClaimDisplayTest(unittest.TestCase):
         log = io.StringIO()
         with redirect_stdout(log), self.assertRaisesRegex(ValueError, "2 Claim differences, 1 additional display"):
             self.check()
-        diffs = [json.loads(line) for line in log.getvalue().splitlines() if line.startswith("{")]
+        diffs = reported_differences(log)
         self.assertEqual([d["at"] for d in diffs], [locator(row) for row in self.rows[:3]])
         self.assertEqual(diffs[2]["expected"]["displayed"], "91.50%")
 
@@ -145,6 +227,9 @@ class MineStatsClaimDisplayTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "scope.*QTD!B6"):
             self.check()
         self.claims[0]["scope"] = {"kind": "region", "map_version": "fixture"}
+        with self.assertRaisesRegex(ValueError, "scope.*QTD!B6"):
+            self.check()
+        self.claims[0]["scope"]["map_version"] = "unregistered:2026Q3"
         for scope in ({"kind": "company"}, "site", None):
             self.claims[1]["scope"] = scope
             with self.assertRaisesRegex(ValueError, "scope.*QTD!B7"):
@@ -162,14 +247,16 @@ class MineStatsClaimDisplayTest(unittest.TestCase):
     def test_withheld_number_and_disposed_zero_remain_outside_site_count(self):
         self.rows[0]["period"] = self.claims[0]["period"] = "2025Q3"
         self.claims[0]["value"]["under_status"] = "withheld"
+        self.claims[0]["status_evidence"] = "withholding"
         self.rows[-1]["site"] = self.claims[-1]["subject"] = "Sold Mine"
         self.rows[-1]["view"] = "minestats"
         self.claims[-1]["value"] = {"kind": "nil", "reason": "disposed", "token": "0"}
+        self.claims[-1].update(evidence="assumed", knowledge="unknown", status_evidence="sale")
         log = io.StringIO()
         with redirect_stdout(log):
             self.check([{"subject": "Example Mine", "status": "withheld",
-                         "first": "2025Q1", "last": "2025Q3"},
-                        {"subject": "Sold Mine", "status": "disposed", "closed": "2025-12-01"}])
+                         "first": "2025Q1", "last": "2025Q3", "evidence": "withholding"},
+                        {"subject": "Sold Mine", "status": "disposed", "closed": "2025-12-01", "evidence": "sale"}])
         self.assertIn('mine_stats_site_quarters={"display_refused": 1, "numeric": 3}', log.getvalue())
 
     def test_each_vintage_reference_must_name_its_own_claim(self):
@@ -184,6 +271,9 @@ class MineStatsClaimDisplayTest(unittest.TestCase):
             "comparison": {"state": "unchanged", "reason": None, "token_glyph_changed": False},
         }]}
         self.assertEqual(len(receipt_pairs(ledger, sources, claims)), 1)
+        changed = dict(ledger["entries"][0]["comparison"], token_glyph_changed=0)
+        with self.assertRaisesRegex(ValueError, "token change flag"):
+            receipt_pairs({"entries": [dict(ledger["entries"][0], comparison=changed)]}, sources, claims)
         for field in ("subject", "period", "metric"):
             changed = dict(ledger["entries"][0], **{field: "different"})
             with self.assertRaisesRegex(ValueError, "incorrect vintage"):
@@ -213,7 +303,7 @@ class MineStatsClaimDisplayTest(unittest.TestCase):
         with redirect_stdout(log), self.assertRaises(SystemExit) as result:
             self.check()
         self.assertEqual(result.exception.code, 1)
-        mismatches = [json.loads(line) for line in log.getvalue().splitlines() if line.startswith("{")]
+        mismatches = reported_differences(log)
         self.assertEqual([item["at"] for item in mismatches], [locator(row) for row in self.rows])
         self.assertTrue(all(item["sha256"] == self.digest for item in mismatches))
         self.assertEqual(mismatches[0]["expected"]["displayed"], "203")

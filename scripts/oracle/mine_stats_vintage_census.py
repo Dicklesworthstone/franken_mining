@@ -10,9 +10,11 @@ import re
 import tomllib
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
+from fractions import Fraction
 from pathlib import Path
 
-from formats import read_displayed
+from claim_body_known_answers import blake3, crc32c, s
+from formats import Unsupported, parse_format, read_displayed
 
 
 def read_json(path):
@@ -34,12 +36,16 @@ def active(row, quarter):
     return row["first"] <= quarter <= row.get("last", quarter)
 
 
-def series_key(row, aliases):
+def metric_label(row, aliases):
     metric = row["field"] or row["metric"]
     for alias in aliases:
         if alias["label"] == metric and active(alias, release(row)):
-            metric = alias["reads_as"]
-            break
+            return alias["reads_as"], alias["evidence"]
+    return metric, None
+
+
+def series_key(row, aliases):
+    metric, _ = metric_label(row, aliases)
     section = (row["section"] or "").casefold()
     if section == "costs per ounce ($/oz)":
         # W1: this label gains a redundant unit when Pueblo Viejo moves sheets.
@@ -54,17 +60,24 @@ def period_bounds(period):
     return period, period
 
 
-def numeric_status(row, statuses):
+def status_record(row, statuses):
     first, last = period_bounds(row["period"])
     month = {"Q1": "01", "Q2": "04", "Q3": "07", "Q4": "10"}[first[4:]]
     start_day = f"{first[:4]}-{month}-01"
     for status in statuses:
         if status["subject"] != row["site"]:
             continue
-        if status["status"] == "disposed" and start_day > status["closed"]:
-            return "disposed"
-        if status["status"] == "withheld" and active(status, first) and active(status, last):
-            return "withheld"
+        if status["status"] == "disposed":
+            if start_day > status["closed"]:
+                return status
+        elif active(status, first) and active(status, last):
+            return status
+    return {}
+
+
+def numeric_status(record):
+    if record.get("status") in ("withheld", "disposed"):
+        return record["status"]
     return None
 
 
@@ -74,7 +87,7 @@ def assertion_value(row, displayed, statuses):
         return "blank", None
     if isinstance(raw, str):
         return ("nil" if raw.strip() == "—" else raw.strip()), raw
-    if raw == 0 and numeric_status(row, statuses):
+    if raw == 0 and numeric_status(status_record(row, statuses)):
         return "nil", str(raw)
     kind, text = displayed[locator(row)]
     if kind == "token" and raw == 0 and text.strip() in ("-", "–", "—"):
@@ -106,6 +119,20 @@ def disposition(first, later, values, members, corrections):
     return None, "non_numeric_comparison", None, a != b
 
 
+def region_members(profile, region, quarter):
+    return {r["member"] for r in profile.get("region_member", [])
+            if r["region"] == region and active(r, quarter)}
+
+
+def map_version(profile, region, vintage):
+    members = region_members(profile, region, vintage)
+    if not members:
+        return f"unregistered:{vintage}"
+    # DESIGN (bd-272.8). RMAP v1 binds the sorted distinct membership at publication.
+    frame = b"FMNERMAP\x01\x00" + b"".join(s(name) for name in sorted(members))
+    return blake3(frame + crc32c(frame).to_bytes(4, "little")).hex()
+
+
 def expected_pairs(rows, profile, displayed):
     groups = defaultdict(dict)
     for row in rows:
@@ -117,10 +144,7 @@ def expected_pairs(rows, profile, displayed):
     regions = (r["name"] for r in profile["subject"] if r.get("kind") == "region")
     quarters = {release(row) for row in rows}
     members = {
-        region: {
-            q: {r["member"] for r in profile["region_member"] if r["region"] == region and active(r, q)}
-            for q in quarters
-        }
+        region: {q: region_members(profile, region, q) for q in quarters}
         for region in regions
     }
     corrections = defaultdict(set)
@@ -173,7 +197,9 @@ def receipt_pairs(ledger, sources, claims):
         comparison_state = "restated_silent" if reason in changed else comparison_states[reason]
         if comparison["state"] != comparison_state:
             raise ValueError(f"inconsistent comparison reason and state for {pair}")
-        if state == "ii" and (entry["explanation"], entry["disclosed"]) != ("reconstructed", False):
+        if not isinstance(comparison["token_glyph_changed"], bool):
+            raise ValueError(f"invalid token change flag for {pair}")
+        if state == "ii" and (entry["explanation"] != "reconstructed" or entry["disclosed"] is not False):
             raise ValueError(f"unexpected disclosure state for {pair}")
         if exclusion == "region_map" and not any(
             note["evidence"] == "E461" for note in comparison["disclosures"]
@@ -181,6 +207,74 @@ def receipt_pairs(ledger, sources, claims):
             raise ValueError(f"missing E461 region evidence for {pair}")
         pairs[pair] = state, exclusion, reason, comparison["token_glyph_changed"]
     return pairs
+
+
+def detail_unit(row, heading):
+    # DESIGN (bd-272.8). A percentage format scales the display, never the stored fraction.
+    if heading in ("average grade", "recovery rate (percent)"):
+        try:
+            sections, _ = parse_format(row["fmt"])
+        except Unsupported as error:
+            raise ValueError(f"unknown percentage format for {locator(row)}") from error
+        scales = {percent for _, percent, token in sections if token is None}
+        if scales == {True}:
+            return "mass_fraction"
+        if scales == {False} and heading.endswith("(percent)"):
+            return "percent"
+    units = {
+        "($/tonne)": "usd_per_t", "($ millions)": "usd_m", "(grams per tonne)": "g_per_t",
+        "($/oz)": "usd_per_oz", "costs per ounce": "usd_per_oz",
+        "($/lb)": "usd_per_lb", "costs per pound": "usd_per_lb",
+        "(thousands of ounces)": "koz", "(thousands of tonnes)": "kt",
+        "tonnes mined (thousands)": "kt", "tonnes processed (thousands)": "kt",
+        "(millions of pounds)": "Mlb", "strip ratio": "ratio",
+    }
+    for suffix, unit in units.items():
+        if heading.endswith(suffix):
+            return unit
+    raise ValueError(f"unknown detail unit for {locator(row)}: {heading}")
+
+
+def row_metadata(row, profile, subject):
+    metric, unit_evidence = metric_label(row, profile.get("mine_stats_label_alias", []))
+    if row["view"] == "summary":
+        unit = re.search(r"_(koz|kt|usd_per_oz|usd_per_lb)$", metric)
+        if not unit:
+            raise ValueError(f"unknown summary unit for {locator(row)}")
+        unit = unit[1]
+        line = "summary:" + metric
+    elif row["view"] == "minestats":
+        section = (row["section"] or "").casefold()
+        line = f"site:{section}:{metric.casefold()}"
+        unit = detail_unit(row, section or metric.casefold())
+    else:
+        raise ValueError(f"unknown independent view for {locator(row)}")
+
+    printed = {"kind": "unprinted"}
+    match = re.fullmatch(r"[^%]*\(([0-9]+(?:\.[0-9]+)?)%\)\s*[0-9]{0,2}", row["site_raw"])
+    if match:
+        share = Fraction(match[1]) / 100
+        if not 0 < share <= 1:
+            raise ValueError(f"invalid printed share for {locator(row)}")
+        printed = ({"kind": "consolidated100"} if share == 1 else
+                   {"kind": "attributable", "source": "printed", "share": str(share)})
+    elif re.fullmatch(r"[^%]+ 100%", row["site_raw"]):
+        printed = {"kind": "consolidated100"}
+    elif "%" in row["site_raw"]:
+        raise ValueError(f"unknown printed share for {locator(row)}")
+    basis, evidence = printed, None
+    if "_prod_100_" in (row["field"] or ""):
+        basis = {"kind": "consolidated100"}
+    elif match:
+        for rule in profile.get("printed_share_correction", []):
+            if rule["subject"] == subject and rule["printed"] == match[1]:
+                basis = {"kind": "attributable", "source": "registry",
+                         "share": str(Fraction(rule["num"], rule["den"]))}
+                evidence = rule["evidence"]
+                break
+    return {"line": line, "occurrence": 0, "unit": unit, "unit_evidence": unit_evidence,
+            "label_as_printed": row["metric"] + str(row.get("metric_fn") or ""),
+            "printed_basis": printed, "ownership_basis": basis, "basis_evidence": evidence}
 
 
 def independent_cells(rows, profile, sources, stored):
@@ -192,6 +286,7 @@ def independent_cells(rows, profile, sources, stored):
     details = {(r["file"], r["site"]) for r in rows if r.get("view") == "minestats"}
     cells = {}
     population = {}
+    versions = {}
     for row in rows:
         at = locator(row)
         if at in cells:
@@ -210,8 +305,16 @@ def independent_cells(rows, profile, sources, stored):
         if (numeric != (at in stored) or (numeric and float(stored[at]) != raw)
                 or (not numeric and raw is not None and not isinstance(raw, str))):
             raise ValueError(f"independent reads disagree for {at}")
-        status = numeric_status(row, profile["subject_status"])
-        cells[at] = subject, scope, status, sha256, vintage
+        record = status_record(row, profile["subject_status"])
+        status = numeric_status(record)
+        key = {"issuer": "barrick", "subject": subject, "period": row["period"],
+               "vintage": vintage, "sha256": sha256, "scope": {"kind": scope},
+               "status_evidence": record.get("evidence"), **row_metadata(row, profile, subject)}
+        if scope == "region":
+            if (subject, vintage) not in versions:
+                versions[subject, vintage] = map_version(profile, subject, vintage)
+            key["scope"]["map_version"] = versions[subject, vintage]
+        cells[at] = key, status
         if scope != "site" or row["period"][4:] not in ("Q1", "Q2", "Q3", "Q4"):
             continue
         if status == "withheld":
@@ -259,7 +362,7 @@ def check_claims(rows, payload, cells, stored, displayed, aisc_files):
     if (len(by_locator) != len(claims) or len(ids) != len(claims)
             or not all(isinstance(i, str) and i.strip() for i in ids)):
         raise ValueError("duplicate Claim locator or missing or duplicate identifier")
-    mine_claims = {at for at in by_locator if at.split(":", 1)[0] not in aisc_files}
+    mine_claims = set()
     errors = []
 
     def difference(reason, at, sha256, expected, actual):
@@ -268,6 +371,16 @@ def check_claims(rows, payload, cells, stored, displayed, aisc_files):
                           "at": at, "sha256": sha256, "expected": expected, "actual": actual},
                          ensure_ascii=False))
 
+    for at, claim in by_locator.items():
+        file = at.split(":", 1)[0]
+        if file not in aisc_files:
+            mine_claims.add(at)
+            continue
+        sha256, vintage = aisc_files[file]
+        source = {"issuer": "barrick", "sha256": sha256, "vintage": vintage}
+        actual = {k: claim.get(k) for k in source}
+        if actual != source:
+            difference("incorrect AISC Claim source", at, sha256, source, actual)
     for at in sorted(mine_claims - cells.keys()):
         claim = by_locator[at]
         difference("extra Claim", at, claim.get("sha256"), None, claim.get("value"))
@@ -276,7 +389,8 @@ def check_claims(rows, payload, cells, stored, displayed, aisc_files):
     display_mismatches = 0
     for row in rows:
         at = locator(row)
-        subject, scope, status, sha256, vintage = cells[at]
+        key, status = cells[at]
+        sha256 = key["sha256"]
         raw = row["value"]
         if raw is None:
             expected = {"kind": "missing"}
@@ -295,16 +409,14 @@ def check_claims(rows, payload, cells, stored, displayed, aisc_files):
             difference("missing Claim", at, sha256, expected, None)
             continue
         claim = by_locator[at]
-        actual_scope = claim.get("scope")
-        if not isinstance(actual_scope, dict) or actual_scope.get("kind") != scope:
-            difference("incorrect Claim scope", at, sha256, scope, actual_scope)
-        key = {"issuer": "barrick", "subject": subject, "period": row["period"],
-               "vintage": vintage, "sha256": sha256}
-        if any(claim.get(k) != v for k, v in key.items()):
-            difference("incorrect Claim key", at, sha256, key, {k: claim.get(k) for k in key})
-        for field in ("ownership_basis", "unit", "line"):
-            if not claim.get(field):
-                difference(f"missing Claim {field}", at, sha256, "required", claim.get(field))
+        numeric = expected["kind"] == "number"
+        key = dict(key, evidence="issuer_assertion" if numeric else "assumed",
+                   knowledge="known" if numeric else "unknown")
+        wrong = {k: v for k, v in key.items()
+                 if k not in claim or claim[k] != v or type(claim[k]) is not type(v)}
+        if wrong:
+            reason = "incorrect Claim scope" if "scope" in wrong else "incorrect Claim key"
+            difference(reason, at, sha256, wrong, {k: claim[k] for k in wrong if k in claim})
         value = claim.get("value")
         if not isinstance(value, dict):
             difference("incorrect Claim value", at, sha256, expected, value)
@@ -352,12 +464,13 @@ def check_claims(rows, payload, cells, stored, displayed, aisc_files):
     for instance in payload["instances"]:
         for operand in instance["cited"]["operands"]:
             at = operand["at"]
-            if "_AISC.xlsx:" not in at or operand["role"] == "label_check":
+            if operand["role"] == "label_check":
                 continue
             claim = by_locator.get(at)
             if claim is None or (claim["claim_id"], claim["sha256"]) != (operand["claim_id"], operand["sha256"]):
-                raise ValueError(f"missing or inconsistent keyed AISC operand {at}")
-            operands += 1
+                raise ValueError(f"missing or inconsistent keyed operand {at}")
+            if at.split(":", 1)[0] in aisc_files:
+                operands += 1
     print(f"mine_stats_claims={len(mine_claims)} aisc_operand_references={operands}")
     print("mine_stats_value_kinds=" + json.dumps(kinds, sort_keys=True))
     return by_locator
@@ -373,7 +486,20 @@ def check_sources(payload, profile, through):
               for r in payload["sources"]}
     if len(actual) != len(payload["sources"]) or actual != expected:
         raise ValueError("receipt sources differ from the registered workbook set")
-    return {file for file, row in expected.items() if row[0] == "aisc_reconciliation"}
+    return {file: (row[2], row[1]) for file, row in expected.items() if row[0] == "aisc_reconciliation"}
+
+
+def assurance_payload(receipt):
+    flags = ("reserve_disclosure_claim", "execution_authorized",
+             "geotechnical_signoff", "regulatory_compliance_claim")
+    payload = receipt["payload"]
+    if (receipt["schema_version"] != "fmine.env.v1" or receipt["verb"] != "assure public"
+            or receipt["status"] != "ok" or receipt["refusal"] is not None
+            or type(receipt["exit_code"]) is not int or receipt["exit_code"] != 0
+            or any(receipt["flags"][flag] is not False for flag in flags)
+            or payload["issuer"] != "barrick" or payload["lane"] != "public"):
+        raise ValueError("expected a successful Barrick public assurance receipt")
+    return payload
 
 
 def main():
@@ -413,11 +539,7 @@ def main():
     if not args.assurance:
         return
     expected = expected_pairs(rows, profile, displayed)
-    receipt = read_json(args.assurance)
-    if (type(receipt["exit_code"]) is not int or receipt["exit_code"] != 0
-            or receipt["payload"]["issuer"] != "barrick"):
-        raise SystemExit("expected a successful Barrick assurance receipt")
-    payload = receipt["payload"]
+    payload = assurance_payload(read_json(args.assurance))
     ledger = payload["cross_vintage_ledger"]["mine_stats"]
     aisc_files = check_sources(payload, profile, through)
     claims = check_claims(rows, payload, cells, stored, displayed, aisc_files)
