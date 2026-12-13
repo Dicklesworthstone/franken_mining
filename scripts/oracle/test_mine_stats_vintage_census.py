@@ -9,6 +9,10 @@ from fractions import Fraction
 from mine_stats_census import Op
 from mine_stats_extract3 import detail_metal
 from mine_stats_vintage_census import (
+    ORE,
+    PROCESSED,
+    STRIP,
+    WASTE,
     aisc_result,
     aisc_targets,
     assurance_payload,
@@ -24,8 +28,11 @@ from mine_stats_vintage_census import (
     locator,
     receipt_pairs,
     row_metadata,
+    site_box,
+    site_checks,
     site_coverage,
     site_quarters,
+    weighted_site_bounds,
 )
 
 
@@ -284,9 +291,10 @@ class MineStatsLedgerTest(unittest.TestCase):
         args = population, identities, {"q": "f"}, pairs, displayed
         expected = {"numeric": 6, "passing_identity": 1, "discrepancy": 1, "refused": 2, "explained": 1,
                     "undecidable": 0, "multiple_states": 1, "extraction_only": 3}
-        self.assertEqual(site_coverage(*args, anchors=True), expected)
+        self.assertEqual(site_coverage(*args, anchors=True), (expected, {"f:s!C2", "f:s!C3", "f:s!C5"}))
         self.assertEqual(site_coverage(*args, anchors=False),
-                         dict(expected, passing_identity=2, discrepancy=2, multiple_states=2, extraction_only=2))
+                         (dict(expected, passing_identity=2, discrepancy=2, multiple_states=2, extraction_only=2),
+                          {"f:s!C3", "f:s!C5"}))
 
     def test_zero_weight_rate_gets_no_arithmetic_credit(self):
         population = {"f:s!A1": ["numeric"], "f:s!A2": ["numeric"], "f:s!B2": ["numeric"]}
@@ -294,9 +302,135 @@ class MineStatsLedgerTest(unittest.TestCase):
                Op("q:s!A3", "num")]
         identity = {"anchor": "q:s!A3", "cells": [o.loc for o in ops], "family": "sold_weighted_rate",
                     "state": "i", "certificate": "nil_token", "_ops": ops}
-        counts = site_coverage(population, [identity], {"q": "f"}, {}, dict.fromkeys(population, ("shown", "10")),
-                               anchors=False)
+        counts, uncovered = site_coverage(population, [identity], {"q": "f"}, {},
+                                          dict.fromkeys(population, ("shown", "10")), anchors=False)
         self.assertEqual((counts["passing_identity"], counts["extraction_only"]), (2, 1))
+        self.assertEqual(uncovered, {"f:s!A1"})
+
+
+class SiteRatesTest(unittest.TestCase):
+    def setUp(self):
+        self.cells, self.shown, self.labels, self.claims = {}, {}, {}, {}
+
+    def add(self, block, line, unit, text, *, status=None, col="B"):
+        # Comparative Q1 on a different sheet, current release Q2 and H1.
+        vintage, period, sheet, row = (("2025Q1", "2024Q1", "A", 1), ("2025Q2", "2024Q2", "B", 1),
+                                       ("2025Q2", "2024H1", "B", 51))[block]
+        prefix = f"{vintage}.xlsx:{sheet}!"
+        self.labels[prefix + "A1"] = "Mine Statistics (Gold)"
+        at = f"{prefix}{col}{row + len(self.cells)}"
+        owner = {"kind": "attributable", "share": "3/5"}
+        self.cells[at] = (dict(subject="X", scope={"kind": "site"}, line=line, unit=unit,
+                               vintage=vintage, period=period, ownership_basis=owner, sha256="a" * 64), status)
+        self.claims[at] = {"claim_id": f"claim-{at}"}
+        self.shown[at] = "shown", text
+        return at
+
+    def report(self, *uncovered):
+        return site_checks(self.cells, self.shown, self.labels, self.claims, set(uncovered))
+
+    def test_strip_precision_and_positive_tonnes(self):
+        self.assertEqual(site_box("0.60%", "mass_fraction"), (Fraction(119, 20000), Fraction(121, 20000)))
+        with self.assertRaises(ValueError):
+            site_box("0.60", "mass_fraction")
+        ratio = self.add(0, STRIP, "ratio", "2.00")
+        ore = self.add(0, ORE, "kt", "1000")
+        self.add(0, WASTE, "kt", "2000")
+        report = self.report(ratio)
+        self.assertEqual(report["cells_by_result"]["fits"], [ratio])
+        self.assertEqual(report["checks"][0]["implied"], ["1333/667", "4001/1999"])
+        for text, expected in (("2.01", "infeasible_rate"), ("2.1", "unavailable"), ("2.0", "fits")):
+            self.shown[ratio] = "shown", text
+            self.assertEqual(self.report()["checks"][0]["result"], expected)
+        self.shown[ore] = "shown", "0"
+        self.assertEqual(self.report()["checks"][0]["reason"], "nonpositive_tonnes")
+
+    def test_rate_and_tonne_sum_need_the_same_weights(self):
+        # Independently variable weights in [1,3] would allow means in [1,3].
+        # A total of five restricts them to [2,3] with one shared solution.
+        zero, four = (Fraction(0),) * 2, (Fraction(4),) * 2
+        w = (Fraction(1), Fraction(3))
+        stream = (w, w, (5, 5))
+        self.assertEqual(weighted_site_bounds(zero, four, [stream]), (Fraction(8, 5), Fraction(12, 5)))
+        self.assertIsNone(weighted_site_bounds(zero, four, [stream, (w, w, (7, 8))]))
+        self.assertEqual(weighted_site_bounds(four, zero, [stream, (w, w, (6, 6))]),
+                         (Fraction(20, 11), Fraction(24, 11)))
+
+    def test_comparative_period_sheet_move_and_citations(self):
+        line = "site:average grade (grams per tonne):processed"
+        rates = []
+        for block, (rate, tonnes) in enumerate((("1.00", "100"), ("3.00", "300"), ("2.50", "400"))):
+            rates.append(self.add(block, line, "g_per_t", rate))
+            self.add(block, PROCESSED, "kt", tonnes)
+        report = self.report(*rates[:2])
+        self.assertEqual(report["cells_by_result"]["fits"], sorted(rates[:2]))
+        self.assertEqual(report["inputs"][rates[0]]["claim_id"], self.claims[rates[0]]["claim_id"])
+        self.assertEqual(report["checks"][0]["operands"]["previous"][line], [rates[0]])
+        self.shown[rates[2]] = "shown", "2.00"
+        self.assertEqual(self.report()["checks"][0]["result"], "infeasible_rate")
+        self.cells[rates[0]][0]["period"] = "2025Q1"
+        self.assertEqual(self.report()["checks"][0]["reason"], "missing")
+
+    def test_open_pit_cost_needs_both_streams_and_cannot_net_tonne_errors(self):
+        line = "site:cost per tonne mined ($/tonne):open pit"
+        for block, (rate, ore, waste) in enumerate((("2.00", "50", "50"), ("5.00", "50", "150"),
+                                                      ("4.00", "100", "200"))):
+            at = self.add(block, line, "usd_per_t", rate)
+            pit_ore = self.add(block, ORE, "kt", ore)
+            pit_waste = self.add(block, WASTE, "kt", waste)
+        other = self.add(1, "site::recovery rate (percent)", "mass_fraction", "90%")
+        report = self.report(other)
+        self.assertEqual(report["checks"][0]["result"], "fits")
+        self.assertEqual(report["cells_by_result"]["no_check"], [other])
+        self.assertIn(other, report["inputs"])
+        self.shown[pit_ore], self.shown[pit_waste] = ("shown", "102"), ("shown", "198")
+        self.assertEqual(self.report()["checks"][0]["result"], "infeasible_tonnes")
+        self.cells[at][0]["period"] = "2024FY"
+        with self.assertRaisesRegex(ValueError, "invalid cumulative period"):
+            self.report()
+
+    def test_circuit_tonnes_do_not_borrow_from_another_stream_or_metal(self):
+        for block in range(3):
+            self.add(block, "site:cost per tonne processed ($/tonne):autoclave", "usd_per_t", "3.00")
+            self.add(block, PROCESSED, "kt", "300")
+            self.add(block, "site:tonnes processed (thousands):heap leach", "kt", "100")
+        self.assertEqual(self.report()["checks"][0]["reason"], "missing")
+        for block, tonnes in enumerate(("100", "100", "200")):
+            self.add(block, "site:tonnes processed (thousands):autoclave", "kt", tonnes)
+        self.assertEqual(self.report()["checks"][0]["result"], "fits")
+        self.labels["2025Q1.xlsx:A!A1"] = "Mine Statistics (Copper)"
+        self.assertEqual(self.report()["checks"][0]["reason"], "missing")
+
+    def test_nil_tonnes_remain_a_cited_token(self):
+        self.add(0, STRIP, "ratio", "2.00")
+        self.add(0, ORE, "kt", "100")
+        at = self.add(0, WASTE, "kt", "— ")
+        self.shown.pop(at)
+        self.claims[at]["value"] = {"kind": "nil", "token": "— "}
+        report = self.report()
+        self.assertEqual(report["checks"][0]["reason"], "nil")
+        self.assertEqual(report["inputs"][at]["text"], "— ")
+
+    def test_incomplete_or_conflicting_inputs_never_get_credit(self):
+        ratio = self.add(0, STRIP, "ratio", "2.00")
+        self.add(0, ORE, "kt", "100")
+        usage = self.add(0, WASTE, "kt", "200", status="withheld")
+        cell, _ = self.cells[usage]
+        self.assertEqual(self.report()["checks"][0]["reason"], "withheld")
+        self.cells[usage] = cell, None
+        cell["ownership_basis"] = {"kind": "unprinted"}
+        self.assertEqual(self.report()["checks"][0]["reason"], "unprinted_basis")
+        cell["ownership_basis"] = {"kind": "attributable", "share": "1/2"}
+        self.assertEqual(self.report()["checks"][0]["reason"], "changed_basis")
+        cell["ownership_basis"] = self.cells[ratio][0]["ownership_basis"]
+        self.shown[usage] = "refused", "REFUSED:unknown_format_id"
+        self.assertEqual(self.report()["checks"][0]["reason"], "refused")
+        self.shown[usage] = "shown", "200"
+        self.add(0, WASTE, "kt", "200")
+        self.assertEqual(self.report()["checks"][0]["reason"], "duplicate")
+        self.add(0, ORE, "kt", "100", col="C")
+        self.assertEqual(self.report()["checks"][0]["reason"], "ambiguous_site_column")
+        self.assertEqual(self.report(ratio)["cells_by_result"]["unavailable"], [ratio])
 
 
 class MineStatsDetailTest(unittest.TestCase):

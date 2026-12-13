@@ -1,5 +1,5 @@
 # FACT: The input is the independent openpyxl read from mine_stats_extract3.py (W1).
-# Usage: mine_stats_vintage_census.py PROFILE WORKBOOK_DIR EXTRACT [ASSURANCE] [--site-quarters PATH]
+# Usage: mine_stats_vintage_census.py PROFILE WORKBOOK_DIR EXTRACT [ASSURANCE] [--site-quarters PATH] [--site-checks PATH]
 # EXTRACT must come from the same registered Mine Stats workbooks as ASSURANCE.
 """Check Mine Stats Claims, identities, first-to-later pairs and visible AISC results against the workbooks."""
 
@@ -23,6 +23,7 @@ import share_census
 import xl
 from claim_body_known_answers import blake3, crc32c, s
 from formats import Unsupported, parse_format, read_displayed
+from mine_stats_extract3 import detail_metal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import register_vintage as vintage
@@ -319,7 +320,7 @@ def check_mine_exceptions(ledger, identities):
 
 
 def site_coverage(population, identities, files, pairs, displayed, *, anchors):
-    """Count distinct eligible locators. Different identities can disagree on the same cell."""
+    """Return distinct-cell counts and the eligible locators with no identity outcome."""
     eligible = {at for at, entry in population.items() if entry[0] == "numeric"}
     outcomes = defaultdict(set)
     for item in identities:
@@ -349,8 +350,179 @@ def site_coverage(population, identities, files, pairs, displayed, *, anchors):
              "iv": "undecidable", "v": "refused"}
     counts = {name: len(outcomes[state]) for state, name in names.items()}
     hits = Counter(at for state in names for at in outcomes[state])
-    return dict(counts, numeric=len(eligible), extraction_only=len(eligible - hits.keys()),
-                multiple_states=sum(n > 1 for n in hits.values()))
+    uncovered = eligible - hits.keys()
+    return dict(counts, numeric=len(eligible), extraction_only=len(uncovered),
+                multiple_states=sum(n > 1 for n in hits.values())), uncovered
+
+
+# DESIGN (bd-272.13, W1 T7 and E846). Conditional checks only. Recovery would
+# need contained metal, and depreciation and royalties need a confirmed sales basis.
+ORE = "site:tonnes mined (thousands):open pit ore"
+WASTE = "site:tonnes mined (thousands):open pit waste"
+UNDERGROUND = "site:tonnes mined (thousands):underground"
+PROCESSED = "site::tonnes processed (thousands)"
+STRIP = "site::strip ratio"
+SITE_WEIGHTS = {
+    "site:cost per tonne mined ($/tonne):open pit": (ORE, WASTE),
+    "site:cost per tonne mined ($/tonne):underground": (UNDERGROUND,),
+    "site::g&a cost per tonne processed ($/tonne)": (PROCESSED,),
+    "site::cost per tonne processed ($/tonne)": (PROCESSED,),
+    **{f"site:cost per tonne processed ($/tonne):{circuit}": (f"site:tonnes processed (thousands):{circuit}",)
+       for circuit in ("oxide mill", "roasters", "autoclave", "heap leach")},
+    **{f"site:{heading}:{stream}": (weight,)
+       for heading in ("average grade (grams per tonne)", "average grade")
+       for stream, weight in (("open pit mined", ORE), ("underground mined", UNDERGROUND),
+                              ("processed", PROCESSED))},
+}
+
+
+def site_box(text, unit):
+    """Closed half-last-digit intervals in Claim units, including copper mass fractions."""
+    if text.endswith("%") != (unit == "mass_fraction"):
+        raise ValueError(f"inconsistent site rate display {text!r} for {unit}")
+    digits = text.removesuffix("%")
+    scale = 100 if unit == "mass_fraction" else 1
+    centre = Fraction(digits) / scale
+    places = len(digits.partition(".")[2])
+    half = Fraction(1, 2 * scale * 10 ** places)
+    # Short General strip ratios do not establish a rounding step. Require
+    # the displayed point itself to fit, without inventing extra latitude.
+    if unit == "ratio" and places < 2:
+        half = 0
+    return centre - half, centre + half
+
+
+def weighted_site_bounds(previous, quarter, weights):
+    """Each weight stream supplies positive (previous, quarter, cumulative) tonne intervals."""
+    low_a = high_a = low_b = high_b = 0
+    for (a_min, a_max), (b_min, b_max), (total_min, total_max) in weights:
+        if a_max + b_max < total_min or a_min + b_min > total_max:
+            return None
+        # Intersect each rectangle with the printed sum band. The smallest
+        # feasible x and largest feasible y are attained together (and vice
+        # versa). These corners also extremise sum(x)/(sum(x)+sum(y)) when
+        # ore and waste must each reconcile separately.
+        low_a += max(a_min, total_min - b_max)
+        high_b += min(b_max, total_max - a_min)
+        high_a += min(a_max, total_max - b_min)
+        low_b += max(b_min, total_min - a_max)
+    bounds = [Fraction(x * rate_a + y * rate_b, x + y)
+              for x, y in ((low_a, high_b), (high_a, low_b))
+              for rate_a, rate_b in zip(previous, quarter, strict=True)]
+    return min(bounds), max(bounds)
+
+
+def check_site_rate(line, groups, inputs, ambiguous):
+    boxes = {}
+    basis = None
+    unit = None
+    for role, group in groups.items():
+        for field, refs in group.items():
+            if len(refs) != 1:
+                return {"result": "unavailable", "reason": "missing" if not refs else "duplicate",
+                        "role": role, "line": field}
+            at = refs[0]
+            cell = inputs[at]
+            owner = cell["ownership_basis"]
+            reason = cell["status"]
+            if not reason:
+                if at in ambiguous:
+                    reason = "ambiguous_site_column"
+                elif owner["kind"] == "unprinted":
+                    reason = "unprinted_basis"
+                elif basis is not None and owner != basis:
+                    reason = "changed_basis"
+                elif cell["display_kind"] != "shown":
+                    reason = cell["display_kind"]
+                elif field != line and cell["unit"] != "kt":
+                    reason = "wrong_weight_unit"
+                elif field == line and unit is not None and cell["unit"] != unit:
+                    reason = "changed_rate_unit"
+            if reason:
+                return {"result": "unavailable", "reason": reason, "at": at}
+            basis = owner
+            if field == line:
+                unit = cell["unit"]
+            box = site_box(cell["text"], cell["unit"])
+            if field != line and box[0] <= 0:
+                return {"result": "unavailable", "reason": "nonpositive_tonnes", "at": at}
+            boxes[role, field] = box
+    target = boxes["target", line]
+    if line == STRIP:
+        ore, waste = boxes["target", ORE], boxes["target", WASTE]
+        implied = waste[0] / ore[1], waste[1] / ore[0]
+    else:
+        weights = [(boxes["previous", w], boxes["quarter", w], boxes["target", w]) for w in SITE_WEIGHTS[line]]
+        implied = weighted_site_bounds(boxes["previous", line], boxes["quarter", line], weights)
+        if implied is None:
+            return {"result": "infeasible_tonnes"}
+    fits = max(implied[0], target[0]) <= min(implied[1], target[1])
+    bounds = {"implied": list(map(str, implied)), "printed": list(map(str, target))}
+    if not fits and line == STRIP and target[0] == target[1]:
+        return dict(bounds, result="unavailable", reason="unknown_strip_precision")
+    return dict(bounds, result="fits" if fits else "infeasible_rate")
+
+
+def site_checks(cells, displayed, labels, claims, uncovered):
+    """Check numeric site targets after Claim reconciliation. Never alter the scored ledger."""
+    index, columns = defaultdict(list), defaultdict(set)
+    targets = []
+    for at, (cell, _) in sorted(cells.items()):
+        line = cell["line"]
+        if cell["scope"]["kind"] != "site" or not line.startswith("site:"):
+            continue
+        sheet, address = at.rsplit("!", 1)
+        metal = detail_metal(labels[sheet + "!A1"], sheet)
+        key = cell["subject"], metal, cell["vintage"], cell["period"]
+        index[key, line].append(at)
+        columns[key].add((sheet, address.rstrip("0123456789")))
+        if at in displayed and (line == STRIP or (line in SITE_WEIGHTS and cell["period"][4:] in mine.CUM.values())):
+            targets.append((at, key, line))
+    ambiguous = {at for (key, _), refs in index.items() if len(columns[key]) > 1 for at in refs}
+    inputs, checks, counts = {}, [], defaultdict(Counter)
+    outcomes = defaultdict(set)
+
+    def cite(ref):
+        cell, status = cells[ref]
+        if ref in displayed:
+            kind, text = displayed[ref]
+        else:
+            value = claims[ref]["value"]
+            kind, text = value["kind"], value.get("token")
+        inputs[ref] = dict(cell, status=status, display_kind=kind, text=text, claim_id=claims[ref]["claim_id"])
+
+    for ref in uncovered:
+        cite(ref)
+    for at, key, line in targets:
+        subject, metal, vintage, period = key
+        groups = {"target": key}
+        family = "strip_ratio"
+        fields = (line, ORE, WASTE)
+        if line != STRIP:
+            family = "weighted_grade" if line.startswith("site:average grade") else "weighted_cost"
+            fields = (line, *SITE_WEIGHTS[line])
+            q = int(vintage[-1])
+            year = period[:4]
+            if mine.CUM.get(q) != period[4:] or int(vintage[:4]) - int(year) not in (0, 1):
+                raise ValueError(f"invalid cumulative period at {at}")
+            groups["previous"] = subject, metal, vintage[:5] + str(q - 1), year + mine.PREV_KIND[q]
+            groups["quarter"] = subject, metal, vintage, year + f"Q{q}"
+        refs = {role: {field: index.get((block, field), []) for field in fields} for role, block in groups.items()}
+        used = {ref for group in refs.values() for matches in group.values() for ref in matches}
+        for ref in used:
+            if ref not in inputs:
+                cite(ref)
+        outcome = check_site_rate(line, refs, inputs, ambiguous)
+        checks.append(dict(outcome, anchor=at, metal=metal, family=family, operands=refs))
+        counts[family][outcome["result"]] += 1
+        outcomes[outcome["result"]].update(used & uncovered)
+    hits = Counter(ref for refs in outcomes.values() for ref in refs)
+    outcomes["no_check"] = uncovered - hits.keys()
+    summary = {"by_family": counts, "extraction_only": len(uncovered),
+               "distinct_cells": {result: len(refs) for result, refs in outcomes.items()},
+               "multiple_results": sum(n > 1 for n in hits.values())}
+    return {"scope": "conditional_known_file", "summary": summary, "inputs": inputs, "checks": checks,
+            "cells_by_result": {result: sorted(refs) for result, refs in outcomes.items()}}
 
 
 def detail_unit(row, heading):
@@ -963,7 +1135,11 @@ def main():
     parser.add_argument("assurance", type=Path, nargs="?")
     parser.add_argument("--site-quarters", type=Path,
                         help="create a new population file without ASSURANCE, or verify it before comparison")
+    parser.add_argument("--site-checks", type=Path,
+                        help="write supplemental strip and tonnage-weighted checks to a new JSON file")
     args = parser.parse_args()
+    if args.site_checks and not args.assurance:
+        parser.error("--site-checks requires ASSURANCE")
     if not args.assurance and not args.site_quarters:
         parser.error("provide ASSURANCE or --site-quarters")
     profile = tomllib.loads(args.profile.read_text(encoding="utf-8"))
@@ -1070,9 +1246,17 @@ def main():
     for key, want in totals.items():
         if not same_json(ledger[key], want):
             raise SystemExit(f"{key}: expected {want}, got {ledger[key]}")
-    for scope in ("anchor", "participating"):
-        coverage = site_coverage(population, identities, files, expected, displayed, anchors=scope == "anchor")
-        print(f"mine_stats_site_quarter_{scope}_coverage=" + json.dumps(coverage, sort_keys=True))
+    args_coverage = population, identities, files, expected, displayed
+    anchors, _ = site_coverage(*args_coverage, anchors=True)
+    participation, uncovered = site_coverage(*args_coverage, anchors=False)
+    print("mine_stats_site_quarter_anchor_coverage=" + json.dumps(anchors, sort_keys=True))
+    print("mine_stats_site_quarter_participating_coverage=" + json.dumps(participation, sort_keys=True))
+    if args.site_checks:
+        report = site_checks(cells, displayed, labels, claims, uncovered)
+        data = json.dumps(report, sort_keys=True, ensure_ascii=False, allow_nan=False, separators=(",", ":"))
+        with args.site_checks.open("x", encoding="utf-8") as output:
+            output.write(data + "\n")
+        print("mine_stats_conditional_site_checks=" + json.dumps(report["summary"], sort_keys=True))
     for name, count in sorted(counts.items()):
         print(f"{name}={count}")
     print(f"token_changes={sum(reason == 'token' for _, _, reason, _ in expected.values())}")

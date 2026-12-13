@@ -140,7 +140,33 @@ value gives no arithmetic credit. Display refusals count as refused. Cells with 
 count as extraction only. A cell with several outcomes appears in each applicable count and once in
 `multiple_states`, so the outcome counts can overlap. Joint decisions are reported separately.
 
-For the historical through-2026Q2 counts in E861, pass a separate workspace root as the script's argument.
+### Checking site rates against reported tonnes
+
+DESIGN (bd-272.13, W1 T7 and E846). Add `--site-checks "$scratch/rates.json"` to the comparison
+command above. After the receipt checks pass, the census writes a new file and prints a summary.
+Use `checks` for individual results and look up each operand in `inputs` by workbook, sheet and cell
+to see its file hash, receipt Claim ID, period, ownership and display. Keep the file local.
+
+- Strip ratio uses open-pit waste divided by open-pit ore in the same block.
+- For H1, 9M and FY, the previous release's year-to-date rate and this quarter's rate must reproduce
+  the cumulative rate. Compare the same physical year, site, metal and ownership, even across sheet moves.
+  Weight grades by ore or processed tonnes, G&A by processed tonnes, processing costs by the named stream
+  and mining costs by tonnes mined. Open-pit cost uses ore plus waste. Each stream must also reproduce
+  its cumulative tonnes using the very same weights.
+- Bounds are exact fractions in the input unit. Allow half a displayed digit on either side, including
+  endpoints. For a strip ratio printed with fewer than two decimals, test the point alone and report
+  unknown precision if it misses. Missing, ambiguous, withheld or unprinted support earns no credit.
+
+INFERENCE. A fit shows that one equation is possible under those assumptions. A miss can reflect a
+different weighting rule or a change of scope. Neither result changes the scored ledger. `by_family`
+counts equations. `distinct_cells` and `cells_by_result` cover only the original participating view's
+extraction-only site quarters. A locator counts once per result. `no_check` includes recovery, royalties
+and depreciation, which need different weights. `multiple_results` reports overlap.
+
+### Historical files and cutoffs
+
+For the historical through-2026Q2 counts in E861, pass a separate workspace root to
+`repro/barrick/first_vintage_aisc_census.py`.
 Place `registries/sources/barrick.toml` from revision `08b06594558d635e09efe5183b38a3d6b6ab7431` in that root,
 link the repository's `scripts/` directory, and link only the 18 sources from that registry under
 `corpus_of_input_docs/downloaded/mine_stats/`. Verify their recorded sizes and SHA-256 digests before running.
