@@ -1,0 +1,16 @@
+# FACT (bd-bi9f.13). Historical track-record input only. Append to a private copy of the source registry.
+[[source]]
+file = "Barrick_Q4_2023_Mine_Stats.xlsx"
+kind = "mine_stats"
+quarter = "2023Q4"
+filing_pdf_url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2023/q4/Barrick_Q4_2023_MD-A.pdf"
+filing_pdf_sha256 = "1155d6e369bf897b2430279137b97dd41a2413733d91bf9efdf2df5ea96b833a"
+filing_page = 75
+filing_accession = "0001193125-24-036626"
+path = "2023/q4/Barrick_Q4_2023_Mine_Stats.xlsx"
+retrieved_utc = "2026-12-13T19:27:14Z"
+published_at = "2024-02-14"
+published_at_basis = "INFERENCE: exact workbook URL listed under dated Barrick Quarterly Reports entry 2697, document 7450"
+url_basis = "fetched and verified 2026-12-13"
+bytes = 62_458
+sha256 = "3100a11310da546446cfc7e9bd1a49e7abc2d3b0949e61d9fe2e4ad95347e806"

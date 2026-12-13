@@ -72,6 +72,33 @@ the original registry is still its exact prefix. Keep all transcription files ou
 Look for the page citations under `workbook_comparisons.rows[].basis_citations`. The original Claim keys
 remain unprinted. Historical `--through` runs deliberately skip local PDF evidence.
 
+### Replaying operating guidance against the original FY2023 outcomes
+
+DESIGN (bd-bi9f.13). Keep the M0 registry at 20 workbooks. The 2024 annual workbook gives a later
+comparison for FY2023. To score the original release, add [the historical workbook](2023Q4.toml)
+in a separate data directory. From the repository root, start with the registered workbooks and
+16 MD&A PDFs from 2022Q4 through 2026Q3 under the corpus path below. Use the same PDF readers as
+above, a private absolute `$scratch` path outside Git and `fmine` on PATH.
+
+```sh
+set -e
+replay=$(mktemp -d "${scratch:?}/guidance.XXXXXXXX")
+corpus=corpus_of_input_docs/downloaded/mine_stats
+mkdir -p "$replay/registries/sources" "$replay/registries/transcriptions" "$replay/$corpus"
+cat registries/sources/barrick.toml repro/barrick/2023Q4.toml >> "$replay/registries/sources/barrick.toml"
+ln -s "$PWD/$corpus"/Barrick_Q*.xlsx "$PWD/$corpus"/Barrick_Q*_MD-A.pdf "$replay/$corpus/"
+FMINE_WORKSPACE="$replay" FMINE_FETCH_UA='OpenAI File Downloader, XaiImageApiFetch/1.0' bash repro/barrick/fetch.sh
+python3 -I scripts/oracle/barrick_guidance.py --workspace "$replay" "$replay/registries/transcriptions/barrick.toml"
+fmine track-record --issuer barrick --workspace "$replay" --json
+fmine track-record --issuer barrick --workspace "$replay" --as-of 2026-12-13 --json
+```
+
+FACT (bd-bi9f.13). The 628 ranges include repeated guidance. The 148 FY2023 ranges resolve against
+40 distinct annual cells on the inferred 2024-02-14 publication date. Compare `--as-of 2024-02-13`
+with `--as-of 2024-02-14`. The undated report retains 12 header refusals for copper in millions
+of pounds outside the kt series. The two software readers provide no human review or evidence
+of advance registration.
+
 ### First-registered AISC counts
 
 To reproduce the first-registered AISC counts independently of Rust after fetching the workbooks:
