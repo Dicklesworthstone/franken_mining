@@ -246,7 +246,7 @@ fn checked_document<'a>(
         || document.published_at_basis != registered.published_at_basis
         || !is_date(&document.published_at)
         || row.readers.iter().collect::<BTreeSet<_>>().len() < 2
-        || parse_token(&row.token).map_err(source_error)? != row.value
+        || row.reparse().map_err(source_error)? != row.value
     {
         return Err(source_error(format!(
             "{}: source digest, date, token or two-reader agreement is inconsistent",

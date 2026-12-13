@@ -370,7 +370,7 @@ fn guidance(
     published_at: &str,
     synthetic: bool,
 ) -> Result<(Claim<Accepted>, Claim<GuidanceValue>)> {
-    if parse_token(&a.token).ok() != Some(a.value) {
+    if a.reparse().ok() != Some(a.value) {
         return Err(refusal(
             RefusalCode::SourceCellUnusable208,
             "guidance token and interpreted value disagree",

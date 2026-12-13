@@ -695,6 +695,47 @@ fn one_sided_guidance_preserves_inclusive_boundaries_sources_and_missing_members
 }
 
 #[test]
+fn dollar_guidance_keeps_both_currency_signs_precision_and_units() {
+    use fmine_registry::transcriptions::parse_token_for_unit;
+    let raw = "$3.40 to $3.75";
+    let price = parse_token_for_unit(raw, "usd_per_lb").unwrap();
+    assert_eq!(price, parse_token("3.40 - 3.75").unwrap());
+    assert_ne!(price, parse_token("3.4 - 3.75").unwrap());
+    assert_eq!(
+        parse_token_for_unit("$1,520 to $1,680", "usd_per_oz").unwrap(),
+        parse_token("1520 - 1680").unwrap()
+    );
+    assert!(parse_token(raw).is_err());
+    for unit in ["kt", "koz", "usd_m", "percent"] {
+        assert!(parse_token_for_unit(raw, unit).is_err());
+    }
+    for bad in [
+        "$3 to 4",
+        "3 to $4",
+        "$4 to $3",
+        "$3 to $4 to $5",
+        "$3 to $",
+        "$3. to $4",
+        "$1,00 to $1,200",
+        "$1000,000 to $2,000,000",
+    ] {
+        assert!(parse_token_for_unit(bad, "usd_per_lb").is_err(), "{bad}");
+    }
+    let (mut t, _) = track_record::synthetic_evidence().unwrap();
+    t.agreement.accepted.truncate(1);
+    let a = &mut t.agreement.accepted[0];
+    a.quantity = "guidance_example_mine_aisc_usd_per_lb".into();
+    a.unit = "usd_per_lb".into();
+    a.basis.push_str(";aisc=issuer-reported-per-sold-lb");
+    a.token = raw.into();
+    a.value = price;
+    let report = assess(&t, &[], &[]).unwrap();
+    assert_eq!(report.rows[0].guidance_source.token, raw);
+    t.agreement.accepted[0].token = "$3.4 to $3.75".into();
+    assert!(assess(&t, &[], &[]).is_err());
+}
+
+#[test]
 fn negative_production_thresholds_refuse_while_signed_cost_targets_remain_valid() {
     for token in ["-1", "-2 - 0", "at most -1", ">= -1"] {
         let (mut t, mut cells) = track_record::synthetic_evidence().unwrap();

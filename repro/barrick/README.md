@@ -99,6 +99,18 @@ with `--as-of 2024-02-14`. The undated report retains 12 header refusals for cop
 of pounds outside the kt series. The two software readers provide no human review or evidence
 of advance registration.
 
+To include the two FY2026 examples in E586 and E587, link the registered annual information form
+before the Python step and add `--include-aif` to that step.
+
+```sh
+ln -s "$PWD/corpus_of_input_docs/downloaded/Barrick_AIF_2025.pdf" "$replay/corpus_of_input_docs/downloaded/"
+```
+
+FACT (bd-bi9f.14). The six extra ranges on PDF pages 31–32 (printed pages 30–31) first appear in
+the 2026-02-27 cut. Page 102 records the Lumwana ownership chain and page 153 incorporates the
+MD&A cost reconciliations. North Mara reaffirms earlier guidance. The annual form alone cannot
+supply a missing ownership label for the Lumwana workbook in `guidance completion`.
+
 ### First-registered AISC counts
 
 To reproduce the first-registered AISC counts independently of Rust after fetching the workbooks:

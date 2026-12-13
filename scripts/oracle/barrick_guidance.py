@@ -1,9 +1,10 @@
 """Read dated Barrick MD&A guidance into a new local registry (bd-bi9f.7).
 
-python3 -I scripts/oracle/barrick_guidance.py NEW_REGISTRY [--workspace ROOT]
+python3 -I scripts/oracle/barrick_guidance.py NEW_REGISTRY [--workspace ROOT] [--include-aif]
 Two software extractions, no human sign-off or evidence of advance registration.
-Only site rows with a printed share. Includes NGM components and omits their
-aggregate, unlabelled Hemlo and Lumwana, dashes and the separate AIF.
+The MD&A tables include NGM components and omit their aggregate, unlabelled
+Hemlo and Lumwana, and dashes. --include-aif also reads North Mara and Lumwana
+from FY2025 AIF PDF pages 31 and 32 with operating ownership checked separately.
 FY2023 copper production is in M lbs, outside the kt series. Copper costs
 require a reconciliation labelling the pounds sold as attributable.
 """
@@ -15,7 +16,7 @@ from fractions import Fraction
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from hemlo_ownership import page_texts, write_registry
+from hemlo_ownership import page_texts, registry_parser, write_registry
 
 
 # FACT. One-based PDF pages for operating guidance, gold and copper reconciliations.
@@ -207,8 +208,77 @@ def readings(root, profile):
                                    basis=ownership + definition, period=f"{year}FY", reader=reader, reader_kind="agent")
 
 
+def aif_ranges(text, site):
+    """FACT. E586/E587 give production, COS, cash costs and AISC in that order."""
+    gold = site == "North Mara"
+    if gold:
+        metal, volume, rate, cash = "gold", "ounces", "ounce", "total"
+        amount = r"\$[0-9]{1,3}(?:,[0-9]{3})*"
+        start = "At North Mara, the Company expects its equity share of "
+        aisc = "Barrick expects all-in sustaining costs to be"
+    elif site == "Lumwana":
+        metal, volume, rate, cash = "copper", "tonnes", "pound", "C1"
+        amount = r"\$[0-9]+\.[0-9]{2}"
+        start = "At Lumwana, the Company expects "
+        aisc = "All-in sustaining costs are expected to be in the range of"
+    else:
+        raise ValueError(f"{site}: unsupported AIF paragraph")
+    price = rf"({amount} to {amount}) per {rate}"
+    pattern = (start + rf"2026 {metal} production to be in the range of ([0-9]+ - [0-9]+) thousand {volume}, "
+               rf"[^.]+\. In 2026, Barrick expects cost of sales attributable to {metal} to be in the range of "
+               rf"{price} and {cash} cash costs are expected to be in the range of {price}, [^.]+\. {aisc} {price},")
+    flat = " ".join(text.split())
+    match = re.search(pattern, flat)
+    if (not match or flat.count(f"At {site},") != 1
+            or (gold and re.findall(r"North Mara \([^)]+ basis\)", flat[:match.start()]) != ["North Mara (84% basis)"])):
+        raise ValueError(f"{site}: missing or ambiguous FY2026 AIF guidance")
+    production, sales, cost, sustaining = match.groups()
+    for token in (production, sales, cost, sustaining):
+        lo, hi = re.split(" - | to ", token.replace("$", "").replace(",", ""))
+        if Fraction(lo) > Fraction(hi):
+            raise ValueError(f"{site}: reversed AIF guidance range")
+    return production, cost, sustaining
+
+
+def aif_readings(root, profile):
+    doc, = (d for d in profile["document"] if d["file"] == "Barrick_AIF_2025.pdf")
+    if (doc["kind"] != "aif" or doc["pages"] < 153 or doc["published_at"] != "2026-02-27"
+            or not doc["published_at_basis"].strip()):
+        raise ValueError("expected the dated FY2025 AIF")
+    # FACT. PDF p102 gives the operating ownership chain. PDF p153 incorporates
+    # the MD&A reconciliations whose attributable sold units the table reader checks.
+    for page, phrase in [(102, "Lumwana is owned by LMC, a Zambian registered exploration and mining company "
+                              "and wholly owned subsidiary of Barrick."),
+                         (153, "incorporated by reference and provided on pages 59-67 of the MD&A")]:
+        for reader, text in page_texts(root, profile, doc, page):
+            if " ".join(text.split()).count(phrase) != 1:
+                raise ValueError(f"AIF p{page}: missing operating basis in {reader}")
+    for page, site, basis, volume, unit, cash, label in (
+            (31, "North Mara", "attributable:21/25", "koz", "oz", "tcc", "total cash costs"),
+            (32, "Lumwana", "100%", "kt", "lb", "c1", "C1 cash costs")):
+        for reader, text in page_texts(root, profile, doc, page):
+            tokens = aif_ranges(text, site)
+            columns = ("2026 gold production" if page == 31 else "2026 copper production",
+                       label, "all-in sustaining costs" if page == 31 else "All-in sustaining costs")
+            for metric, col, token in zip(("production", cash, "aisc"), columns, tokens, strict=True):
+                measure = volume if metric == "production" else f"usd_per_{unit}"
+                definition = "" if metric == "production" else f";{metric}=issuer-reported-per-sold-{unit}"
+                stem = site.lower().replace(" ", "_")
+                yield dict(doc=doc["file"], doc_sha256=doc["sha256"], page=page, table=f"At {site},",
+                           row=site, col=col, token=token, quantity=f"guidance_{stem}_{metric}_{measure}",
+                           unit=measure, basis=basis + definition, period="2026FY", reader=reader, reader_kind="agent")
+
+
+def with_aif(root, profile):
+    yield from readings(root, profile)
+    yield from aif_readings(root, profile)
+
+
 if __name__ == "__main__":
     try:
-        write_registry(__doc__, readings)
+        parser = registry_parser(__doc__)
+        parser.add_argument("--include-aif", action="store_true")
+        args = parser.parse_args()
+        write_registry(args, with_aif if args.include_aif else readings)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         raise SystemExit(str(error)) from error

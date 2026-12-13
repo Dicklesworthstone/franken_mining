@@ -488,7 +488,7 @@ fn guidance_claim(
     kind: QuantityKind,
     synthetic: bool,
 ) -> Result<Claim<Quantity>> {
-    if parse_token(&a.token).ok() != Some(a.value) {
+    if a.reparse().ok() != Some(a.value) {
         return Err(refuse(
             RefusalCode::FrozenRecordMutation507,
             format!(

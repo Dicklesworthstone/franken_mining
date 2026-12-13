@@ -212,7 +212,7 @@ pub(super) fn specification(a: &Accepted, name: &str) -> Result<((bool, Rat), St
 }
 
 pub(super) fn limits(a: &Accepted) -> Result<Guidance> {
-    if parse_token(&a.token).map_err(rule_error)? != a.value {
+    if a.reparse().map_err(rule_error)? != a.value {
         return Err(failure(
             RefusalCode::SourceCellUnusable208,
             format!("{} token and parsed value differ", a.locator),

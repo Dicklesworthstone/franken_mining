@@ -129,11 +129,14 @@ def merge(base, additions):
     return base + "".join(new).encode()
 
 
-def write_registry(description, read):
+def registry_parser(description):
     parser = argparse.ArgumentParser(description=description)
     parser.add_argument("output", type=Path)
     parser.add_argument("--workspace", type=Path, default=Path(__file__).resolve().parents[2])
-    args = parser.parse_args()
+    return parser
+
+
+def write_registry(args, read):
     root = args.workspace
     profile = tomllib.loads((root / "registries/sources/barrick.toml").read_text(encoding="utf-8"))
     current = root / "registries/transcriptions/barrick.toml"
@@ -151,6 +154,6 @@ def write_registry(description, read):
 
 if __name__ == "__main__":
     try:
-        write_registry(__doc__, readings)
+        write_registry(registry_parser(__doc__).parse_args(), readings)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         raise SystemExit(str(error)) from error

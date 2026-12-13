@@ -127,7 +127,7 @@ fn checked_document<'a>(
         || !is_date(&doc.published_at)
         || doc.published_at_basis.trim().is_empty()
         || a.readers.iter().collect::<BTreeSet<_>>().len() < 2
-        || parse_token(&a.token).map_err(|e| e.to_string())? != a.value
+        || a.reparse()? != a.value
     {
         return Err(
             "document hash, publication evidence, reader agreement or parsed token mismatch".into(),

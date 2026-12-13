@@ -90,7 +90,7 @@ pub struct Decimal {
 pub enum Token {
     /// One number.
     Point(Decimal),
-    /// A range `lo - hi` (a spaced hyphen or an en dash), with `lo ≤ hi`.
+    /// A range with `lo ≤ hi`, preserving each endpoint's printed scale.
     Range(Decimal, Decimal),
     /// An inclusive upper bound, without an implied lower bound or probability.
     AtMost(Decimal),
@@ -122,26 +122,16 @@ fn parse_number(s: &str) -> Result<Decimal, String> {
         } else {
             (false, s)
         };
-    let (int, frac) = match body.split_once('.') {
-        Some((i, f)) => (i, Some(f)),
-        None => (body, None),
-    };
-    let groups: Vec<&str> = int.split(',').collect();
+    let (int, frac) = body.split_once('.').unwrap_or((body, ""));
+    let mut groups = int.split(',');
+    let first = groups.next().unwrap_or_default();
     let digits = |g: &str| !g.is_empty() && g.bytes().all(|c| c.is_ascii_digit());
-    let grouped = match groups.as_slice() {
-        [] => false,
-        [one] => digits(one),
-        [first, rest @ ..] => {
-            digits(first) && first.len() <= 3 && rest.iter().all(|g| digits(g) && g.len() == 3)
-        }
-    };
-    if !grouped {
+    if !digits(first) || !groups.all(|g| first.len() <= 3 && g.len() == 3 && digits(g)) {
         return Err("not a number (digits, thousands commas, one decimal point, sign)".to_string());
     }
     if int.len() > 1 && int.starts_with('0') {
         return Err("a leading zero".to_string());
     }
-    let frac = frac.unwrap_or("");
     if body.contains('.') && !digits(frac) {
         return Err("no digits after the decimal point".to_string());
     }
@@ -168,35 +158,33 @@ fn parse_number(s: &str) -> Result<Decimal, String> {
 /// The reason names no value, so it can be logged.
 pub fn parse_token(token: &str) -> Result<Token, String> {
     let token = token.trim();
-    if let Some(value) = token
-        .strip_prefix("<=")
-        .or_else(|| token.strip_prefix('≤'))
-        .or_else(|| token.strip_prefix("at most "))
-    {
-        return parse_number(value).map(Token::AtMost);
+    for prefix in ["<=", "≤", "at most "] {
+        if let Some(value) = token.strip_prefix(prefix) {
+            return parse_number(value).map(Token::AtMost);
+        }
     }
-    if let Some(value) = token
-        .strip_prefix(">=")
-        .or_else(|| token.strip_prefix('≥'))
-        .or_else(|| token.strip_prefix("at least "))
-    {
-        return parse_number(value).map(Token::AtLeast);
+    for prefix in [">=", "≥", "at least "] {
+        if let Some(value) = token.strip_prefix(prefix) {
+            return parse_number(value).map(Token::AtLeast);
+        }
     }
     let range = token
         .split_once(" - ")
         .or_else(|| token.split_once('\u{2013}'));
     match range {
-        Some((lo, hi)) => {
-            let (lo, hi) = (parse_number(lo)?, parse_number(hi)?);
-            match compare(lo, hi) {
-                Some(std::cmp::Ordering::Greater) => {
-                    Err("a range whose low end exceeds its high end".to_string())
-                }
-                Some(_) => Ok(Token::Range(lo, hi)),
-                None => Err("too many digits".to_string()),
-            }
-        }
+        Some((lo, hi)) => parse_range(lo, hi),
         None => parse_number(token).map(Token::Point),
+    }
+}
+
+fn parse_range(lo: &str, hi: &str) -> Result<Token, String> {
+    let (lo, hi) = (parse_number(lo)?, parse_number(hi)?);
+    match compare(lo, hi) {
+        Some(std::cmp::Ordering::Greater) => {
+            Err("a range whose low end exceeds its high end".into())
+        }
+        Some(_) => Ok(Token::Range(lo, hi)),
+        None => Err("too many digits".into()),
     }
 }
 
@@ -206,7 +194,10 @@ pub fn parse_token_for_unit(token: &str, unit: &str) -> Result<Token, String> {
         return parse_number(value.trim_end()).map(Token::Point);
     }
     match (unit, token.trim().strip_prefix('$')) {
-        ("usd_per_oz" | "usd_per_lb", Some(price)) => parse_number(price).map(Token::Point),
+        ("usd_per_oz" | "usd_per_lb", Some(price)) => match price.split_once(" to $") {
+            Some((lo, hi)) => parse_range(lo, hi),
+            None => parse_number(price).map(Token::Point),
+        },
         _ => parse_token(token),
     }
 }
@@ -672,6 +663,13 @@ pub struct Accepted {
     pub period: String,
     /// Sorted.
     pub readers: Vec<String>,
+}
+
+impl Accepted {
+    /// Recheck the exact token under the same unit rules used at ingestion.
+    pub fn reparse(&self) -> Result<Token, String> {
+        parse_token_for_unit(&self.token, &self.unit)
+    }
 }
 
 /// Readers who entered one locator differently: the fields that differ, by name (never their values).

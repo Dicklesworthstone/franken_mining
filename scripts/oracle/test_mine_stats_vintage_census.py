@@ -96,6 +96,40 @@ class OperatingOwnershipTest(unittest.TestCase):
 
 
 class OperatingGuidanceTest(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("FMINE_REAL_FILES") == "1", "needs the FY2025 AIF and MD&A")
+    def test_aif_minimum_sites_keep_dollar_ranges_and_original_page_numbers(self):
+        root = Path(__file__).resolve().parents[2]
+        profile = tomllib.loads((root / "registries/sources/barrick.toml").read_text())
+        pairs = {}
+        for r in guidance.aif_readings(root, profile):
+            pairs.setdefault(r["quantity"], []).append(r)
+        self.assertEqual(len(pairs), 6)
+        for a, b in pairs.values():
+            self.assertEqual({a["reader"], b["reader"]}, {"poppler_layout", "mupdf_text"})
+            self.assertEqual(dict(a, reader=b["reader"]), b)
+            self.assertEqual((a["reader_kind"], a["period"]), ("agent", "2026FY"))
+        # FACT. E586 and E587 use printed pages 31 and 30, one behind PDF page numbers.
+        for key, page, token, basis in (
+                ("north_mara_production_koz", 31, "200 - 230", "attributable:21/25"),
+                ("north_mara_aisc_usd_per_oz", 31, "$1,520 to $1,680", "attributable:21/25"),
+                ("lumwana_aisc_usd_per_lb", 32, "$3.40 to $3.75", "100%")):
+            row = pairs["guidance_" + key][0]
+            self.assertEqual((row["page"], row["token"], row["basis"].split(";")[0]), (page, token, basis))
+
+    def test_aif_sentence_cannot_borrow_another_sites_or_years_rates(self):
+        text = ("North Mara (84% basis) At North Mara, the Company expects its equity share of 2026 gold "
+                "production to be in the range of 42 - 55 thousand ounces, as planned. In 2026, Barrick expects "
+                "cost of sales attributable to gold to be in the range of $1,100 to $1,200 per ounce and "
+                "total cash costs are expected to be in the range of $930 to $940 per ounce, higher. "
+                "Barrick expects all-in sustaining costs to be $1,000 to $1,040 per ounce, higher.")
+        self.assertEqual(guidance.aif_ranges(text, "North Mara")[-1], "$1,000 to $1,040")
+        for bad in (text * 2, text.replace("84%", "80%"), "North Mara (80% basis) " + text,
+                    text.replace("2026", "2024"),
+                    text.replace("per ounce", "per pound"), text.replace("to $1,040", "to $940"),
+                    text.replace("Barrick expects all-in", "At Another Mine, Barrick expects all-in")):
+            with self.assertRaises(ValueError):
+                guidance.aif_ranges(bad, "North Mara")
+
     @unittest.skipUnless(os.environ.get("FMINE_REAL_FILES") == "1", "needs registered MD&As, Poppler and MuPDF")
     def test_registered_tables_keep_every_supported_site_and_vintage(self):
         root = Path(__file__).resolve().parents[2]

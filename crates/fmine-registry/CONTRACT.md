@@ -194,7 +194,8 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   the same quantity), `unit`, `basis`, `period`, `reader` (a role id, never a name); one entry per reader and
   locator, and per reader, document and quantity. `parse_token` reads "(708)" as −708, "6.7" as 67 at scale 1
   (step 0.1), "1,423" as 1423, and "200 - 230" or "200–230" as a range. Price entries with `usd_per_oz` or
-  `usd_per_lb` also admit dollar-prefixed points and retain the exact printed token. Inclusive one-sided tokens
+  `usd_per_lb` also admit dollar-prefixed points and ranges such as "$3.40 to $3.75" with both signs.
+  `Accepted::reparse` applies these same unit rules to the exact printed token. Inclusive one-sided tokens
   `<=`, `≤`, `at most`, `>=`, `≥` and `at least` retain the exact decimal and their direction as
   `AtMost` or `AtLeast`; they never become a point or a finite interval. Strict inequalities and qualified
   estimates remain unsupported. A dash, "n/a" or bad grouping refuses
