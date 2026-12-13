@@ -601,6 +601,7 @@ fn appearance(
     release: &str,
     cells: Vec<KeyedCell>,
     reason: Option<String>,
+    statuses: &[SubjectStatus],
 ) -> OutcomeAssessment {
     let mut out = OutcomeAssessment {
         kind: kind.into(),
@@ -610,6 +611,9 @@ fn appearance(
         score: None,
         reason,
     };
+    if out.reason.is_none() && out.source_claims.len() == 1 {
+        out.reason = status_reason(statuses, &g.value.key.subject, g.value.key.year);
+    }
     if out.reason.is_some() {
         return out;
     }
@@ -809,8 +813,7 @@ pub fn assess(input: TrackRecordInput<'_>) -> Result<TrackRecordReport> {
                 (&a.key, &a.locator, a.claim.claim_id).cmp(&(&b.key, &b.locator, b.claim.claim_id))
             });
         }
-        // Publication dates for outcome workbooks are not independently registered. Requiring guidance
-        // before the annual period closes is conservative and does not mistake retrieval for publication.
+        // Timing applies to every vintage. Status evidence qualifies only an observed appearance.
         let reason = if doc.published_at >= format!("{year:04}-12-31") {
             Some(
                 "guidance was not published before the annual period closed; no prospective score"
@@ -819,7 +822,7 @@ pub fn assess(input: TrackRecordInput<'_>) -> Result<TrackRecordReport> {
         } else if input.as_of <= format!("{year:04}-12-31").as_str() {
             Some("annual outcome is not yet due at this as-of cut".into())
         } else {
-            status_reason(input.statuses, &subject, year)
+            None
         };
         let original = appearance(
             &g,
@@ -827,22 +830,16 @@ pub fn assess(input: TrackRecordInput<'_>) -> Result<TrackRecordReport> {
             &original_release,
             by_release.remove(&original_release).unwrap_or_default(),
             reason.clone(),
+            input.statuses,
         );
+        let kind = if original.outcome.is_some() {
+            "later_comparative"
+        } else {
+            "resolved_on_comparative_vintage"
+        };
         let later = by_release
             .into_iter()
-            .map(|(release, cells)| {
-                appearance(
-                    &g,
-                    if original.outcome.is_some() {
-                        "later_comparative"
-                    } else {
-                        "resolved_on_comparative_vintage"
-                    },
-                    &release,
-                    cells,
-                    reason.clone(),
-                )
-            })
+            .map(|(q, cells)| appearance(&g, kind, &q, cells, reason.clone(), input.statuses))
             .collect();
         rows.push(TrackRecordRow {
             site: subject,

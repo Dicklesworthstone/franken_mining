@@ -420,6 +420,37 @@ fn unchanged_target_on_a_new_basis_starts_a_series_before_a_true_reaffirmation()
 }
 
 #[test]
+fn missing_annual_appearance_does_not_reveal_later_status_evidence() {
+    let (t, cells) = track_record::synthetic_evidence().unwrap();
+    let status = SubjectStatus::from_date(
+        "Example Mine",
+        StatusKind::Disposed,
+        (2030, 12, 1),
+        "evidence from a later filing",
+    );
+    let reference = assess(&t, &[], &[]).unwrap();
+    let unseen = assess(&t, &[], std::slice::from_ref(&status)).unwrap();
+    assert_eq!(unseen.digest, reference.digest);
+    let comparative: Vec<_> = cells
+        .into_iter()
+        .filter(|c| c.key.reporting_vintage.release != "2030Q4")
+        .collect();
+    let r = assess(&t, &comparative, &[status]).unwrap();
+    let row = r.rows.iter().find(|r| r.site == "Example Mine").unwrap();
+    assert!(row.original.source_claims.is_empty());
+    assert!(row.original.reason.as_ref().unwrap().contains("absent"));
+    assert!(row.original.outcome.is_none());
+    assert!(
+        row.later[0]
+            .reason
+            .as_ref()
+            .unwrap()
+            .contains("later filing")
+    );
+    assert!(row.later[0].outcome.is_none());
+}
+
+#[test]
 fn unusable_original_and_status_overlap_never_resolve_on_a_later_number() {
     let (t, mut cells) = track_record::synthetic_evidence().unwrap();
     cells[0] = rebind(&cells[0], PublicValue::Missing);
