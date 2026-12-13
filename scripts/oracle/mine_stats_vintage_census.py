@@ -1,13 +1,15 @@
 # FACT: The input is the independent openpyxl read from mine_stats_extract3.py (W1).
-# Usage: python3 -B scripts/oracle/mine_stats_vintage_census.py PROFILE WORKBOOK_DIR EXTRACT ASSURANCE
+# Usage: mine_stats_vintage_census.py PROFILE WORKBOOK_DIR EXTRACT [ASSURANCE] [--site-quarters PATH]
 # EXTRACT must come from the same registered Mine Stats workbooks as ASSURANCE.
 """Check Mine Stats Claim values and the first-to-later ledger against the workbooks."""
 
 import argparse
+import hashlib
 import json
+import re
 import tomllib
 from collections import Counter, defaultdict
-from decimal import Decimal
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 
 from formats import read_displayed
@@ -150,6 +152,11 @@ def receipt_pairs(ledger, sources, claims):
             if (source != (ref["sha256"], ref["release"]) or not cell
                     or not ref.get("claim_id") or ref["claim_id"] != cell["claim_id"]):
                 raise ValueError(f"invalid citation {ref}")
+            if (entry["subject"], entry["period"]) != (cell["subject"], cell["period"]):
+                raise ValueError(f"incorrect vintage subject or period for {ref['at']}")
+        # The later Claim carries the current line spelling after a label migration.
+        if entry["metric"] != claims[later["at"]]["line"]:
+            raise ValueError(f"incorrect vintage metric for {later['at']}")
         pair = first["at"], later["at"]
         if pair in pairs:
             raise ValueError(f"duplicate receipt pair {pair}")
@@ -176,78 +183,158 @@ def receipt_pairs(ledger, sources, claims):
     return pairs
 
 
-def check_claims(rows, payload, profile, sources, displayed):
+def independent_cells(rows, profile, sources, stored):
     aliases = {row["label"]: row["subject"] for row in profile["share"] if "label" in row}
     # DESIGN (bd-272.4). The gold registry omits copper sites. Require a named
     # detail column in the same W1 release before admitting an unlisted site.
     scopes = {s["name"]: s.get("kind", "site") for s in profile["subject"]}
     scopes.update({"Total Gold": "company", "Total Copper": "company"})
     details = {(r["file"], r["site"]) for r in rows if r.get("view") == "minestats"}
-    site_quarters = Counter(numeric=0, display_refused=0)
+    cells = {}
+    population = {}
+    for row in rows:
+        at = locator(row)
+        if at in cells:
+            raise ValueError(f"duplicate independent locator {at}")
+        subject = aliases.get(row["site"], row["site"])
+        scope = scopes.get(subject)
+        if scope is None and (row["file"], row["site"]) in details:
+            scope = "site"
+        if not scope:
+            raise ValueError(f"unknown independent scope for {at}")
+        sha256, vintage = sources[at.split(":", 1)[0]]
+        if release(row) != vintage:
+            raise ValueError(f"incorrect independent release for {at}")
+        raw = row["value"]
+        numeric = type(raw) in (int, float)
+        if (numeric != (at in stored) or (numeric and float(stored[at]) != raw)
+                or (not numeric and raw is not None and not isinstance(raw, str))):
+            raise ValueError(f"independent reads disagree for {at}")
+        status = numeric_status(row, profile["subject_status"])
+        cells[at] = subject, scope, status, sha256, vintage
+        if scope != "site" or row["period"][4:] not in ("Q1", "Q2", "Q3", "Q4"):
+            continue
+        if status == "withheld":
+            category = "not_published"
+        elif status == "disposed" and raw == 0:
+            category = "post_disposal_zero"
+        else:
+            category = "numeric" if numeric else "placeholder"
+        population[at] = [category, subject, row["period"], raw]
+    return cells, population
+
+
+def site_quarters(population, displayed, path, comparing):
+    data = json.dumps(population, sort_keys=True, ensure_ascii=False, allow_nan=False,
+                      separators=(",", ":")).encode()
+    if path is not None:
+        if comparing:
+            if path.read_bytes() != data:
+                raise ValueError(f"independent site-quarter population differs from {path}")
+        else:
+            with path.open("xb") as output:
+                output.write(data)
+    counts = Counter(row[0] for row in population.values())
+    refused = sum(row[0] == "numeric" and displayed[at][0] == "refused"
+                  for at, row in population.items())
+    print("mine_stats_site_quarters=" + json.dumps(
+        {"display_refused": refused, "numeric": counts.pop("numeric", 0)}, sort_keys=True))
+    print("mine_stats_exclusions=" + json.dumps(counts, sort_keys=True))
+    print("mine_stats_population_sha256=" + hashlib.sha256(data).hexdigest())
+
+
+def same_decimal(actual, expected):
+    if not isinstance(actual, str) or not re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?(?:[Ee][+-]?[0-9]+)?", actual):
+        return False
+    try:
+        return Decimal(actual) == Decimal(expected)
+    except InvalidOperation:
+        return False
+
+
+def check_claims(rows, payload, cells, stored, displayed, aisc_files):
     claims = payload["public_claims"]["cells"]
     by_locator = {claim["at"]: claim for claim in claims}
-    if len(by_locator) != len(claims) or len({claim["claim_id"] for claim in claims}) != len(claims):
-        raise ValueError("duplicate Claim locator or identifier")
-    mine_claims = {at for at in by_locator if at.split(":", 1)[0] in sources}
-    if mine_claims != {locator(row) for row in rows}:
-        raise ValueError("Mine Stats Claim locators differ from the independent extraction")
+    ids = {claim.get("claim_id") for claim in claims}
+    if (len(by_locator) != len(claims) or len(ids) != len(claims)
+            or not all(isinstance(i, str) and i.strip() for i in ids)):
+        raise ValueError("duplicate Claim locator or missing or duplicate identifier")
+    mine_claims = {at for at in by_locator if at.split(":", 1)[0] not in aisc_files}
+    errors = []
+
+    def difference(reason, at, sha256, expected, actual):
+        errors.append(f"{reason} for {at}")
+        print(json.dumps({"stage": "mine_stats_claim_difference", "reason": reason,
+                          "at": at, "sha256": sha256, "expected": expected, "actual": actual},
+                         ensure_ascii=False))
+
+    for at in sorted(mine_claims - cells.keys()):
+        claim = by_locator[at]
+        difference("extra Claim", at, claim.get("sha256"), None, claim.get("value"))
     kinds = Counter()
     display_counts = Counter()
     display_mismatches = 0
     for row in rows:
         at = locator(row)
-        claim = by_locator[at]
-        subject = aliases.get(row["site"], row["site"])
-        sha256, vintage = sources[at.split(":", 1)[0]]
-        scope = scopes.get(subject)
-        if scope is None and (row["file"], row["site"]) in details:
-            scope = "site"
-        actual_scope = claim.get("scope")
-        if not scope or not isinstance(actual_scope, dict) or actual_scope.get("kind") != scope:
-            raise ValueError(f"incorrect Claim scope for {at}: expected {scope}, got {actual_scope}")
-        if (claim["subject"], claim["period"], claim["vintage"], claim["sha256"]) != (
-            subject, row["period"], vintage, sha256
-        ) or not all(claim[key] for key in ("ownership_basis", "unit", "line")):
-            raise ValueError(f"incorrect Claim key for {at}")
-        value = claim["value"]
+        subject, scope, status, sha256, vintage = cells[at]
         raw = row["value"]
-        status = numeric_status(row, profile["subject_status"])
         if raw is None:
-            matches = value["kind"] == "missing"
+            expected = {"kind": "missing"}
         elif isinstance(raw, str):
-            kind = "nil" if raw.strip() == "—" else "not_applicable"
-            matches = value["kind"] == kind and value["token"] == raw
+            expected = ({"kind": "nil", "reason": "unknown", "token": raw} if raw.strip() == "—"
+                        else {"kind": "not_applicable", "token": raw})
         elif raw == 0 and status:
-            matches = value["kind"] == "nil" and value["reason"] == status and Decimal(value["token"]) == 0
+            expected = {"kind": "nil", "reason": status, "token": stored[at]}
         else:
-            flag = "after_disposal" if status == "disposed" else status
-            matches = value["kind"] == "number" and float(value["stored"]) == raw and value["under_status"] == flag
-        if not matches:
-            raise ValueError(f"incorrect Claim value for {at}: workbook {raw!r}, receipt {value}")
-        if value["kind"] == "number":
-            if at not in displayed:
-                raise ValueError(f"independent display read missing for numeric Claim {at}")
             kind, text = displayed[at]
-            if (scope == "site" and row["period"][4:] in ("Q1", "Q2", "Q3", "Q4")
-                    and status != "withheld"):
-                site_quarters["numeric"] += 1
-                site_quarters["display_refused"] += int(kind == "refused")
-            expected = {"displayed": text, "display_refusal": None}
-            if kind == "refused":
-                expected = {"displayed": None, "display_refusal": text.removeprefix("REFUSED:")}
-            actual = {key: value[key] for key in expected if key in value}
+            expected = {"kind": "number", "stored": stored[at],
+                        "under_status": "after_disposal" if status == "disposed" else status,
+                        "displayed": None if kind == "refused" else text,
+                        "display_refusal": text.removeprefix("REFUSED:") if kind == "refused" else None}
+        if at not in by_locator:
+            difference("missing Claim", at, sha256, expected, None)
+            continue
+        claim = by_locator[at]
+        actual_scope = claim.get("scope")
+        if not isinstance(actual_scope, dict) or actual_scope.get("kind") != scope:
+            difference("incorrect Claim scope", at, sha256, scope, actual_scope)
+        key = {"issuer": "barrick", "subject": subject, "period": row["period"],
+               "vintage": vintage, "sha256": sha256}
+        if any(claim.get(k) != v for k, v in key.items()):
+            difference("incorrect Claim key", at, sha256, key, {k: claim.get(k) for k in key})
+        for field in ("ownership_basis", "unit", "line"):
+            if not claim.get(field):
+                difference(f"missing Claim {field}", at, sha256, "required", claim.get(field))
+        value = claim.get("value")
+        if not isinstance(value, dict):
+            difference("incorrect Claim value", at, sha256, expected, value)
+            continue
+        # W1 reads binary floats. The stored comparison uses the exact OOXML decimal.
+        matches = value.get("kind") == expected["kind"]
+        if expected["kind"] == "number":
+            matches = (matches and same_decimal(value.get("stored"), expected["stored"])
+                       and "under_status" in value and value["under_status"] == expected["under_status"])
+            shown = {k: expected[k] for k in ("displayed", "display_refusal")}
+            actual = {k: value[k] for k in shown if k in value}
             display_counts[kind] += 1
-            if actual != expected:
+            if actual != shown:
                 display_mismatches += 1
-                difference = {
+                print(json.dumps({
                     "stage": "mine_stats_display_difference",
                     "at": at,
                     "sha256": sha256,
-                    "expected": expected,
+                    "expected": shown,
                     "actual": actual,
-                }
-                print(json.dumps(difference, ensure_ascii=False))
-        kinds[value["kind"]] += 1
+                }, ensure_ascii=False))
+        elif raw == 0 and status:
+            matches = (matches and value.get("reason") == status
+                       and same_decimal(value.get("token"), expected["token"]))
+        else:
+            matches = value == expected
+        if not matches:
+            difference("incorrect Claim value", at, sha256, expected, value)
+        else:
+            kinds[expected["kind"]] += 1
     display_summary = {
         "checked": sum(display_counts.values()),
         "shown": display_counts["shown"],
@@ -256,7 +343,9 @@ def check_claims(rows, payload, profile, sources, displayed):
         "mismatched": display_mismatches,
     }
     print("mine_stats_display=" + json.dumps(display_summary, sort_keys=True))
-    print("mine_stats_site_quarters=" + json.dumps(site_quarters, sort_keys=True))
+    if errors:
+        raise ValueError(f"{errors[0]} ({len(errors)} Claim differences, "
+                         f"{display_mismatches} additional display differences)")
     if display_mismatches:
         raise SystemExit(1)
     operands = 0
@@ -274,36 +363,64 @@ def check_claims(rows, payload, profile, sources, displayed):
     return by_locator
 
 
+def check_sources(payload, profile, through):
+    last = max(r["quarter"] for r in profile["source"] if r["kind"] == "mine_stats")
+    if (last if payload["through"] is None else payload["through"]) != through:
+        raise ValueError("receipt cutoff differs from the independent extraction")
+    expected = {r["file"]: (r["kind"], r["quarter"], r["sha256"], r["bytes"])
+                for r in profile["source"] if r["quarter"] <= through}
+    actual = {r["file"]: (r["kind"], r["quarter"], r["sha256"], r["bytes"]["v"])
+              for r in payload["sources"]}
+    if len(actual) != len(payload["sources"]) or actual != expected:
+        raise ValueError("receipt sources differ from the registered workbook set")
+    return {file for file, row in expected.items() if row[0] == "aisc_reconciliation"}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for name in ("profile", "workbook_dir", "extract", "assurance"):
+    for name in ("profile", "workbook_dir", "extract"):
         parser.add_argument(name, type=Path)
+    parser.add_argument("assurance", type=Path, nargs="?")
+    parser.add_argument("--site-quarters", type=Path,
+                        help="create a new population file without ASSURANCE, or verify it before comparison")
     args = parser.parse_args()
+    if not args.assurance and not args.site_quarters:
+        parser.error("provide ASSURANCE or --site-quarters")
     profile = tomllib.loads(args.profile.read_text(encoding="utf-8"))
-    receipt = read_json(args.assurance)
-    if receipt["exit_code"] != 0 or receipt["payload"]["issuer"] != "barrick":
-        raise SystemExit("expected a successful Barrick assurance receipt")
-    payload = receipt["payload"]
+    rows = read_json(args.extract)
+    through = max((release(r) for r in rows), default="")
     sources = {}
     displayed = {}
+    stored = {}
     for source in profile["source"]:
         quarter = source["quarter"]
-        if source["kind"] != "mine_stats" or (payload["through"] and quarter > payload["through"]):
+        if source["kind"] != "mine_stats" or quarter > through:
             continue
         file = source["file"]
         cells = {}
+        raw = {}
         workbook = args.workbook_dir / file
-        result = read_displayed(workbook, False, cells)
+        result = read_displayed(workbook, False, cells, stored=raw)
         if result["sha256"] != source["sha256"] or workbook.stat().st_size != source["bytes"]:
             raise SystemExit(f"unregistered bytes for {workbook}")
         sources[file] = source["sha256"], quarter
         displayed.update({f"{file}:{sheet}!{cell}": value for (sheet, cell), value in cells.items()})
-    rows = read_json(args.extract)
+        stored.update({f"{file}:{sheet}!{cell}": value for (sheet, cell), value in raw.items()})
     if not sources or {locator(row).split(":", 1)[0] for row in rows} != set(sources):
         raise SystemExit("independent extraction does not cover the registered file set")
-    ledger = payload["cross_vintage_ledger"]["mine_stats"]
+    cells, population = independent_cells(rows, profile, sources, stored)
+    site_quarters(population, displayed, args.site_quarters, args.assurance is not None)
+    if not args.assurance:
+        return
     expected = expected_pairs(rows, profile, displayed)
-    claims = check_claims(rows, payload, profile, sources, displayed)
+    receipt = read_json(args.assurance)
+    if (type(receipt["exit_code"]) is not int or receipt["exit_code"] != 0
+            or receipt["payload"]["issuer"] != "barrick"):
+        raise SystemExit("expected a successful Barrick assurance receipt")
+    payload = receipt["payload"]
+    ledger = payload["cross_vintage_ledger"]["mine_stats"]
+    aisc_files = check_sources(payload, profile, through)
+    claims = check_claims(rows, payload, cells, stored, displayed, aisc_files)
     actual = receipt_pairs(ledger, sources, claims)
     missing = expected.keys() - actual.keys()
     extra = actual.keys() - expected.keys()
@@ -335,4 +452,7 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (ValueError, OSError, KeyError, TypeError) as error:
+        raise SystemExit(str(error)) from error

@@ -41,7 +41,7 @@ Output: per file {"file","sha256","shown","token","refused","displayed_digest"},
 precedes each file line.
 usage: python3 -I formats.py [--displayed [--cells]] <file.xlsx>...
 """
-import hashlib, json, math, os, posixpath, re, sys, zipfile
+import hashlib, io, json, math, os, posixpath, re, sys, zipfile
 from decimal import ROUND_HALF_UP, Context, Decimal, InvalidOperation, localcontext
 from xml.etree import ElementTree as ET
 
@@ -335,11 +335,11 @@ def row_col(ref):
     return int(m.group(2)), col
 
 
-def read_displayed(path, cells_out, into=None):
-    """The file line; with `into` (a dict), also each numeric cell's (kind, text) by (sheet, cell)."""
+def read_displayed(path, cells_out, into=None, *, stored=None):
+    """Optionally collect (kind, display) in into and exact numeric text in stored, keyed by (sheet, cell)."""
     with open(path, "rb") as fh:
         data = fh.read()
-    z = zipfile.ZipFile(path)
+    z = zipfile.ZipFile(io.BytesIO(data))
     names = set(z.namelist())
     rels = workbook_relationships(z)
     styles = styles_of(z, names, rels.values(), layout=True)
@@ -383,6 +383,8 @@ def read_displayed(path, cells_out, into=None):
             kinds[kind] += 1
             if into is not None:
                 into[(sh.get("name"), ref)] = (kind, shown)
+            if stored is not None:
+                stored[(sh.get("name"), ref)] = text
             listing.append("%s\t%s\t%s\n" % (sh.get("name"), ref, shown))
             if cells_out:
                 print(json.dumps({"file": name, "sheet": sh.get("name"), "cell": ref, "raw": text,

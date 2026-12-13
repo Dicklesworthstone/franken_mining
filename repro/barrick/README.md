@@ -80,18 +80,27 @@ wb=corpus_of_input_docs/downloaded/mine_stats
 python3 -I scripts/oracle/mine_stats_extract3.py "$scratch/extract.json" \
   "$wb"/Barrick_Q[1-4]_2024_Mine_Stats.xlsx "$wb"/Barrick_Q[1-4]_2025_Mine_Stats.xlsx \
   "$wb"/Barrick_Q[1-3]_2026_Mine_Stats.xlsx
+python3 -B scripts/oracle/mine_stats_vintage_census.py registries/sources/barrick.toml \
+  "$wb" "$scratch/extract.json" --site-quarters "$scratch/sites.json"
 cargo run -q -p fmine-cli -- assure public --issuer barrick --through 2026Q3 --json > "$scratch/assurance.json"
 python3 -B scripts/oracle/mine_stats_vintage_census.py registries/sources/barrick.toml \
-  "$wb" "$scratch/extract.json" "$scratch/assurance.json"
+  "$wb" "$scratch/extract.json" "$scratch/assurance.json" --site-quarters "$scratch/sites.json"
 ```
 
 For the historical Q2 comparison, use `--through 2026Q2` and limit the 2026 extractor inputs to `Q[12]`.
 
-The checker compares each numeric Mine Stats Claim's exact displayed text or display refusal with the
-independent workbook read. `mine_stats_display` gives the checked count and the numbers displayed,
-formatted as tokens, or refused. A difference names the cell, workbook hash, and both values, then the
-command exits nonzero after reporting all display differences. These counts cover all admitted Mine Stats
-numeric Claims in the selected releases. The narrower numeric site-quarter denominator has its own gate.
+DESIGN (bd-272.7). The first census creates a new file and prints its SHA-256 before assurance runs.
+Keep that digest with the independent read. Each workbook, sheet and cell locator maps to
+`[category, site, physical period, W1 value]`. Only `numeric` enters the site-quarter denominator.
+The file also names every `placeholder`, `post_disposal_zero` and `not_published` cell, including
+numbers the issuer printed in a withheld period. Both years of comparison columns are in scope.
+The second census checks the file byte for byte before opening the receipt. Omitting `--site-quarters`
+on a comparison computes the population in memory without verifying an earlier copy.
+
+The checker compares each numeric Mine Stats Claim with the stored OOXML decimal and the independent
+displayed text or refusal. It reports missing, extra and unequal cells by locator before failing.
+`mine_stats_display` counts numeric comparisons across all scopes and periods. The narrower
+`mine_stats_site_quarters` count is independent of receipt contents. Neither count scores identities.
 
 For the historical through-2026Q2 counts in E861, pass a separate workspace root as the script's argument.
 Place `registries/sources/barrick.toml` from revision `08b06594558d635e09efe5183b38a3d6b6ab7431` in that root,
