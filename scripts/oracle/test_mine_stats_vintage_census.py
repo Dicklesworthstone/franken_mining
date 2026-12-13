@@ -1,12 +1,15 @@
 import io
 import json
+import os
 import tomllib
 import unittest
 from collections import Counter
 from contextlib import redirect_stdout
 from decimal import Decimal
 from fractions import Fraction
+from pathlib import Path
 
+import barrick_guidance as guidance
 import hemlo_ownership as hemlo
 from mine_stats_census import Op
 from mine_stats_extract3 import detail_metal
@@ -90,6 +93,99 @@ class OperatingOwnershipTest(unittest.TestCase):
         for change in (dict(page=2), dict(reader_kind="human"), dict(token="101%"), dict(quantity="other")):
             with self.assertRaises(ValueError):
                 hemlo.merge(paired, [dict(a, **change)])
+
+
+class OperatingGuidanceTest(unittest.TestCase):
+    @unittest.skipUnless(os.environ.get("FMINE_REAL_FILES") == "1", "needs registered MD&As, Poppler and MuPDF")
+    def test_six_registered_tables_keep_every_supported_site_and_vintage(self):
+        root = Path(__file__).resolve().parents[2]
+        profile = tomllib.loads((root / "registries/sources/barrick.toml").read_text())
+        base = b'schema = "fmine.transcriptions.v2"\nissuer = "barrick"\n'
+        rows = tomllib.loads(hemlo.merge(base, guidance.readings(root, profile)).decode())["entry"]
+        # FACT. The six operating tables in PAGES have 14 percentage-labelled
+        # sites each. Four exclude Loulo-Gounkoto and the last excludes Tongon.
+        self.assertEqual(Counter(r["period"] for r in rows),
+                         {"2024FY": 14 * 3 * 2, "2025FY": 4 * 13 * 3 * 2, "2026FY": 13 * 3 * 2})
+        self.assertEqual(len({r["doc"] for r in rows}), 6)
+        pairs = {}
+        for row in rows:
+            pairs.setdefault((row["doc"], row["quantity"]), []).append(row)
+        self.assertEqual(len(pairs), 237)
+        for a, b in pairs.values():
+            self.assertEqual({a["reader"], b["reader"]}, {"poppler_layout", "mupdf_text"})
+            self.assertEqual(dict(a, reader=b["reader"]), b)
+            self.assertEqual(a["reader_kind"], "agent")
+            self.assertTrue(a["col"].startswith(a["period"][:4] + " forecast "))
+            self.assertNotIn(a["row"].split(" (")[0], ("Nevada Gold Mines", "Hemlo", "Lumwana"))
+
+    def test_q4_actuals_are_never_forecasts_or_cost_denominators(self):
+        row = "Alpha (84%)c 194 1,111 901 1,213 210 - 220 1,200 - 1,300 990 - 999 1,400 - 1,500"
+        for layout in (True, False):
+            text = row if layout else row + " Beta (50%) 1 2 3 4"
+            label, values = guidance.forecasts(text, "Alpha", "84", True, False, layout)
+            self.assertEqual(label, "Alpha (84%)c")
+            self.assertEqual(values, ("210 - 220", "990 - 999", "1,400 - 1,500"))
+            for bad in (row * 2, row.replace("84%", "48%"), row.replace("194 ", ""),
+                        row.replace("990 - 999 ", ""), row + " 1 - 2", row.replace("220", "200")):
+                with self.subTest(bad=bad, layout=layout), self.assertRaises(ValueError):
+                    guidance.forecasts(bad, "Alpha", "84", True, False, layout)
+        with self.assertRaises(ValueError):
+            guidance.forecasts(row, "Alpha", "84", False, False, True)
+
+    def test_copper_keeps_decimal_scale_and_ignores_only_the_cos_column(self):
+        row = "Beta (50%) 10 - 12 3.10 -3.20 1.50 - 2.00 3.00 - 3.20"
+        self.assertEqual(guidance.forecasts(row, "Beta", "50", False, True, True),
+                         ("Beta (50%)", ("10 - 12", "1.50 - 2.00", "3.00 - 3.20")))
+        for bad in (row.replace("3.10 -3.20 ", ""), row.replace("1.50", "1,500"), row.replace("2.00", "2")):
+            with self.assertRaises(ValueError):
+                guidance.forecasts(bad, "Beta", "50", False, True, True)
+
+    def test_forecast_header_binds_date_metric_order_metal_and_denominator(self):
+        text = ("2027 forecast attributable production (koz) 2027 forecast COSa ($/oz) "
+                "2027 forecast TCCb ($/oz) 2027 forecast AISCb ($/oz) Gold")
+        self.assertEqual(guidance.check_header(text, 2027, False),
+                         ("2027 forecast attributable production (koz)", "2027 forecast TCCb ($/oz)",
+                          "2027 forecast AISCb ($/oz)"))
+        for bad in (text * 2, text + " " + text, text.replace("2027", "2026", 1), text.replace("koz", "kt"),
+                    text.replace("TCCb", "AISCb"), text.replace("$/oz", "$/lb"),
+                    text.replace("attributable", "total")):
+            with self.assertRaises(ValueError):
+                guidance.check_header(bad, 2027, False)
+
+    def test_sales_basis_requires_the_right_metal_and_both_rates(self):
+        text = "Pounds sold - attributable basis (Mlb) C1 cash costs/lb AISC/lb"
+        guidance.check_sales(text, True)
+        for bad in (text.replace("sold", "produced"), text.replace("attributable", "project"),
+                    text.replace("AISC/lb", "AISC/oz"), text.replace("C1", "TCC")):
+            with self.assertRaises(ValueError):
+                guidance.check_sales(bad, True)
+        with self.assertRaises(ValueError):
+            guidance.check_sales(text, False)
+
+    def test_publication_is_bound_to_the_linked_filing(self):
+        doc = dict(file="Barrick_Q4_2025_MD-A.pdf", kind="mda", pages=140, sha256="a" * 64,
+                   published_at="2026-02-05", published_at_basis="acceptance")
+        source = dict(kind="mine_stats", quarter="2025Q4", filing_pdf_sha256="a" * 64)
+        profile = dict(document=[doc], source=[source])
+        self.assertEqual(guidance.filing(profile, "2025Q4"), doc)
+        for change in (dict(sha256="b" * 64), dict(pages=12), dict(published_at_basis=""),
+                       dict(kind="aif"), dict(published_at="2025-02-05")):
+            with self.assertRaises(ValueError):
+                guidance.filing(dict(profile, document=[dict(doc, **change)]), "2025Q4")
+        with self.assertRaises(ValueError):
+            guidance.filing(dict(profile, source=[source, source]), "2025Q4")
+
+    def test_vintages_coexist_but_a_changed_read_at_one_filing_refuses(self):
+        base = b'schema = "fmine.transcriptions.v2"\nissuer = "barrick"\n'
+        a = dict(doc="a.pdf", doc_sha256="a" * 64, page=1, table="Forecast", row="Alpha",
+                 col="Production", period="2027FY", token="20 - 25", quantity="guidance_alpha_production_koz",
+                 reader="poppler_layout", reader_kind="agent", basis="attributable:21/25", unit="koz")
+        b = dict(a, doc="b.pdf", doc_sha256="b" * 64, token="22 - 25")
+        data = hemlo.merge(base, [a, b])
+        self.assertEqual(hemlo.merge(data, [a, b]), data)
+        for change in (dict(token=b["token"]), dict(page=2), dict(basis="100%"), dict(period="2026FY")):
+            with self.assertRaises(ValueError):
+                hemlo.merge(data, [dict(a, reader="mupdf_text", **change)])
 
 
 class VisibleIdentitiesTest(unittest.TestCase):

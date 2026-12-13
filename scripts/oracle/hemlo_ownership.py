@@ -59,34 +59,41 @@ def filing(profile, quarter):
     return doc
 
 
+def page_texts(root, profile, doc, page, *, include_raw=False):
+    """Keep one file open across both readers. Poppler raw and layout are one reader."""
+    path = root / doc.get("dir", profile["corpus_dir"]) / doc["file"]
+    commands = {
+        "poppler_layout": ["pdftotext", "-layout", "-f", str(page), "-l", str(page), "-", "-"],
+        "mupdf_text": ["mutool", "draw", "-q", "-F", "txt", "-o", "-", "/dev/stdin", str(page)],
+    }
+    if include_raw:
+        commands["poppler_raw"] = ["pdftotext", "-raw", "-f", str(page), "-l", str(page), "-", "-"]
+    with path.open("rb") as source:
+        for reader, command in commands.items():
+            source.seek(0)
+            data = source.read(doc["bytes"] + 1)
+            if len(data) != doc["bytes"] or hashlib.sha256(data).hexdigest() != doc["sha256"]:
+                raise ValueError(f"unregistered bytes for {path}")
+            source.seek(0)
+            text = subprocess.check_output(command, stdin=source, encoding="utf-8", timeout=30)
+            source.seek(0)
+            if source.read(len(data) + 1) != data:
+                raise ValueError(f"{path}: changed source during {reader} read")
+            yield reader, text
+
+
 def readings(root, profile):
     if profile["issuer"] != "barrick" or profile["schema"] != "fmine.sources.v1":
         raise ValueError("expected the Barrick source profile")
     for quarter, page in PAGES.items():
         doc = filing(profile, quarter)
-        path = root / doc.get("dir", profile["corpus_dir"]) / doc["file"]
-        commands = {
-            "poppler_layout": ["pdftotext", "-layout", "-f", str(page), "-l", str(page), "-", "-"],
-            "mupdf_text": ["mutool", "draw", "-q", "-F", "txt", "-o", "-", "/dev/stdin", str(page)],
-        }
-        # Both processes inherit the same open file, even if its path is replaced.
-        with path.open("rb") as source:
-            for reader, command in commands.items():
-                source.seek(0)
-                data = source.read(doc["bytes"] + 1)
-                if len(data) != doc["bytes"] or hashlib.sha256(data).hexdigest() != doc["sha256"]:
-                    raise ValueError(f"{quarter}: unregistered bytes for {path}")
-                source.seek(0)
-                text = subprocess.check_output(command, stdin=source, encoding="utf-8", timeout=30)
-                source.seek(0)
-                if source.read(len(data) + 1) != data:
-                    raise ValueError(f"{quarter}: changed source during {reader} read")
-                table, token = operating_share(quarter, text)
-                yield dict(doc=doc["file"], doc_sha256=doc["sha256"], page=page, table=table,
-                           row="Hemlo", col="Ownership", token=token,
-                           quantity=f"workbook_ownership_hemlo_{quarter.lower()}",
-                           unit="percent", basis="operating_site_ownership", period=quarter,
-                           reader=reader, reader_kind="agent")
+        for reader, text in page_texts(root, profile, doc, page):
+            table, token = operating_share(quarter, text)
+            yield dict(doc=doc["file"], doc_sha256=doc["sha256"], page=page, table=table,
+                       row="Hemlo", col="Ownership", token=token,
+                       quantity=f"workbook_ownership_hemlo_{quarter.lower()}",
+                       unit="percent", basis="operating_site_ownership", period=quarter,
+                       reader=reader, reader_kind="agent")
 
 
 def merge(base, additions):
@@ -102,12 +109,17 @@ def merge(base, additions):
             if old["reader"] == row["reader"] and old.get("reader_kind", "agent") != "agent":
                 raise ValueError(f"conflicting reader kind for {row['reader']}")
             same_cell = all(old[k] == row[k] for k in ("doc", "page", "table", "row", "col"))
-            same_scope = (old["quantity"].startswith("workbook_ownership_") and old["row"] == "Hemlo"
-                          and old["period"] == row["period"])
-            if not (same_cell or same_scope or old["quantity"] == row["quantity"]):
+            if row["quantity"].startswith("guidance_"):
+                # One site/metric can recur in several filings, including within a single FY.
+                same_scope = old["doc"] == row["doc"] and old["quantity"] == row["quantity"]
+            else:
+                same_scope = old["quantity"] == row["quantity"] or (
+                    old["quantity"].startswith("workbook_ownership_") and old["row"] == "Hemlo"
+                    and old["period"] == row["period"])
+            if not (same_cell or same_scope):
                 continue
             if any(old[k] != v for k, v in row.items() if k not in ("reader", "reader_kind")):
-                raise ValueError(f"conflicting operating evidence for {row['period']}")
+                raise ValueError(f"conflicting operating evidence for {row['doc']} {row['quantity']}")
             if old["reader"] in seen or (old["reader"] == row["reader"] and old != row):
                 raise ValueError(f"duplicate or ambiguous reader for {row['period']}")
             seen.add(old["reader"])
@@ -117,16 +129,21 @@ def merge(base, additions):
     return base + "".join(new).encode()
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+def write_registry(description, read):
+    parser = argparse.ArgumentParser(description=description)
     parser.add_argument("output", type=Path)
     parser.add_argument("--workspace", type=Path, default=Path(__file__).resolve().parents[2])
     args = parser.parse_args()
     root = args.workspace
     profile = tomllib.loads((root / "registries/sources/barrick.toml").read_text(encoding="utf-8"))
     current = root / "registries/transcriptions/barrick.toml"
-    base = current.read_bytes() if current.exists() else b'schema = "fmine.transcriptions.v2"\nissuer = "barrick"\n'
-    data = merge(base, readings(root, profile))
+    try:
+        base = current.read_bytes()
+    except FileNotFoundError:
+        if current.is_symlink():
+            raise
+        base = b'schema = "fmine.transcriptions.v2"\nissuer = "barrick"\n'
+    data = merge(base, read(root, profile))
     with args.output.open("xb") as target:
         target.write(data)
     print(f"sha256={hashlib.sha256(data).hexdigest()} bytes_added={len(data) - len(base)}")
@@ -134,6 +151,6 @@ def main():
 
 if __name__ == "__main__":
     try:
-        main()
+        write_registry(__doc__, readings)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         raise SystemExit(str(error)) from error
