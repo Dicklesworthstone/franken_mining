@@ -170,35 +170,87 @@ pub const REVIEW_PACKET_MANIFEST: &str = "review-packet.toml";
 /// Upper size bound (1 MiB) for `review-packet.toml` reads in `refuse_if_salted`.
 const MAX_REVIEW_MANIFEST_BYTES: u64 = 1_048_576;
 
-fn parse_quoted_toml_value(raw: &str) -> Option<&str> {
-    let trimmed = raw.trim();
-    let quote = trimmed.as_bytes().first().copied()?;
-    if quote != b'"' && quote != b'\'' {
-        return None;
+// DESIGN (bd-s9g0). Read the flat format emitted by fmine_gen::review.
+// Never search arbitrary lines for a declaration inside other TOML values.
+fn review_string(input: &str) -> Option<(&str, &str)> {
+    let input = input.trim_start_matches([' ', '\t']);
+    let quote = input.chars().next().filter(|q| matches!(q, '"' | '\''))?;
+    let rest = &input[1..];
+    let mut chars = rest.char_indices();
+    while let Some((idx, ch)) = chars.next() {
+        if ch == quote {
+            return Some((
+                &rest[..idx],
+                rest[idx + 1..].trim_start_matches([' ', '\t']),
+            ));
+        }
+        if quote == '"' && ch == '\\' {
+            match chars.next()?.1 {
+                '"' | '\\' | 'n' | 'r' | 't' | 'b' | 'f' => {}
+                'u' => {
+                    let mut code = 0;
+                    for _ in 0..4 {
+                        code = code * 16 + chars.next()?.1.to_digit(16)?;
+                    }
+                    char::from_u32(code)?;
+                }
+                _ => return None,
+            }
+        }
     }
-    let rest = &trimmed[1..];
-    let mut end = None;
-    let mut escaped = false;
-    for (idx, ch) in rest.char_indices() {
-        if quote == b'"' && escaped {
-            escaped = false;
+    None
+}
+
+fn review_kind(text: &str) -> Option<&str> {
+    let mut keys = std::collections::BTreeSet::new();
+    let mut packet = None;
+    for line in text.strip_prefix('\u{FEFF}').unwrap_or(text).lines() {
+        if line.bytes().any(|b| (b < 32 && b != b'\t') || b == 127) {
+            return None;
+        }
+        let line = line.trim_matches([' ', '\t']);
+        if line.is_empty() || line.starts_with('#') {
             continue;
         }
-        if quote == b'"' && ch == '\\' {
-            escaped = true;
-            continue;
+        let (key, value) = line.split_once('=')?;
+        let key = key.trim_end_matches([' ', '\t']);
+        let key = if key.starts_with(['"', '\'']) {
+            let (name, "") = review_string(key)? else {
+                return None;
+            };
+            name
+        } else {
+            key
+        };
+        if !keys.insert(key) {
+            return None;
         }
-        if ch as u32 == u32::from(quote) {
-            end = Some(idx);
-            break;
+        let mut tail = value.trim_start_matches([' ', '\t']);
+        if key == "item_ids" {
+            tail = tail.strip_prefix('[')?.trim_start_matches([' ', '\t']);
+            while !tail.starts_with(']') {
+                (_, tail) = review_string(tail)?;
+                if tail.starts_with(']') {
+                    break;
+                }
+                tail = tail.strip_prefix(',')?.trim_start_matches([' ', '\t']);
+            }
+            tail = tail.strip_prefix(']')?.trim_start_matches([' ', '\t']);
+        } else {
+            let (value, rest) = review_string(tail)?;
+            match key {
+                "packet" => packet = Some(value),
+                "round_id" => {}
+                "sha256" if value.len() == 64 && value.bytes().all(|b| b.is_ascii_hexdigit()) => {}
+                _ => return None,
+            }
+            tail = rest;
+        }
+        if !tail.is_empty() && !tail.starts_with('#') {
+            return None;
         }
     }
-    let end = end?;
-    let trailing = rest[end + 1..].trim();
-    if !trailing.is_empty() && !trailing.starts_with('#') {
-        return None;
-    }
-    Some(&rest[..end])
+    packet
 }
 
 /// Export-lane guard (`BD-357.S2`, `RISK-32`): refuses before loading any source if `dir` contains a
@@ -206,6 +258,7 @@ fn parse_quoted_toml_value(raw: &str) -> Option<&str> {
 /// is unreadable, oversized, section-smuggled, or malformed (fail-closed with `FMINE-REF-301`). Absent or
 /// top-level `packet = "unsalted"` passes.
 pub fn refuse_if_salted(dir: &Path) -> Result<(), Refusal> {
+    use std::io::Read as _;
     let manifest = dir.join(REVIEW_PACKET_MANIFEST);
     // Use symlink_metadata first so a dangling symlink named review-packet.toml is detected and
     // refused closed rather than mistaken for an absent manifest.
@@ -253,66 +306,28 @@ pub fn refuse_if_salted(dir: &Path) -> Result<(), Refusal> {
             ),
         ));
     }
-    let text = match std::fs::read_to_string(&manifest) {
-        Ok(text) => text,
-        Err(err) => {
-            return Err(Refusal::new(
+    let mut text = String::new();
+    let size = std::fs::File::open(&manifest)
+        .and_then(|f| {
+            f.take(MAX_REVIEW_MANIFEST_BYTES + 1)
+                .read_to_string(&mut text)
+        })
+        .map_err(|err| {
+            Refusal::new(
                 RefusalCode::MnpiWall301,
                 format!(
                     "salted-review guard: unable to read {}: {err}",
                     manifest.display()
                 ),
-            ));
-        }
-    };
-    let text = text.strip_prefix('\u{FEFF}').unwrap_or(&text);
-    let mut in_root = true;
-    let mut packet_kind: Option<&str> = None;
-    for raw_line in text.lines() {
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        if line.starts_with('[') {
-            in_root = false;
-            continue;
-        }
-        let Some((lhs, rhs)) = line.split_once('=') else {
-            continue;
-        };
-        if !matches!(lhs.trim(), "packet" | "\"packet\"" | "'packet'") {
-            continue;
-        }
-        if !in_root {
-            return Err(Refusal::new(
-                RefusalCode::MnpiWall301,
-                format!(
-                    "salted-review guard: 'packet' declared inside a table section in {}; must appear at root; refusing closed",
-                    manifest.display()
-                ),
-            ));
-        }
-        if packet_kind.is_some() {
-            return Err(Refusal::new(
-                RefusalCode::MnpiWall301,
-                format!(
-                    "salted-review guard: duplicate 'packet' key in {}; refusing closed",
-                    manifest.display()
-                ),
-            ));
-        }
-        let Some(val) = parse_quoted_toml_value(rhs) else {
-            return Err(Refusal::new(
-                RefusalCode::MnpiWall301,
-                format!(
-                    "salted-review guard: malformed 'packet' entry in {}; refusing closed",
-                    manifest.display()
-                ),
-            ));
-        };
-        packet_kind = Some(val);
+            )
+        })?;
+    if size as u64 > MAX_REVIEW_MANIFEST_BYTES {
+        return Err(Refusal::new(
+            RefusalCode::MnpiWall301,
+            "oversized review manifest",
+        ));
     }
-    match packet_kind {
+    match review_kind(&text) {
         Some("unsalted") => Ok(()),
         Some("salted") => Err(Refusal::new(
             RefusalCode::MnpiWall301,
@@ -321,17 +336,17 @@ pub fn refuse_if_salted(dir: &Path) -> Result<(), Refusal> {
                 manifest.display()
             ),
         )),
-        Some(other) => Err(Refusal::new(
+        Some(_) => Err(Refusal::new(
             RefusalCode::MnpiWall301,
             format!(
-                "salted-review guard: unrecognized packet kind '{other}' in {}; refusing closed",
+                "salted-review guard: unrecognized packet kind in {}; refusing closed",
                 manifest.display()
             ),
         )),
         None => Err(Refusal::new(
             RefusalCode::MnpiWall301,
             format!(
-                "salted-review guard: {} is missing required 'packet' declaration; refusing closed",
+                "salted-review guard: malformed {} or missing root packet declaration",
                 manifest.display()
             ),
         )),

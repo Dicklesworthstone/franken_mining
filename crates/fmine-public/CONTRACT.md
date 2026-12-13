@@ -17,6 +17,13 @@ The public-filings assurance, five-state identity ledger, keyed public Claim ind
 - **Allowed Module Families:** `["sources", "aisc", "mine_stats", "mine_ledger", "synthetic", "live", "citation", "key", "lane", "consistency", "transcribe", "figures", "forecast", "guidance", "waterfall", "recovery", "lint", "html", "mirror", "markdown_lines"]`
 
 ## 2. Inputs
+
+DESIGN (BD-357.S2, bd-s9g0). The optional workspace `review-packet.toml` uses the flat
+review generator format. Require one root `packet` string and accept optional `round_id`,
+hex `sha256` and a single-line string list `item_ids`. A UTF-8 BOM, quoted keys and comments
+are allowed. Duplicate or unknown fields, nested or multiline declarations, incomplete values
+and reads over 1 MiB refuse with 301. Only an absent file or an explicit unsalted marker passes.
+The marker selects a lane. It does not authenticate the review items.
 ### Mathematical & Domain Formulation
 The public lane of M0 (`fmine assure public`).
 

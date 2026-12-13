@@ -691,6 +691,38 @@ fn draft_replay_requires_exact_filenames_and_regular_files() {
 }
 
 #[test]
+fn review_manifest_must_be_complete_before_a_draft_is_written() {
+    let args = ["assure", "public", "--synthetic", "--packets", "json"];
+    for marker in [
+        "notes = \"\"\"\npacket = \"unsalted\"\n\"\"\"",
+        "round_id = '''\npacket = 'unsalted'\n'''",
+        "packet = \"unsalted\"\nitem_ids = [",
+        "packet = 'unsalted'\nitem_ids = ['a' 'b']",
+        "packet = 'unsalted'\nround_id = \"bad\\q\"",
+        "packet = 'unsalted'\n[bad",
+        "packet = 'unsalted'\n\"packet\" = 'salted'",
+        "packet = 'unsalted'\nsha256 = 'short'",
+        "packet = 'unsalted'\n#\0",
+        &format!("packet = 'unsalted'\n#{}", "x".repeat(1_048_576)),
+    ] {
+        let root = workspace();
+        std::fs::write(root.join("review-packet.toml"), marker).unwrap();
+        let result = command(&root, &args);
+        assert_eq!(result.exit_code, 7);
+        assert_eq!(result.refusal.unwrap().code, "FMINE-REF-301");
+        assert_eq!(result.payload_json, "null");
+        assert!(!root.join("target").exists());
+    }
+    let root = workspace();
+    std::fs::write(
+        root.join("review-packet.toml"),
+        format!("\u{FEFF}# test\r\n'packet' = 'unsalted' # root\r\nround_id = \"r#1\\\"quoted\"\nsha256 = \"{}\"\nitem_ids = [\"one,two\", 'three#four'] # list\n", "a".repeat(64)),
+    ).unwrap();
+    assert_eq!(command(&root, &args).exit_code, 0);
+    assert!(root.join("target/packets").is_dir());
+}
+
+#[test]
 fn salted_workspace_blocks_previews_replay_and_outbound_copies_before_io() {
     let head = "a".repeat(64);
     let time = "--now 2030-01-01T00:00:00Z --uncertainty-ns 1";
