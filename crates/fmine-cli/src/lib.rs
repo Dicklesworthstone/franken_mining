@@ -2998,7 +2998,7 @@ fn challenge_envelope(report: &fmine_public::PublicAssuranceReport) -> Result<En
             .collect(),
     );
     env.rendered_markdown = Some(format!(
-        "# Evidence challenge packets\n\n{}\n\n{}Source state root: `{}`\n\nPacket set SHA-256: `{digest}`\n\n{}",
+        "# Evidence challenge packets\n\n{}\n\n{}Source state root: `{}`\n\nPacket set SHA-256: `{digest}`\n\n{}{}",
         packet::REVIEW_BOUNDARY,
         report
             .through
@@ -3009,7 +3009,8 @@ fn challenge_envelope(report: &fmine_public::PublicAssuranceReport) -> Result<En
             .iter()
             .map(packet::ChallengePacket::to_markdown)
             .collect::<Vec<_>>()
-            .join("\n---\n\n")
+            .join("\n---\n\n"),
+        packet::hidden_exclusions(report)?
     ));
     Ok(enforce_cited_assurance_envelope(env))
 }

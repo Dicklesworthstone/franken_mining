@@ -672,6 +672,43 @@ fn md(text: &str) -> String {
     out
 }
 
+/// DESIGN (BD-349.S3). Mirror the assurance report's hidden exceptions outside
+/// the packet array. Only cite a sheet from the workbook's hidden population.
+pub(super) fn hidden_exclusions(report: &PublicAssuranceReport) -> Result<String, Refusal> {
+    let mut out = String::new();
+    for i in &report.hidden_scope.instances {
+        if !matches!(i.state.code(), "ii" | "iii" | "iv") {
+            continue;
+        }
+        let at = format!("{}:{}!{}", i.file, i.sheet, i.cell);
+        let mut sources = report.sources.iter().filter(|s| s.file_name == i.file);
+        let source = sources
+            .next()
+            .filter(|s| {
+                sources.next().is_none()
+                    && s.workbook.hidden_sheets.iter().any(|h| h.name == i.sheet)
+            })
+            .ok_or_else(|| input_refusal(format!("cannot verify hidden worksheet for {at}")))?;
+        if out.is_empty() {
+            let _ = writeln!(
+                out,
+                "\n---\n\n## Hidden worksheet exclusions\n\nThese exceptions are outside the packet set and the visible ledger ({}).\n\n| Locator | Subject | Family | State | Workbook SHA-256 |\n| --- | --- | --- | --- | --- |",
+                fmine_public::HIDDEN_SCOPE
+            );
+        }
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} |",
+            md(&at),
+            md(&i.subject),
+            md(i.family.as_str()),
+            i.state.code(),
+            Digest32(source.workbook.sha256).to_hex()
+        );
+    }
+    Ok(out)
+}
+
 /// Resolve the ledger's full-file or Mine Stats release locator without selecting an arbitrary source.
 fn read_operand(
     report: &PublicAssuranceReport,

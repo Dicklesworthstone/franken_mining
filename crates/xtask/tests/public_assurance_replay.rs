@@ -557,6 +557,36 @@ fn registered_report_replays_with_digests_and_exact_mismatch_paths() {
 }
 
 #[test]
+fn hidden_sheet_item_is_listed_as_excluded_and_never_becomes_a_packet() {
+    let root = workspace();
+    let report = payload(&original(&root, &["--synthetic"]));
+    let hidden = report.get("hidden_scope").expect("hidden scope");
+    assert_eq!(hidden.get("counted").and_then(Json::as_bool), Some(false));
+    let [exception] = hidden
+        .get("exceptions")
+        .and_then(Json::as_array)
+        .expect("excluded exceptions")
+    else {
+        panic!("expected the one synthetic hidden footing");
+    };
+    let sha = exception.get("sha256").and_then(Json::as_str).unwrap();
+    assert_eq!(sha.len(), 64);
+    let export = command(&root, &["assure", "challenges", "--synthetic"]);
+    assert_eq!(export.exit_code, 0, "{}", export.to_json());
+    assert!(!export.payload_json.contains("Q4 2029!B8"));
+    let brief = export.rendered_markdown.as_deref().expect("packet brief");
+    let (packets, excluded) = brief
+        .split_once("## Hidden worksheet exclusions")
+        .expect("explicit reason for exclusions");
+    assert!(!packets.contains("Q4 2029!B8"));
+    assert!(excluded.contains("sheet not displayed to readers"));
+    assert_eq!(excluded.matches("Q4 2029!B8").count(), 1);
+    assert!(excluded.contains(&format!(
+        r"| Synthetic\_AISC.xlsx:Q4 2029!B8 | Site A | tcc\_footing | iii | {sha} |"
+    )));
+}
+
+#[test]
 fn challenge_replay_recomputes_decisions_and_never_supplies_review() {
     let root = workspace();
     let export = command(&root, &["assure", "challenges", "--synthetic"]);
