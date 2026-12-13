@@ -414,6 +414,7 @@ dependencies = [
  "fmine-fa-bridge",
  "fmine-io",
  "fmine-ledger",
+ "fmine-lp",
  "fmine-object",
  "fmine-optimize",
  "fmine-public",

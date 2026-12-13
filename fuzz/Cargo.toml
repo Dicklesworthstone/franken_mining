@@ -29,6 +29,7 @@ fmine-evidence = { path = "../crates/fmine-evidence" }
 fmine-explore = { path = "../crates/fmine-explore" }
 fmine-fa-bridge = { path = "../crates/fmine-fa-bridge" }
 fmine-ledger = { path = "../crates/fmine-ledger" }
+fmine-lp = { path = "../crates/fmine-lp" }
 fmine-optimize = { path = "../crates/fmine-optimize" }
 fmine-object = { path = "../crates/fmine-object" }
 fmine-public = { path = "../crates/fmine-public" }
@@ -340,6 +341,13 @@ bench = false
 [[bin]]
 name = "drlr_wire"
 path = "fuzz_targets/drlr_wire.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mps"
+path = "fuzz_targets/mps.rs"
 test = false
 doc = false
 bench = false

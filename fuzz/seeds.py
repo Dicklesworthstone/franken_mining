@@ -460,7 +460,7 @@ def main() -> None:
                                       "met_balance", "lab_certificate", "redact", "minelib_report",
                                       "evidence_rows", "col_array", "macaroon", "sync_wire",
                                       "core_certs", "fmt_post_1", "telemetry_wire", "claim_repr",
-                                      "reserves_wire", "recon_cert", "postidx_wire", "drlr_wire")}
+                                      "reserves_wire", "recon_cert", "postidx_wire", "drlr_wire", "mps")}
 
     # omf: every geometry and attribute type in v1 and v2 pages, then with pages and row groups split small and
     # bit-packed levels; then the omf-rust samples, when FMINE_OMF_DIR names a checkout.
@@ -1136,6 +1136,34 @@ def main() -> None:
         bytes([1]) + drlr_geomet,
         bytes([1]) + drlr_geotech,
         bytes([1]) + drlr_oom_probe,
+    ]
+
+    # mps: Pushback free-format MPS LP reader/writer + external .sol solution parser.
+    mps_valid = (
+        b"NAME SYNTHETIC_LP\n"
+        b"OBJSENSE\n    MAX\n"
+        b"ROWS\n N  OBJ\n L  R1\n G  R2\n E  R3\n"
+        b"COLUMNS\n"
+        b"    X1  OBJ  1.5  R1  1.0\n"
+        b"    X1  R2  1.0\n"
+        b"    X2  OBJ  2.0  R1  1.0\n"
+        b"    X2  R3  -1.0\n"
+        b"RHS\n    RHS  OBJ  -0.5  R1  4.0\n    RHS  R2  1.0  R3  2.0\n"
+        b"RANGES\n    RNG  R1  -1.5  R3  0.5\n"
+        b"BOUNDS\n UP BND  X1  4.0\n MI BND  X2\n UP BND  X2  -0.5\n"
+        b"ENDATA\n"
+    )
+    mps_int_marker = b"NAME INT\nROWS\n N OBJ\nCOLUMNS\n M1 'MARKER' 'INTORG'\nENDATA\n"
+    mps_unicode_ws = "\u3000\u3000NAME foo\nROWS\n N OBJ\nENDATA\n".encode()
+    mps_sol_cols = b"# solver primal\nC0 1.25\nC1 2.5\n"
+    mps_sol_rows = b"# solver dual\nR0 -0.5\n"
+    seeds["mps"] += [
+        bytes([0]) + mps_valid,
+        bytes([0]) + mps_int_marker,
+        bytes([0]) + mps_unicode_ws,
+        bytes([1]) + mps_sol_cols,
+        bytes([1]) + mps_sol_rows,
+        bytes([1]) + mps_valid + b"\x00" + mps_sol_cols,
     ]
 
     for target, items in seeds.items():

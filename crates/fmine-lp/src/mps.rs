@@ -431,6 +431,12 @@ pub fn read(text: &str) -> Result<MpsModel, Refusal> {
         if raw.starts_with('*') || raw.trim().is_empty() {
             continue;
         }
+        if raw.starts_with(|c: char| c.is_whitespace() && !matches!(c, ' ' | '\t')) {
+            return Err(refuse(
+                line,
+                "leading non-ASCII or control whitespace; indent data lines with spaces or tabs",
+            ));
+        }
         let fields: Vec<&str> = raw.split_whitespace().collect();
         if !raw.starts_with([' ', '\t']) {
             if sense_due {
@@ -438,7 +444,10 @@ pub fn read(text: &str) -> Result<MpsModel, Refusal> {
             }
             section = match fields[0] {
                 "NAME" => {
-                    b.name = raw[4..].trim().to_string();
+                    let rest = raw
+                        .strip_prefix("NAME")
+                        .ok_or_else(|| refuse(line, "NAME must start in column 1"))?;
+                    b.name = rest.trim().to_string();
                     Section::None
                 }
                 "OBJSENSE" => match fields.get(1) {
@@ -566,14 +575,14 @@ pub fn read(text: &str) -> Result<MpsModel, Refusal> {
 /// Writes `problem` as free-format MPS under `name` (see the module notes); [`read`] takes it back bit for bit.
 ///
 /// # Errors
-/// `FMINE-REF-506` when `name` holds a space or tab, or when a row with two different finite bounds has a range
-/// that reads back inexactly both as `G` and as `L`.
+/// `FMINE-REF-506` when `name` holds whitespace or control characters, or when a row with two different finite bounds
+/// has a range that reads back inexactly both as `G` and as `L`.
 pub fn write(name: &str, problem: &LpProblem) -> Result<String, Refusal> {
     use std::fmt::Write as _;
-    if name.contains([' ', '\t']) {
+    if name.chars().any(|c| c.is_whitespace() || c.is_control()) {
         return Err(refuse(
             1,
-            format!("the name \"{name}\" holds a space or tab"),
+            format!("the name \"{name}\" holds whitespace or a control character"),
         ));
     }
     let mut rows = String::from(" N  OBJ\n");
@@ -1165,6 +1174,31 @@ ENDATA
                 Names::Columns,
                 &format!("\"{v}\" is not a finite number"),
             );
+        }
+    }
+
+    #[test]
+    fn non_ascii_whitespace_and_control_names_refuse_without_panicking() {
+        // Fresh-eyes regression: "\u{3000}\u{3000}NAME" previously panicked at `raw[4..]`
+        // because byte 4 landed inside the second 3-byte ideographic space.
+        refused(
+            "\u{3000}\u{3000}NAME foo\nROWS\n N OBJ\nENDATA\n",
+            "leading non-ASCII or control whitespace",
+        );
+        refused(
+            "\u{00a0}ROWS\n N OBJ\nENDATA\n",
+            "leading non-ASCII or control whitespace",
+        );
+        refused(
+            "\u{000b}NAME foo\nROWS\n N OBJ\nENDATA\n",
+            "leading non-ASCII or control whitespace",
+        );
+
+        let p = read(EVERY).unwrap().problem;
+        for bad_name in ["BAD\nROWS", "BAD\rNAME", "BAD\0NAME", "BAD\u{00a0}NAME"] {
+            let e = write(bad_name, &p).unwrap_err();
+            assert_eq!(e.code, "FMINE-REF-506");
+            assert!(e.what.contains("whitespace or a control character"));
         }
     }
 }
