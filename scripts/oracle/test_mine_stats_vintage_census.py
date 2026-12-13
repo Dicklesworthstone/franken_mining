@@ -135,6 +135,34 @@ class OperatingGuidanceTest(unittest.TestCase):
                     self.assertEqual(r["basis"].split(";")[0], share["token"])
         self.assertEqual(len(rows), 2 * (13 + 38))
 
+    @unittest.skipUnless(os.environ.get("FMINE_REAL_FILES") == "1", "needs registered MD&As, Poppler and MuPDF")
+    def test_2023_interim_sales_add_only_the_original_share_evidence(self):
+        root = Path(__file__).resolve().parents[2]
+        profile = tomllib.loads((root / "registries/sources/barrick.toml").read_text())
+        extra = tomllib.loads((root / "repro/barrick/2023-interim.toml").read_text())["source"]
+        profile["source"].extend(extra)
+        rows = [r for r in guidance.readings(root, profile, include_lumwana=True)
+                if r["row"] == "Lumwana" and r["doc"].startswith(("Barrick_Q1_2023_", "Barrick_Q2_2023_"))]
+        self.assertEqual(len(rows), 4)
+        for release, page, table in (("2023Q1", 68, "Endnote 2: Attributable basis"),
+                                     ("2023Q2", 37, "Summary of Operating and Financial Data")):
+            a, b = [r for r in rows if r["period"] == release]
+            self.assertEqual({a["reader"], b["reader"]}, {"poppler_layout", "mupdf_text"})
+            self.assertEqual(dict(a, reader=b["reader"]), b)
+            self.assertEqual((a["page"], a["table"], a["token"], a["quantity"]),
+                             (page, table, "100%", f"workbook_ownership_lumwana_{release.lower()}"))
+        doc = guidance.filing(profile, "2023Q1")
+        for _, text in guidance.page_texts(root, profile, doc, 68):
+            flat = " ".join(text.split())
+            for bad in (flat.replace("100%", "50%"), flat.replace("pounds sold", "pounds produced"),
+                        flat.replace("FIRST QUARTER", "SECOND QUARTER"), flat.replace(" 3 Total", " 4 Total"),
+                        flat + " Lumwana"):
+                with self.assertRaises(ValueError):
+                    guidance.lumwana_share("2023Q1", bad)
+        extra[0]["filing_pdf_sha256"] = extra[1]["filing_pdf_sha256"]
+        with self.assertRaises(ValueError):
+            guidance.filing(profile, "2023Q1")
+
     @unittest.skipUnless(os.environ.get("FMINE_REAL_FILES") == "1", "needs the FY2025 AIF and MD&A")
     def test_aif_minimum_sites_keep_dollar_ranges_and_original_page_numbers(self):
         root = Path(__file__).resolve().parents[2]

@@ -184,11 +184,8 @@ fn request(through: &str, as_of: &str) -> Result<(u16, u8)> {
             "completion needs Q1, Q2 or Q3 and a preceding year",
         ));
     }
-    let end = format!(
-        "{year:04}-{:02}-{}",
-        quarter * 3,
-        if quarter == 1 { "31" } else { "30" }
-    );
+    let day = if quarter == 1 { 31 } else { 30 };
+    let end = format!("{year:04}-{:02}-{day}", quarter * 3);
     if as_of < end.as_str() {
         return Err(refuse(
             RefusalCode::AssayLookahead108,
@@ -525,7 +522,7 @@ fn select_lines<'a>(
     }
 }
 
-// DESIGN (bd-230t.1). Only an operating summary linked to the original workbook can
+// DESIGN (bd-230t.1). Only operating evidence linked to the original workbook can
 // complete a missing copper basis. The raw Claim and its value tag stay untouched.
 type OperatingShares = BTreeMap<Vintage, BTreeMap<String, SourceAnchor>>;
 
@@ -565,10 +562,8 @@ fn operating_shares(
             }
             let stem = site.replace('-', "_");
             let release = vintage.release.to_ascii_lowercase();
-            needed.insert(
-                format!("workbook_ownership_{stem}_{release}"),
-                (vintage, &key.subject),
-            );
+            let id = format!("workbook_ownership_{stem}_{release}");
+            needed.insert(id, (vintage, &key.subject));
         }
     }
     let mut shares = OperatingShares::new();
@@ -594,7 +589,13 @@ fn operating_shares(
             && a.unit == "percent"
             && a.basis == "operating_site_ownership"
             && a.locator.col == "Ownership"
-            && a.locator.table == "Summary of Operating and Financial Data"
+            && match (profile.issuer.as_str(), subject.as_str(), a.period.as_str()) {
+                // FACT (bd-230t.2). The Q1 heading omits the share. Endnote 2 defines pounds sold.
+                ("barrick", "Lumwana", "2023Q1") => {
+                    a.locator.page == 68 && a.locator.table == "Endnote 2: Attributable basis"
+                }
+                _ => a.locator.table == "Summary of Operating and Financial Data",
+            }
             && let Some(link) = filing
             && link.pdf_sha256 == a.doc_sha256
             && profile.documents.iter().any(|d| {
@@ -756,15 +757,13 @@ fn actual_claim(
 }
 
 fn period_code(year: u16, months: u8) -> String {
-    format!(
-        "{year}{}",
-        match months {
-            3 => "Q1",
-            6 => "H1",
-            9 => "9M",
-            _ => "FY",
-        }
-    )
+    let suffix = match months {
+        3 => "Q1",
+        6 => "H1",
+        9 => "9M",
+        _ => "FY",
+    };
+    format!("{year}{suffix}")
 }
 
 #[allow(

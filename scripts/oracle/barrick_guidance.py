@@ -47,6 +47,7 @@ COPPER = {"Zaldívar": "50", "Jabal Sayid": "50"}
 TABLE = "Operating Division Guidance"
 CONSOLIDATED_COPPER_SALES = {"2022Q4", "2023Q1", "2023Q2"}
 OPERATING_TABLE = "Summary of Operating and Financial Data"
+ATTRIBUTABLE_NOTE = "Endnote 2: Attributable basis"
 LUMWANA_PAGES = {
     "2023Q3": 37, "2023Q4": 46,
     "2024Q1": 36, "2024Q2": 37, "2024Q3": 29, "2024Q4": 39,
@@ -56,10 +57,21 @@ LUMWANA_PAGES = {
 
 
 def lumwana_share(quarter, text):
-    """FACT (bd-bi9f.15). The first column dates the mine's operating summary."""
+    """FACT (bd-230t.2). Q1 2023 defines the share in endnote 2. Later summaries date the first column."""
+    flat = " ".join(text.split())
+    if quarter == "2023Q1":
+        sales = ("Copper cost of sales per pound is calculated as cost of sales across our copper operations "
+                 "divided by pounds sold (both on an attributable basis using Barrick's ownership share). "
+                 "References to attributable basis means our 100% share of Hemlo and Lumwana,")
+        _, start, tail = flat.partition(" 2 Gold cost of sales per ounce ")
+        note, end, _ = tail.partition(" 3 Total reportable ")
+        if (not start or not end or sales not in note or flat.count("Lumwana") != 1
+                or flat.count("References to attributable basis") != 1
+                or "BARRICK FIRST QUARTER 2023 68 " not in flat):
+            raise ValueError("2023Q1: missing or ambiguous Lumwana sales ownership in endnote 2")
+        return "100%"
     date, span = {"1": ("3/31", ""), "2": ("6/30", "For the six months ended "),
                   "3": ("9/30", "For the nine months ended "), "4": ("12/31", "For the years ended ")}[quarter[-1]]
-    flat = " ".join(text.split())
     heading = f"Lumwana (100%), Zambia {OPERATING_TABLE} For the three months ended {span}{date}/{quarter[2:4]} "
     _, found, rows = flat.partition(heading)
     if (not found or len(re.findall(r"\bLumwana\s*\(", flat)) != 1 or flat.count(OPERATING_TABLE) != 1
@@ -181,16 +193,22 @@ def readings(root, profile, *, include_lumwana=False):
             del gold_sites["Tongon"]
         copper_sites = COPPER.copy()
         operating_basis = {}
-        if include_lumwana and quarter in LUMWANA_PAGES:
-            operating = LUMWANA_PAGES[quarter]
+        operating = LUMWANA_PAGES.get(quarter)
+        # DESIGN (bd-230t.2). Historical sales only, when the original workbook is registered.
+        if quarter in {"2023Q1", "2023Q2"} and any(
+                s["kind"] == "mine_stats" and s["quarter"] == quarter for s in profile["source"]):
+            operating = 68 if quarter == "2023Q1" else 37
+        if include_lumwana and operating is not None:
+            table = ATTRIBUTABLE_NOTE if quarter == "2023Q1" else OPERATING_TABLE
             for reader, text in page_texts(root, profile, doc, operating):
                 operating_basis[reader] = lumwana_share(quarter, text)
-                yield {"doc": doc["file"], "doc_sha256": doc["sha256"], "page": operating, "table": OPERATING_TABLE,
+                yield {"doc": doc["file"], "doc_sha256": doc["sha256"], "page": operating, "table": table,
                        "row": "Lumwana", "col": "Ownership", "token": operating_basis[reader],
                        "quantity": f"workbook_ownership_lumwana_{quarter.lower()}", "unit": "percent",
                        "basis": "operating_site_ownership", "period": quarter, "reader": reader, "reader_kind": "agent"}
             # DESIGN. Keep the literal forecast row. Only the operating summary prints the share.
-            copper_sites["Lumwana"] = None
+            if quarter not in CONSOLIDATED_COPPER_SALES:
+                copper_sites["Lumwana"] = None
         tables = dict(page_texts(root, profile, doc, page, include_raw=True))
         # Keep Poppler's physical row boundaries and check its multiline column
         # labels separately, without borrowing MuPDF's reading of a heading.

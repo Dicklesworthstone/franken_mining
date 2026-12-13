@@ -495,6 +495,10 @@ fn unprinted_copper_requires_the_original_operating_summary_for_each_release() {
                 pair.replace("operating_site_ownership", "reserves_interest"),
                 pair.replace("Ownership", "Production"),
                 pair.replace("Summary of Operating and Financial Data", "Reserves"),
+                pair.replace(
+                    "Summary of Operating and Financial Data",
+                    "Endnote 2: Attributable basis",
+                ),
                 pair.replace("period = \"2030Q2\"", "period = \"2029Q2\""),
                 pair.replace(&file, "Guidance.pdf").replace(
                     &sha256(&document(&file)).to_hex(),

@@ -339,6 +339,8 @@ The public lane of M0 (`fmine assure public`).
   across merged blanks), and strips trailing footnote numbers from labels. The `QTD`/`YTD` summary columns are
   mapped to field ids from populated header groups and their explicit year anchors, without fixed column
   ranges or a first-sixty-rows limit. Site-sheet year headers likewise have no fifteen-column cutoff.
+  FACT (bd-230t.3). The Q1 2023 workbook prints `Summary QTD`. The reader accepts that exact alternate
+  title in first quarters and retains it in Claim locators. The M0 census stays on its registered sheets.
   Blank year cells preserve merged-header support; missing or ambiguous year support and unknown fields
   produce cited refusals rather than inheriting a neighboring year's meaning. Each data cell becomes a
   typed value (`Number` with its stored text, `Nil`,
@@ -421,8 +423,10 @@ The public lane of M0 (`fmine assure public`).
   source key, token, unit interpretation and anchors remain cited beside the derived conversion rule.
   DESIGN (bd-230t.1). For unlabelled copper sales and USD/lb rates only, an agreed 100% operating
   share can supply the missing basis. Each original workbook needs its own linked MD&A, eligible by
-  the cut, with the exact site and quarter in the operating summary. The derived Claim adds the PDF
-  locator and hash. The workbook Claim stays unprinted. This also applies to every historical window.
+  the cut, with the exact site and quarter in the operating summary. FACT (bd-230t.2). For Barrick's
+  Lumwana Q1 2023 only, the share comes from the copper sales definition in endnote 2, PDF page 68.
+  The derived Claim adds the PDF locator and hash. The workbook Claim stays unprinted.
+  This also applies to every historical window.
   Registered stale-label corrections remain visible; production and summary rows cannot replace site sales.
   The latest guidance must identify one complete gold or copper pair, with no mixed-metal selection. A pending
   row in an equally recent or later eligible document prevents silent fallback to an older agreed pair.

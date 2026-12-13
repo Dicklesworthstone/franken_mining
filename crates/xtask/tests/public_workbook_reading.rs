@@ -639,6 +639,29 @@ mod mine_ledger {
         }
     }
 
+    #[test]
+    fn first_quarter_summary_keeps_the_printed_title_and_checks_each_unit() {
+        let read = |name, release| {
+            let rows = [("Example (84%)", ["100", "84", "80"])];
+            let headers = ["Copper produced (Mlbs 100% basis)", GOLD[1], GOLD[2]];
+            let mut sheet = summary(name, "three", headers, &rows);
+            sheet.cells[0].1 = text("For the three months ended March 31,");
+            let bytes = build_minimal_xlsx_styled(&[sheet], None);
+            let book = Workbook::from_bytes("example.xlsx", &bytes).unwrap();
+            read_mine_stats(&book, release, None).unwrap()
+        };
+        let q1 = read("Summary QTD", "2030Q1");
+        assert_eq!(q1.values.len(), 2);
+        let sold = &q1.values[1];
+        assert_eq!(sold.locator, "2030Q1:Summary QTD!D5");
+        assert_eq!(sold.label, "au_sold_attr_koz");
+        assert_eq!(sold.printed_share.as_deref(), Some("84"));
+        assert_eq!(q1.refusals.len(), 1);
+        assert_eq!(q1.refusals[0].locator, "2030Q1:Summary QTD!B4");
+        assert!(read("Summary QTD draft", "2030Q1").values.is_empty());
+        assert!(read("Summary QTD", "2030Q2").values.is_empty());
+    }
+
     /// The ledger over `(quarter, sheets)` workbooks, with the reader's refusal locators.
     fn run(
         books: Vec<(String, Vec<MinimalSheet>)>,

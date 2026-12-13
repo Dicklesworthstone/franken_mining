@@ -1,0 +1,45 @@
+# FACT (bd-230t.2). Original sales for FY2024 guidance. Append with 2023Q4.toml in a private replay only.
+[[source]]
+file = "Barrick_Q1_2023_Mine_Stats.xlsx"
+kind = "mine_stats"
+quarter = "2023Q1"
+filing_pdf_url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2023/q1/Barrick_Q1_2023_MD-A.pdf"
+filing_pdf_sha256 = "788bf36643b63573fce5ec923c91ca8615357a60d477d52d15a48f92a0581566"
+filing_page = 59
+path = "2023/q1/Barrick_Q1_2023_Mine_Stats.xlsx"
+retrieved_utc = "2026-12-13T20:31:33Z"
+published_at = "2023-05-03"
+published_at_basis = "INFERENCE: exact workbook URL listed under dated Barrick Quarterly Reports entry 2690, document 7403"
+url_basis = "fetched and verified 2026-12-13"
+bytes = 44_784
+sha256 = "4a20fb6ba48eca1819e84d395e66df8a68f258fdcf010e0211e0abd23bc523d6"
+
+[[source]]
+file = "Barrick_Q2_2023_Mine_Stats.xlsx"
+kind = "mine_stats"
+quarter = "2023Q2"
+filing_pdf_url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2023/q2/Barrick_Q2_2023_MD-A.pdf"
+filing_pdf_sha256 = "ba13408df773923293c1b02cfe771b9d809baaba0fc4c1dff4c4b6966352a2cb"
+filing_page = 63
+path = "2023/q2/Barrick_Q2_2023_Mine_Stats.xlsx"
+retrieved_utc = "2026-12-13T20:31:33Z"
+published_at = "2023-08-08"
+published_at_basis = "INFERENCE: exact workbook URL listed under dated Barrick Quarterly Reports entry 2693, document 7415"
+url_basis = "fetched and verified 2026-12-13"
+bytes = 61_801
+sha256 = "96a08098b0d6fa3e3935cacfc72f208596f7d1aa50d9bf26dae924f3d6e21fe2"
+
+[[source]]
+file = "Barrick_Q3_2023_Mine_Stats.xlsx"
+kind = "mine_stats"
+quarter = "2023Q3"
+filing_pdf_url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2023/q3/Barrick_Q3_2023_MD-A.pdf"
+filing_pdf_sha256 = "a0256de1f55728b6c87ca0346d1e68b6a3a6cb6ddbffb7b7e313cc9afff03390"
+filing_page = 64
+path = "2023/q3/Barrick_Q3_2023_Mine_Stats.xlsx"
+retrieved_utc = "2026-12-13T20:31:34Z"
+published_at = "2023-11-02"
+published_at_basis = "INFERENCE: exact workbook URL listed under dated Barrick Quarterly Reports entry 2694, document 7430"
+url_basis = "fetched and verified 2026-12-13"
+bytes = 61_676
+sha256 = "8ee956243c0b98f72ddb4e93d6b32e0630a19906c106db466ecd3d218cbe2eb6"

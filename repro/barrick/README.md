@@ -121,6 +121,34 @@ Each later filing contributes production in kt, C1 and AISC. The original guidan
 fmine guidance completion --workspace "$replay" --issuer barrick --site lumwana --through 2026Q3 --as-of 2026-12-13 --metric c1 --json
 ```
 
+### Replaying 2024 completion on the release date
+
+DESIGN (bd-230t.2). Use the FY2023 recipe above in a fresh replay directory. Before running
+`fetch.sh`, append the three [interim workbook pins](2023-interim.toml) to the replay registry.
+Then run the fetch and Python steps, adding `--include-lumwana` to the Python command.
+The default assurance registry stays at 20 workbooks.
+
+```sh
+# Before fetch.sh
+cat repro/barrick/2023-interim.toml >> "$replay/registries/sources/barrick.toml"
+```
+
+```sh
+# After fetch and transcription
+fmine guidance completion --workspace "$replay" --issuer barrick --site lumwana --through 2024Q1 --as-of 2024-05-01 --metric c1 --json
+fmine guidance completion --workspace "$replay" --issuer barrick --site north-mara --through 2024Q1 --as-of 2024-05-01 --metric aisc --json
+```
+
+FACT (bd-230t.2, bd-230t.3). The Q1 2023 workbook prints North Mara sales on `Summary QTD!D20`.
+Lumwana sales are on `Minestats4!D16`. The Q1 MD&A states the share in endnote 2 on PDF page 68.
+The Q2 and Q3 summaries print it on PDF page 37. The sales scenario subtracts prior YTD from prior
+FY in million pounds for copper and thousand ounces for gold. The 2023 copper production headers
+in Mlbs remain outside the kt series, so these copper runs give arithmetic requirements only (T3).
+For Q2 and Q3 use `2024Q2` with
+`2024-08-12` and `2024Q3` with `2024-11-07`, respectively.
+Porgera retains `FMINE-REF-208` for both gold cost metrics at each cut. The preceding FY sales
+cell, `Barrick_Q4_2023_Mine_Stats.xlsx:YTD!D15`, contains a dash.
+
 ### First-registered AISC counts
 
 To reproduce the first-registered AISC counts independently of Rust after fetching the workbooks:

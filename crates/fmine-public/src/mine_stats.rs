@@ -294,10 +294,11 @@ pub fn read_mine_stats(
     };
     let mut recognized_sheet = false;
     for sheet in &workbook.sheets {
-        if sheet.name == "QTD" || sheet.name == "YTD" {
+        let name = sheet.name.as_str();
+        if matches!(name, "QTD" | "YTD") || (fq == 1 && name == "Summary QTD") {
             recognized_sheet = true;
             read_summary(sheet, fq, &mut read);
-        } else if sheet.name.starts_with("Minestats") {
+        } else if name.starts_with("Minestats") {
             recognized_sheet = true;
             read_minestats(sheet, fq, vocabulary, &mut read);
         }
