@@ -710,6 +710,7 @@ fn salted_workspace_blocks_previews_replay_and_outbound_copies_before_io() {
             "assure public --synthetic --packets json".into(),
             "assure public --issuer synthetic --packets md".into(),
             "report public --synthetic".into(),
+            "check tables --synthetic".into(),
             "assure challenges --synthetic".into(),
             "assure replay missing.json --synthetic --challenges --packets json".into(),
             format!(
@@ -735,6 +736,9 @@ fn salted_workspace_blocks_previews_replay_and_outbound_copies_before_io() {
     }
     let root = workspace();
     std::fs::write(root.join("review-packet.toml"), "packet = \"unsalted\"\n").unwrap();
+    let tables = command(&root, &["check", "tables", "--synthetic"]);
+    assert_eq!(tables.exit_code, 0);
+    assert!(tables.payload_json.contains("\"assurance\":{"));
     let ok = command(
         &root,
         &["assure", "public", "--synthetic", "--packets", "md"],

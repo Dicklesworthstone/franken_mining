@@ -93,9 +93,9 @@ pub(super) fn execute(
                 run_public_assurance(&profile, root).map(|r| workbook_envelope(&r))
             }
         }),
-        None if through.is_none() && definitions.is_none() => {
-            run_synthetic_assurance(&[]).map(|r| workbook_envelope(&r))
-        }
+        None if through.is_none() && definitions.is_none() => fmine_public::refuse_if_salted(root)
+            .and_then(|()| run_synthetic_assurance(&[]))
+            .map(|r| workbook_envelope(&r)),
         None => {
             return Envelope::usage_error("check tables", "source selectors require --issuer");
         }

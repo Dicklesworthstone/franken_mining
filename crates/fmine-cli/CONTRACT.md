@@ -1401,7 +1401,10 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     DESIGN (bd-qb0n). An explicit quarter is recorded in the challenge envelope's `payload.through`
     and Markdown. Unbounded exports omit the field. The packet digest covers the array, so two cuts
     can share that digest and still fail full replay. An older export without a cutoff cannot verify
-    a bounded run. Assurance, challenge and report commands reject repeated source selectors.
+    a bounded run. DESIGN (bd-p9bi). The shared parser rejects repeated evidence selectors on
+    assurance, challenge, report, table, guidance, recovery, track-record, forecast assessment,
+    claim and lint commands. A site or file value cannot consume a following flag. Independent
+    cuts such as a track-record cohort date and workbook quarter may still be combined.
     DESIGN (bd-koef). Add `--packets md|json` to `assure replay <saved.json> --challenges` to
     check the existing `target/packets` directory after the saved challenge envelope matches.
     The exact filenames and all bytes must match the regenerated drafts, including whitespace.
@@ -1423,7 +1426,7 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     and retry in a fresh workspace. Packet drafts confer no authorization and cannot accompany
     `--output`, table or HTML appendix selection.
     DESIGN (BD-357.S2, bd-j2a1). A salted or invalid workspace review marker refuses
-    public assurance and summary reports, challenge exports, replay, issuance, reissue and
+    public assurance and summary reports, `check tables`, challenge exports, replay, issuance, reissue and
     artifact reuse (301), including explicit synthetic runs. Historical inspection and
     withdrawal remain available. This check covers the selected workspace.
   - either assurance selector with `--output <new-path>` and the host-clock issuance options below: save and

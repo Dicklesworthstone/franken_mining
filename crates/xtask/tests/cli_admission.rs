@@ -60,6 +60,76 @@ mod tests {
     }
 
     #[test]
+    fn evidence_commands_never_replace_an_earlier_selector() {
+        let root = workspace_root();
+        for (line, option) in [
+            ("check tables --issuer absent --issuer barrick", "--issuer"),
+            (
+                "check tables --issuer barrick --through 2026Q3 --through 2024Q1",
+                "--through",
+            ),
+            (
+                "check tables --workspace a --synthetic --workspace b",
+                "--workspace",
+            ),
+            ("check tables --synthetic --synthetic", "--synthetic"),
+            (
+                "guidance completion --issuer barrick --site a --site b --through 2026Q2 --as-of 2026-10-31",
+                "--site",
+            ),
+            (
+                "track-record --issuer barrick --as-of 2026-10-31 --as-of 2026-11-01",
+                "--as-of",
+            ),
+            (
+                "track-record --synthetic --cohort-as-of 2026-10-31 --cohort-as-of 2026-11-01",
+                "--cohort-as-of",
+            ),
+            (
+                "forecast assess --ledger a --ledger b --cohort c --as-of 2026-10-31T00:00:00Z",
+                "--ledger",
+            ),
+            (
+                "forecast assess --ledger a --cohort c --as-of 2026-10-31T00:00:00Z --selector first-published --selector latest-as-of",
+                "--selector",
+            ),
+            (
+                "lint draft --issuer barrick --through 2026Q1 --through 2026Q2",
+                "--through",
+            ),
+        ] {
+            let words = args(&line.split_whitespace().collect::<Vec<_>>());
+            let error = parse_args(&words, &root).expect_err(line);
+            assert_eq!(
+                error,
+                format!("{option} may be supplied only once"),
+                "{line}"
+            );
+        }
+        for flag in ["--site", "--price-subject"] {
+            let words = args(&["track-record", "--issuer", "barrick", flag, "--synthetic"]);
+            assert_eq!(
+                parse_args(&words, &root).unwrap_err(),
+                format!("missing value for {flag}")
+            );
+        }
+        let distinct = args(&[
+            "track-record",
+            "--issuer",
+            "barrick",
+            "--cohort-as-of",
+            "2026-10-31",
+            "--through",
+            "2026Q2",
+        ]);
+        let (cmd, _, _) = parse_args(&distinct, &root).unwrap();
+        assert!(
+            matches!(cmd, CliCommand::TrackRecordCohortAsOf { through: Some(cut), as_of, .. }
+            if cut == "2026Q2" && as_of == "2026-10-31")
+        );
+    }
+
+    #[test]
     fn test_new_commands_refuse_missing_evidence_and_reject_mixed_selectors() {
         let ws = no_corpus_workspace("new-commands-no-corpus");
         let (env, _) = invoke(&args(&["assure", "challenges", "--issuer", "barrick"]), &ws);

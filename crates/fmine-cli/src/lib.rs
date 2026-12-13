@@ -1768,9 +1768,24 @@ pub fn parse_args(
     let mut quarterly_releases = false;
     let mut reserve_bindings = None;
 
+    // DESIGN (bd-p9bi). Check each option when consumed, before a second
+    // selection can replace an issuer, evidence cut or worksheet path.
+    let mut supplied = std::collections::BTreeSet::new();
     let mut i = 0;
-    while i < args.len() {
-        match args[i].as_str() {
+    while let Some(arg) = args.get(i) {
+        let flag = arg.as_str();
+        if flag.starts_with("--")
+            && !matches!(flag, "--format" | "--json")
+            && !supplied.insert(flag)
+        {
+            return Err(format!("{flag} may be supplied only once"));
+        }
+        let selection = |index: usize| {
+            args.get(index)
+                .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
+                .ok_or_else(|| format!("missing value for {flag}"))
+        };
+        match flag {
             "--format" => {
                 i += 1;
                 let val = args.get(i).ok_or("missing value for --format")?;
@@ -1789,12 +1804,7 @@ pub fn parse_args(
                 explicit_json = true;
                 format = OutputFormat::Json;
             }
-            "--brief" => {
-                if brief {
-                    return Err("--brief may be supplied only once".into());
-                }
-                brief = true;
-            }
+            "--brief" => brief = true,
             "--packets" => {
                 i += 1;
                 let value = match args.get(i).map(String::as_str) {
@@ -1802,25 +1812,15 @@ pub fn parse_args(
                     Some("md") => OutputFormat::Markdown,
                     _ => return Err("--packets requires md or json".into()),
                 };
-                if packet_format.replace(value).is_some() {
-                    return Err("--packets may be supplied only once".into());
-                }
+                packet_format = Some(value);
             }
             "--workspace" => {
                 i += 1;
-                let val = args
-                    .get(i)
-                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
-                    .ok_or("missing value for --workspace")?;
-                workspace = PathBuf::from(val);
+                workspace = PathBuf::from(selection(i)?);
             }
             "--issuer" => {
                 i += 1;
-                let val = args
-                    .get(i)
-                    .filter(|v| !v.trim().is_empty() && !v.starts_with("--"))
-                    .ok_or("missing value for --issuer")?;
-                issuer = Some(val.clone());
+                issuer = Some(selection(i)?.clone());
             }
             "--through" => {
                 i += 1;
@@ -1831,18 +1831,17 @@ pub fn parse_args(
                 through = Some(val.clone());
             }
             "--synthetic" => synthetic = true,
-            "--challenges" if !replay_challenges => replay_challenges = true,
-            "--challenges" => return Err("--challenges may be supplied only once".into()),
+            "--challenges" => replay_challenges = true,
             "--discover" => discover = true,
             "--quarterly-releases" => quarterly_releases = true,
             "--site" => {
                 i += 1;
-                site = Some(args.get(i).ok_or("missing value for --site")?.clone());
+                site = Some(selection(i)?.clone());
             }
             "--price-subject" => {
                 i += 1;
-                let subject = args.get(i).ok_or("missing value for --price-subject")?;
-                if subject.trim().is_empty() || subject.chars().any(char::is_control) {
+                let subject = selection(i)?;
+                if subject.chars().any(char::is_control) {
                     return Err(
                         "--price-subject requires a nonempty subject without control characters"
                             .into(),
@@ -1870,25 +1869,19 @@ pub fn parse_args(
             }
             "--ledger" => {
                 i += 1;
-                ledger = Some(PathBuf::from(
-                    args.get(i).ok_or("missing value for --ledger")?,
-                ));
+                ledger = Some(PathBuf::from(selection(i)?));
             }
             "--cohort" => {
                 i += 1;
-                cohort = Some(args.get(i).ok_or("missing value for --cohort")?.clone());
+                cohort = Some(selection(i)?.clone());
             }
             "--selector" => {
                 i += 1;
-                selector = Some(args.get(i).ok_or("missing value for --selector")?.clone());
+                selector = Some(selection(i)?.clone());
             }
             "--capacity-document" => {
                 i += 1;
-                let document = args.get(i).ok_or("missing value for --capacity-document")?;
-                if document.trim().is_empty() {
-                    return Err("--capacity-document requires a registered filename".to_string());
-                }
-                capacity_document = Some(document.clone());
+                capacity_document = Some(selection(i)?.clone());
             }
             "--metric" => {
                 i += 1;
@@ -1898,26 +1891,15 @@ pub fn parse_args(
                     Some("tcc") => fmine_metrics::guidance::CostMetric::Tcc,
                     _ => return Err("guidance completion --metric requires aisc, c1 or tcc".into()),
                 };
-                if guidance_metric.replace(metric).is_some() {
-                    return Err("--metric may be supplied only once".into());
-                }
+                guidance_metric = Some(metric);
             }
             "--provenance" => {
                 i += 1;
-                provenance = Some(PathBuf::from(
-                    args.get(i).ok_or("missing value for --provenance")?,
-                ));
+                provenance = Some(PathBuf::from(selection(i)?));
             }
             "--definitions" => {
                 i += 1;
-                if definitions.is_some() {
-                    return Err("--definitions may be supplied only once".to_string());
-                }
-                definitions = Some(PathBuf::from(
-                    args.get(i)
-                        .filter(|value| !value.trim().is_empty() && !value.starts_with("--"))
-                        .ok_or("missing value for --definitions")?,
-                ));
+                definitions = Some(PathBuf::from(selection(i)?));
             }
             "--table-as-of" => {
                 i += 1;
@@ -1925,9 +1907,7 @@ pub fn parse_args(
                 if !fmine_registry::sources::is_date(value) {
                     return Err("--table-as-of requires YYYY-MM-DD".into());
                 }
-                if table_as_of.replace(value.clone()).is_some() {
-                    return Err("--table-as-of may be supplied only once".into());
-                }
+                table_as_of = Some(value.clone());
             }
             "--html-as-of" => {
                 i += 1;
@@ -1935,19 +1915,11 @@ pub fn parse_args(
                 if !fmine_registry::sources::is_date(value) {
                     return Err("--html-as-of requires YYYY-MM-DD".into());
                 }
-                if html_as_of.replace(value.clone()).is_some() {
-                    return Err("--html-as-of may be supplied only once".into());
-                }
+                html_as_of = Some(value.clone());
             }
             "--html-definitions" => {
                 i += 1;
-                let value = args
-                    .get(i)
-                    .filter(|value| !value.trim().is_empty() && !value.starts_with("--"))
-                    .ok_or("missing value for --html-definitions")?;
-                if html_definitions.replace(PathBuf::from(value)).is_some() {
-                    return Err("--html-definitions may be supplied only once".into());
-                }
+                html_definitions = Some(PathBuf::from(selection(i)?));
             }
             "--cost-bridge" => {
                 i += 1;
@@ -1966,22 +1938,11 @@ pub fn parse_args(
                 {
                     return Err("--cost-bridge requires two distinct nonempty identity IDs".into());
                 }
-                if cost_bridge
-                    .replace((before.to_owned(), after.to_owned()))
-                    .is_some()
-                {
-                    return Err("--cost-bridge may be supplied only once".into());
-                }
+                cost_bridge = Some((before.to_owned(), after.to_owned()));
             }
             "--reserve-bindings" => {
                 i += 1;
-                let value = args
-                    .get(i)
-                    .filter(|value| !value.trim().is_empty() && !value.starts_with("--"))
-                    .ok_or("missing value for --reserve-bindings")?;
-                if reserve_bindings.replace(PathBuf::from(value)).is_some() {
-                    return Err("--reserve-bindings may be supplied only once".into());
-                }
+                reserve_bindings = Some(PathBuf::from(selection(i)?));
             }
             flag if flag.starts_with("--") => return Err(format!("unknown flag '{flag}'")),
             arg => positional.push(arg.to_string()),
@@ -2136,13 +2097,6 @@ pub fn parse_args(
                 .into(),
         );
     }
-    if reserve_bindings.is_some() {
-        for flag in ["--issuer", "--as-of", "--discover"] {
-            if args.iter().filter(|arg| arg.as_str() == flag).count() > 1 {
-                return Err(format!("{flag} may be supplied only once"));
-            }
-        }
-    }
 
     let cmd = match positional[0].as_str() {
         "decide" => {
@@ -2223,12 +2177,6 @@ pub fn parse_args(
                 }
             } else if !matches!(mode, Some("public" | "challenges" | "replay")) {
                 return Err("expected 'fmine assure public', 'assure challenges' or 'assure replay' with an explicit source selector".into());
-            }
-            // A producer and its replay must agree on exactly one source selection.
-            for flag in ["--issuer", "--workspace", "--synthetic", "--through"] {
-                if args.iter().filter(|arg| arg.as_str() == flag).count() > 1 {
-                    return Err(format!("{flag} may be supplied only once"));
-                }
             }
             if definitions.is_some() || html_definitions.is_some() {
                 if synthetic || through.is_some() {
@@ -2491,17 +2439,10 @@ pub fn parse_args(
             let draft = positional
                 .get(1)
                 .ok_or("lint requires a local draft path")?;
-            if html_definitions.is_some() {
-                if synthetic || through.is_some() {
-                    return Err(
-                        "--html-definitions is exclusive with --synthetic and --through".into(),
-                    );
-                }
-                for flag in ["--issuer", "--as-of", "--discover", "--quarterly-releases"] {
-                    if args.iter().filter(|arg| arg.as_str() == flag).count() > 1 {
-                        return Err(format!("{flag} may be supplied only once"));
-                    }
-                }
+            if html_definitions.is_some() && (synthetic || through.is_some()) {
+                return Err(
+                    "--html-definitions is exclusive with --synthetic and --through".into(),
+                );
             }
             if issuer.is_some() && synthetic || issuer.is_none() && !synthetic {
                 return Err("lint requires --issuer <issuer> or --synthetic".to_string());
