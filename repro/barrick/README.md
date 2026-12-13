@@ -142,8 +142,14 @@ fmine guidance completion --workspace "$replay" --issuer barrick --site north-ma
 FACT (bd-230t.2, bd-230t.3). The Q1 2023 workbook prints North Mara sales on `Summary QTD!D20`.
 Lumwana sales are on `Minestats4!D16`. The Q1 MD&A states the share in endnote 2 on PDF page 68.
 The Q2 and Q3 summaries print it on PDF page 37. The sales scenario subtracts prior YTD from prior
-FY in million pounds for copper and thousand ounces for gold. The 2023 copper production headers
-in Mlbs remain outside the kt series, so these copper runs give arithmetic requirements only (T3).
+FY in million pounds for copper and thousand ounces for gold.
+
+FACT (bd-230t.4). In each original 2023 quarter, `Minestats4!D15`, `F15` and `H15` report production
+in million pounds for Lumwana, Zaldívar (50%) and Jabal Sayid (50%). Row 16 reports sales separately.
+For the historical comparison, multiply both production rounding bounds by 45359237/100000000 to
+obtain kt. The JSON retains the source cell, hash, ownership and conversion factor. The 2024 site rows
+already represent kt under W1-DR-02. Those quarters use the kt summary directly.
+
 For Q2 and Q3 use `2024Q2` with
 `2024-08-12` and `2024Q3` with `2024-11-07`, respectively.
 Porgera retains `FMINE-REF-208` for both gold cost metrics at each cut. The preceding FY sales

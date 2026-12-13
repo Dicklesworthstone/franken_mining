@@ -58,6 +58,10 @@ const COPPER_SALES: [&str; 2] = [
 const COPPER_SALES_RULE: &str = "guidance.copper-sales.kt-to-million-lb/1";
 const COPPER_SALES_DEFINITION: &str =
     "Exact mass conversion: kt * 100000000/45359237 = million lb (international avoirdupois pound)";
+const COPPER_PRODUCTION_MLB: &str = "site::production (millions of pounds)";
+const COPPER_PRODUCTION_RULE: &str = "guidance.copper-production.million-lb-to-kt/1";
+const COPPER_PRODUCTION_DEFINITION: &str =
+    "Exact mass conversion: million lb * 45359237/100000000 = kt (international avoirdupois pound)";
 pub const NO_CLAIM: &str = "Arithmetic and finite historical-window comparisons under a declared sales assumption; no forecast, probability of meeting guidance, mine-wide physical-capacity conclusion or regulatory claim.";
 
 type Result<T> = std::result::Result<T, Refusal>;
@@ -498,26 +502,26 @@ fn select_lines<'a>(
     period: &str,
     lines: &[&str],
 ) -> Result<&'a KeyedCell> {
-    let matches: Vec<_> = cells
-        .iter()
-        .filter(|c| {
-            c.key.subject == subject
-                && c.key.reporting_vintage.release == release
-                && c.key.valid_period.code() == period
-                && lines.contains(&c.key.line.label.as_str())
-                && matches!(c.key.scope, Scope::Site)
-        })
-        .collect();
-    let line = lines.join(" or ");
-    match matches.as_slice() {
-        [one] => Ok(one),
-        [] => Err(refuse(
+    let mut matches = cells.iter().filter(|c| {
+        c.key.subject == subject
+            && c.key.reporting_vintage.release == release
+            && c.key.scope == Scope::Site
+            && lines.contains(&c.key.line.label.as_str())
+            && c.key.valid_period.code() == period
+    });
+    let line = || lines.join(" or ");
+    match (matches.next(), matches.next()) {
+        (Some(one), None) => Ok(one),
+        (None, _) => Err(refuse(
             RefusalCode::NoClaimInDomain201,
-            format!("no {subject} {line} for {period} in release {release}"),
+            format!("no {subject} {} for {period} in release {release}", line()),
         )),
         _ => Err(refuse(
             RefusalCode::NonIdentifiableAttribution104,
-            format!("multiple {subject} {line} cells for {period} in release {release}"),
+            format!(
+                "multiple {subject} {} cells for {period} in release {release}",
+                line()
+            ),
         )),
     }
 }
@@ -533,10 +537,21 @@ fn workbook<'a>(profile: &'a IssuerProfile, v: &Vintage) -> Option<&'a Registere
 }
 
 fn operating_share<'a>(c: &KeyedCell, shares: &'a OperatingShares) -> Option<&'a SourceAnchor> {
-    if c.key.ownership_basis != OwnershipBasis::Unprinted {
+    if !needs_operating_share(c) {
         return None;
     }
     shares.get(&c.key.reporting_vintage)?.get(&c.key.subject)
+}
+
+fn needs_operating_share(c: &KeyedCell) -> bool {
+    let line = c.key.line.label.as_str();
+    c.key.ownership_basis == OwnershipBasis::Unprinted
+        && c.key.scope == Scope::Site
+        && (COPPER_SALES.contains(&line)
+            || matches!(
+                line,
+                COPPER_PRODUCTION_MLB | "summary:aisc_usd_per_lb" | "summary:c1_usd_per_lb"
+            ))
 }
 
 fn operating_shares(
@@ -547,23 +562,14 @@ fn operating_shares(
     selected: impl Fn(&KeyedCell, &str) -> bool,
 ) -> Result<OperatingShares> {
     let mut needed = BTreeMap::new();
-    for c in cells {
-        let key = &c.key;
-        let line = key.line.label.as_str();
-        let vintage = &key.reporting_vintage;
-        if key.ownership_basis == OwnershipBasis::Unprinted
-            && key.scope == Scope::Site
-            && (COPPER_SALES.contains(&line)
-                || matches!(line, "summary:aisc_usd_per_lb" | "summary:c1_usd_per_lb"))
-        {
-            let site = site_key(&key.subject);
-            if !selected(c, &site) {
-                continue;
-            }
+    for c in cells.iter().filter(|c| needs_operating_share(c)) {
+        let site = site_key(&c.key.subject);
+        if selected(c, &site) {
+            let vintage = &c.key.reporting_vintage;
             let stem = site.replace('-', "_");
             let release = vintage.release.to_ascii_lowercase();
             let id = format!("workbook_ownership_{stem}_{release}");
-            needed.insert(id, (vintage, &key.subject));
+            needed.insert(id, (vintage, &c.key.subject));
         }
     }
     let mut shares = OperatingShares::new();
@@ -590,7 +596,7 @@ fn operating_shares(
             && a.basis == "operating_site_ownership"
             && a.locator.col == "Ownership"
             && match (profile.issuer.as_str(), subject.as_str(), a.period.as_str()) {
-                // FACT (bd-230t.2). The Q1 heading omits the share. Endnote 2 defines pounds sold.
+                // FACT (bd-230t.2). Endnote 2 defines attributable basis as 100% for Lumwana.
                 ("barrick", "Lumwana", "2023Q1") => {
                     a.locator.page == 68 && a.locator.table == "Endnote 2: Attributable basis"
                 }
@@ -679,43 +685,44 @@ fn actual_claim(
         return reject(SourceCellUnusable208, "missing, unreadable or restricted");
     };
     let unit = quantity_unit(kind);
-    let convert_copper_sales = kind == QuantityKind::SoldMillionLb
-        && c.key.line.label == COPPER_SALES[1]
-        && c.key.unit == "kt";
-    if (c.key.unit != unit && !convert_copper_sales)
-        || (kind == QuantityKind::SoldMillionLb
-            && !convert_copper_sales
-            && c.key.line.label != COPPER_SALES[0])
-    {
-        let detail = format!("expected {unit}, found {}", c.key.unit);
-        return reject(BasisMismatch105, &detail);
-    }
+    let line = c.key.line.label.as_str();
+    // DESIGN (bd-230t.4). One kt contains 10^9 g and one Mlb contains 10^6 lb.
+    // Select by the registered interpretation, never a workbook's stale printed label.
+    let grams = fmine_units::AVDP_LB_TO_GRAMS_NUM;
+    let scale = 1000 * fmine_units::AVDP_LB_TO_GRAMS_DEN;
+    let input = c.key.unit.as_str();
+    let native = match kind {
+        QuantityKind::SoldMillionLb => line == COPPER_SALES[0],
+        _ => line != COPPER_PRODUCTION_MLB,
+    };
     let token = match parse_token(text) {
         Ok(token) => token,
         Err(e) => return reject(SourceCellUnusable208, &e),
     };
     let mut interval = token_interval(token, true)?;
-    if convert_copper_sales {
-        // One kt is 10^9 grams; divide by the statutory grams/lb and by 10^6 for million lb.
-        // Scale both displayed half-step endpoints before any FY/YTD subtraction or cost product.
-        let factor = exact(Rat::new(
-            1000 * fmine_units::AVDP_LB_TO_GRAMS_DEN,
-            fmine_units::AVDP_LB_TO_GRAMS_NUM,
-        ))?;
+    let mut evidence = c.claim.evidence;
+    let mut convert = |num, den| -> Result<()> {
+        let factor = exact(Rat::new(num, den))?;
         interval.lo = exact(interval.lo.checked_mul(factor))?;
         interval.hi = exact(interval.hi.checked_mul(factor))?;
-    }
+        evidence = evidence.meet(EvidenceClass::Derived);
+        Ok(())
+    };
+    let (metric, definition) = match (kind, line, input) {
+        (QuantityKind::ProductionKt, COPPER_PRODUCTION_MLB, "Mlb") => {
+            convert(grams, scale)?;
+            (COPPER_PRODUCTION_RULE, COPPER_PRODUCTION_DEFINITION)
+        }
+        (QuantityKind::SoldMillionLb, sales, "kt") if sales == COPPER_SALES[1] => {
+            convert(scale, grams)?;
+            (COPPER_SALES_RULE, COPPER_SALES_DEFINITION)
+        }
+        _ if native && input == unit => (line, rate_definition(kind).unwrap_or("")),
+        _ => return reject(BasisMismatch105, &format!("expected {unit}, found {input}")),
+    };
     let ((year, first_month), (_, last_month)) = c.key.valid_period.months();
     let mut anchors = c.claim.anchors.clone();
-    let mut evidence = c.claim.evidence;
-    if convert_copper_sales {
-        evidence = evidence.meet(EvidenceClass::Derived);
-    }
-    let ownership = if matches!(
-        kind,
-        QuantityKind::SoldMillionLb | QuantityKind::AiscUsdPerSoldLb | QuantityKind::C1UsdPerSoldLb
-    ) && let Some(anchor) = operating_share(c, shares)
-    {
+    let ownership = if let Some(anchor) = operating_share(c, shares) {
         anchors.push(anchor.clone());
         evidence = evidence
             .meet(EvidenceClass::ISSUER)
@@ -725,11 +732,7 @@ fn actual_claim(
         cell_ownership(c.key.ownership_basis)?
     };
     Ok(quantity_claim(
-        if convert_copper_sales {
-            COPPER_SALES_RULE
-        } else {
-            &c.key.line.label
-        },
+        metric,
         Quantity {
             subject: c.key.subject.clone(),
             period: Period {
@@ -739,12 +742,7 @@ fn actual_claim(
             },
             ownership,
             kind,
-            definition: if convert_copper_sales {
-                COPPER_SALES_DEFINITION
-            } else {
-                rate_definition(kind).unwrap_or("")
-            }
-            .into(),
+            definition: definition.into(),
             interval,
         },
         evidence,
@@ -1011,13 +1009,16 @@ fn quantity_json(c: &Claim<Quantity>) -> String {
             format!("{{\"kind\":\"attributable\",\"share\":{}}}", rat(share))
         }
     };
-    let conversion = if c.metric_key == COPPER_SALES_RULE {
+    let converted = |from: &str, to: &str, factor: &str| {
         format!(
-            ",\"conversion\":{{\"rule\":{},\"source_unit\":\"kt\",\"target_unit\":\"Mlb\",\"factor\":\"100000000/45359237\"}}",
-            js(COPPER_SALES_RULE)
+            ",\"conversion\":{{\"rule\":{},\"source_unit\":\"{from}\",\"target_unit\":\"{to}\",\"factor\":\"{factor}\"}}",
+            js(&c.metric_key)
         )
-    } else {
-        String::new()
+    };
+    let conversion = match c.metric_key.as_str() {
+        COPPER_SALES_RULE => converted("kt", "Mlb", "100000000/45359237"),
+        COPPER_PRODUCTION_RULE => converted("Mlb", "kt", "45359237/100000000"),
+        _ => String::new(),
     };
     format!(
         "{{{},\"subject\":{},\"year\":{},\"first_month\":{},\"last_month\":{},\"ownership_basis\":{},\"kind\":{},\"definition\":{}{conversion},\"interval\":{{\"lo\":{},\"hi\":{},\"closed\":true}}}}",

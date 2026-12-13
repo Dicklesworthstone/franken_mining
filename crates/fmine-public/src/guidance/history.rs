@@ -48,13 +48,18 @@ fn window(
     let family = GuidanceFamily::from_production_kind(inputs.production_guidance.value.kind)?;
     let metric = inputs.cost_metric()?;
     let [prod, rate] = source_lines(family, inputs.production_guidance.value.ownership, metric)?;
+    // DESIGN (bd-230t.4). Only one original source may supply production, even if two would agree.
+    let production: &[&str] = match family {
+        GuidanceFamily::Gold => &[prod],
+        GuidanceFamily::Copper => &[prod, COPPER_PRODUCTION_MLB],
+    };
     let sold = sales_lines(family);
     let mut source_claims = Vec::new();
     let mut history = Vec::new();
     for serial in start..start + count {
         let release = quarter(serial)?;
         let read = |lines: &[&str]| select_lines(cells, subject, &release, &release, lines);
-        let (p, s, r) = (read(&[prod])?, read(sold)?, read(&[rate])?);
+        let (p, s, r) = (read(production)?, read(sold)?, read(&[rate])?);
         history.push(HistoricalContinuation {
             id: release,
             production: actual_claim(p, family.production_kind(), shares)?,
@@ -89,19 +94,12 @@ pub(super) fn compare_with_shares(
     let periods: BTreeSet<_> = cells
         .iter()
         .filter_map(|c| {
-            if c.key.subject != *subject
-                || c.key.valid_period.year >= year
-                || !matches!(c.key.scope, Scope::Site)
-            {
+            let period = &c.key.valid_period;
+            let crate::key::PeriodKind::Quarter(q @ 1..=4) = period.kind else {
                 return None;
-            }
-            if let crate::key::PeriodKind::Quarter(q) = c.key.valid_period.kind {
-                (1..=4)
-                    .contains(&q)
-                    .then_some(u32::from(c.key.valid_period.year) * 4 + u32::from(q - 1))
-            } else {
-                None
-            }
+            };
+            (c.key.subject == *subject && period.year < year && c.key.scope == Scope::Site)
+                .then_some(u32::from(period.year) * 4 + u32::from(q - 1))
         })
         .collect();
     let mut out = HistoricalEnvelope {

@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fmine_core::hash::sha256;
-use fmine_evidence::{KnowledgeState, Refusal};
+use fmine_evidence::{EvidenceClass, KnowledgeState, Refusal};
 use fmine_io::xlsx::{MinimalCell, MinimalSheet, MinimalStyles, build_minimal_xlsx_styled};
 use fmine_metrics::capacity::{CapacityVerdict, PhysicalKind};
 use fmine_metrics::guidance::{
@@ -175,6 +175,13 @@ fn sheets(
         _ => values[2].into(),
     };
     let full = values[0].parse::<u64>().unwrap() * if share == "50%" { 2 } else { 1 };
+    let historical = fault.starts_with("history_") && year == "2029" && end == "September 30";
+    let mass = if historical && fault != "history_duplicate" {
+        "Mlbs"
+    } else {
+        "kt"
+    };
+    let changed_share = fault == "sales_basis" || (historical && fault == "history_basis");
     let sales_label = match fault {
         "unsupported_sales_unit" => "Sales (kilograms)",
         "production_as_sales" => "Production (millions of pounds)",
@@ -199,8 +206,11 @@ fn sheets(
                     },
                 ),
                 ("A5".into(), text(&subject)),
-                ("B4".into(), text("Copper produced (kt 100%)")),
-                ("C4".into(), text("Copper produced (kt attributable)")),
+                ("B4".into(), text(&format!("Copper produced ({mass} 100%)"))),
+                (
+                    "C4".into(),
+                    text(&format!("Copper produced ({mass} attributable)")),
+                ),
                 ("D4".into(), text("All-in sustaining costs ($/lb)")),
                 ("B5".into(), number(&full.to_string())),
                 ("C5".into(), number(values[0])),
@@ -213,7 +223,7 @@ fn sheets(
             cells: vec![
                 (
                     "B1".into(),
-                    text(if fault == "sales_basis" {
+                    text(if changed_share {
                         "Copper Mine (60%)"
                     } else {
                         &subject
@@ -250,6 +260,15 @@ fn sheets(
             ("B4".into(), number(values[1])),
         ]);
     }
+    if historical {
+        let label = match fault {
+            "history_unsupported" => "Production (kilograms)",
+            _ => "Production (millions of pounds)",
+        };
+        sheets[1]
+            .cells
+            .extend([("A4".into(), text(label)), ("B4".into(), number("77"))]);
+    }
     sheets
 }
 
@@ -274,6 +293,10 @@ fn workspace(tag: &str, share: &str, fault: &str) -> PathBuf {
         "zero_cost",
         "c1",
         "signed_c1",
+        "history_mlb",
+        "history_duplicate",
+        "history_unsupported",
+        "history_basis",
     ]
     .contains(&fault)
     {
@@ -1090,6 +1113,113 @@ fn copper_kt_sales_and_registered_label_corrections_use_exact_source_bound_conve
             assert!(json.contains("SYNTHETIC-STALE-SALES-LABEL"));
             assert!(json.contains("Sales (millions of pounds)"));
         }
+    }
+}
+
+#[test]
+fn copper_history_converts_original_mlb_production_before_joint_comparison() {
+    for share in ["50%", "100%", ""] {
+        let root = workspace("original-mlb", share, "history_mlb");
+        if share.is_empty() {
+            let mut entries = guidance_entries("Guidance.pdf", "100%");
+            for (release, date) in [
+                ("2029Q2", "2029-07-15"),
+                ("2029Q4", "2030-02-15"),
+                ("2030Q2", "2030-07-15"),
+                ("2029Q3", "2029-10-15"),
+            ] {
+                if release == "2029Q3" {
+                    write_entries(&root, &entries);
+                    let missing = run(&root).unwrap();
+                    assert!(missing.history_sources.is_empty());
+                    assert!(
+                        missing
+                            .history_exclusions
+                            .iter()
+                            .any(|e| e.id == "2029Q3..2029Q4" && e.code == "FMINE-REF-107")
+                    );
+                }
+                register_document(&root, &format!("{release}.pdf"), date, "mda");
+                entries += &operating_reading(release, "first");
+                entries += &operating_reading(release, "second");
+            }
+            write_entries(&root, &entries);
+        }
+        let report = run(&root).unwrap();
+        assert_eq!(report.history.tier, EnvelopeTier::T1);
+        assert_eq!(report.history_sources.len(), 1);
+        let source = &report.history_sources[0];
+        assert_eq!(source.id, "2029Q3..2029Q4");
+        let raw = &source.source_claims[0];
+        raw.claim.check_id().unwrap();
+        assert_eq!(raw.key.unit, "Mlb");
+        assert_eq!(raw.key.line.label, "site::production (millions of pounds)");
+        let p = &source.quarters[0].production;
+        p.check_id().unwrap();
+        assert_eq!(p.parents, [raw.claim.claim_id]);
+        assert_eq!(p.anchors[0], raw.claim.anchors[0]);
+        assert_eq!(p.evidence, raw.claim.evidence.meet(EvidenceClass::Derived));
+        assert_eq!(
+            p.value.ownership,
+            report.inputs.production_guidance.value.ownership
+        );
+        assert_eq!(p.value.kind, QuantityKind::ProductionKt);
+        // 77.00 ± 0.005 million pounds, scaled by 0.45359237 kt per million pounds.
+        assert_eq!(
+            p.value.interval,
+            interval(
+                (15399 * 45359237, 20_000_000_000),
+                (15401 * 45359237, 20_000_000_000),
+            )
+        );
+        assert_eq!(
+            source.quarters[1].production.value.interval,
+            interval((6999, 200), (7001, 200))
+        );
+        let original = quarters::QuarterlyHistory {
+            id: source.id.clone(),
+            quarters: source.quarters.clone(),
+        };
+        let witness = &report.history.checks[0].witness.as_ref().unwrap().value;
+        assert!(quarters::check_quarter_witness(&report.inputs, &original, witness).unwrap());
+        assert!(report.to_json().contains("\"conversion\":{\"rule\":\"guidance.copper-production.million-lb-to-kt/1\",\"source_unit\":\"Mlb\",\"target_unit\":\"kt\",\"factor\":\"45359237/100000000\"}"));
+        let mut args = arguments();
+        args.extend(["--format".into(), "markdown".into()]);
+        let (markdown, exit) = fmine_cli::run(&args, &root);
+        assert_eq!(exit, 0);
+        assert!(markdown.contains("45359237/100000000"));
+        assert!(report.to_json().contains("2029Q3.xlsx:Minestats1!B4"));
+        assert!(markdown.contains(&format!(
+            "| corpus/2029Q3.xlsx | Minestats1!B4 | `{}` |",
+            raw.key.reporting_vintage.file_sha256
+        )));
+        if share.is_empty() {
+            assert_eq!(p.anchors[1], source.quarters[0].sold.anchors[1]);
+            assert!(markdown.contains("2029Q3.pdf"));
+            assert!(markdown.contains(&sha256(&document("2029Q3.pdf")).to_hex()));
+        }
+    }
+}
+
+#[test]
+fn copper_history_excludes_conflicting_production_missing_units_and_basis_changes() {
+    for (fault, code) in [
+        ("history_duplicate", "FMINE-REF-104"),
+        ("history_unsupported", "FMINE-REF-201"),
+        ("history_basis", "FMINE-REF-105"),
+    ] {
+        let root = workspace(fault, "50%", fault);
+        let report = run(&root).unwrap();
+        assert_eq!(report.history.tier, EnvelopeTier::T3, "{fault}");
+        assert!(report.history_sources.is_empty());
+        assert!(
+            report
+                .history_exclusions
+                .iter()
+                .any(|e| e.id == "2029Q3..2029Q4" && e.code == code),
+            "{fault}: {:?}",
+            report.history_exclusions
+        );
     }
 }
 

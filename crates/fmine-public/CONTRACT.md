@@ -421,10 +421,16 @@ The public lane of M0 (`fmine assure public`).
   AISC in USD/lb. Copper requires exactly one declared site sales row: million lb directly, or kt converted
   by the exact factor 100000000/45359237, including its full displayed rounding interval. The original
   source key, token, unit interpretation and anchors remain cited beside the derived conversion rule.
-  DESIGN (bd-230t.1). For unlabelled copper sales and USD/lb rates only, an agreed 100% operating
-  share can supply the missing basis. Each original workbook needs its own linked MD&A, eligible by
+  DESIGN (bd-230t.4). Each historical copper quarter requires exactly one original production source.
+  Use the ownership-matched kt summary or site production in million lb. Convert the latter's two
+  rounding endpoints to kt by 45359237/100000000 before comparison. Apply registered label corrections
+  first. A stale pounds label on a kt site row cannot create a second source or trigger conversion.
+  The YTD production input continues to require its kt summary.
+  DESIGN (bd-230t.1, bd-230t.4). For unlabelled copper sales, historical million-lb site production
+  and USD/lb rates only, an agreed 100% operating share can supply the missing basis.
+  Each original workbook needs its own linked MD&A, eligible by
   the cut, with the exact site and quarter in the operating summary. FACT (bd-230t.2). For Barrick's
-  Lumwana Q1 2023 only, the share comes from the copper sales definition in endnote 2, PDF page 68.
+  Lumwana Q1 2023 only, the share comes from the attributable basis definition in endnote 2, PDF page 68.
   The derived Claim adds the PDF locator and hash. The workbook Claim stays unprinted.
   This also applies to every historical window.
   Registered stale-label corrections remain visible; production and summary rows cannot replace site sales.

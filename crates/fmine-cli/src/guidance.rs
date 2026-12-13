@@ -358,6 +358,7 @@ fn render_inner(
         out.push('\n');
     }
     out.push_str("## Guidance and actuals\n\n| Quantity | Exact bounds | Evidence | Claim |\n|---|---|---|---|\n");
+    let mut anchors = BTreeSet::from_iter(&inputs.remaining_sold.anchors);
     for (name, claim) in [
         (
             "Annual production guidance".to_string(),
@@ -369,22 +370,20 @@ fn render_inner(
         (format!("YTD {cost}"), &inputs.ytd_aisc),
     ] {
         row(&mut out, &name, claim, quantity_unit(claim.value.kind));
+        anchors.extend(&claim.anchors);
     }
-    let mut anchors = BTreeSet::new();
-    for claim in [
-        &inputs.production_guidance,
-        &inputs.aisc_guidance,
-        &inputs.ytd_production,
-        &inputs.ytd_sold,
-        &inputs.ytd_aisc,
-        &inputs.remaining_sold,
-    ] {
-        anchors.extend(claim.anchors.iter());
-    }
-    for window in &report.history_sources {
-        for source in &window.source_claims {
-            anchors.extend(source.claim.anchors.iter());
+    let mut conversions = BTreeSet::new();
+    for q in report.history_sources.iter().flat_map(|w| &w.quarters) {
+        anchors.extend(&q.aisc.anchors);
+        for claim in [&q.production, &q.sold] {
+            anchors.extend(&claim.anchors);
+            if !claim.value.definition.is_empty() {
+                conversions.insert(&claim.value.definition);
+            }
         }
+    }
+    for rule in conversions {
+        let _ = writeln!(out, "\nHistorical quantities — {}", text(rule));
     }
     if let TechnicalAssessment::Compared(comparison) = &report.technical {
         for claim in [
