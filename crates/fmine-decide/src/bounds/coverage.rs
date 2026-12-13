@@ -1349,12 +1349,15 @@ mod tests {
             aggregate_tested_recovery(&ids, &rows),
             Err(r) if r.code == "FMINE-REF-502"
         ));
-        rows[1].relation = OriginRelation::SupersedingPublication {
+        let valid = aggregate_tested_recovery(&ids, &rows[..2]).unwrap();
+        assert_eq!(valid.recovery, iv(4, 8, 10));
+        let mut unranked = rows.clone();
+        unranked[1].relation = OriginRelation::SupersedingPublication {
             supersedes: rows[0].origin_id.clone(),
             vintage_rank: 0,
         };
         assert!(matches!(
-            aggregate_tested_recovery(&ids, &rows[..2]),
+            aggregate_tested_recovery(&ids, &unranked[..2]),
             Err(r) if r.code == "FMINE-REF-107"
         ));
         rows[1].relation_status = RelationStatus::Reviewed {
