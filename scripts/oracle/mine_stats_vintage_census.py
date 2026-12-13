@@ -1,7 +1,7 @@
 # FACT: The input is the independent openpyxl read from mine_stats_extract3.py (W1).
 # Usage: mine_stats_vintage_census.py PROFILE WORKBOOK_DIR EXTRACT [ASSURANCE] [--site-quarters PATH]
 # EXTRACT must come from the same registered Mine Stats workbooks as ASSURANCE.
-"""Check Mine Stats Claims, first-to-later pairs and visible AISC citations against the workbooks."""
+"""Check Mine Stats Claims, identities, first-to-later pairs and visible AISC results against the workbooks."""
 
 import argparse
 import hashlib
@@ -17,6 +17,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import census2
+import mine_stats_census as mine
 import region_census
 import share_census
 import xl
@@ -32,6 +33,11 @@ def read_json(path, *, parse_float=float):
         return json.loads(path.read_text(encoding="utf-8"), parse_float=parse_float)
     except (OSError, ValueError) as error:
         raise SystemExit(f"{path}: {error}") from error
+
+
+def same_json(a, b):
+    # Python compares booleans equal to zero and one. Preserve JSON types in counts and certificates.
+    return a == b and json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str)
 
 
 def release(row):
@@ -217,6 +223,134 @@ def receipt_pairs(ledger, sources, claims):
             raise ValueError(f"missing E461 region evidence for {pair}")
         pairs[pair] = state, exclusion, reason, comparison["token_glyph_changed"]
     return pairs
+
+
+def mine_identities(directory, sources, profile_path, profile):
+    """Use only the verified releases through this cut, including their comparative columns."""
+    releases = mine.collect([str(directory / name) for name in sources])
+    registry = mine.Registry(profile_path)
+    if tomllib.loads(profile_path.read_text(encoding="utf-8")) != profile:
+        raise ValueError("profile changed during Mine Stats replay")
+    for rel in releases.values():
+        path = Path(rel.path)
+        if sources[path.name] != (hashlib.sha256(path.read_bytes()).hexdigest(), rel.key):
+            raise ValueError(f"changed Mine Stats workbook or incorrect release for {path.name}")
+    return (mine.ownership_instances(releases) + mine.quarter_sum_instances(releases)
+            + mine.site_sheet_instances(releases)[0] + mine.sum_instances(releases)[0]
+            + mine.subtotal_instances(releases) + mine.swr_instances(releases)
+            + mine.sqs_instances(releases, registry))
+
+
+def check_mine_identities(ledger, identities, files):
+    if ledger["construction"] != "rounded_once":
+        raise ValueError("incorrect Mine Stats construction")
+    expected, reasons = Counter(), defaultdict(Counter)
+    for item in identities:
+        quarter, address = item["anchor"].split(":", 1)
+        family, state = item["family"], item["state"]
+        expected[files[quarter] + ":" + address, family, state] += 1
+        if state == "v":
+            reason = item["reason"]
+            reasons[family]["withheld" if reason == "excluded_e818" else reason] += 1
+    actual = Counter((row["at"], row["family"], row["state"]) for row in ledger["records"])
+    if actual != expected:
+        for kind, delta in (("missing", expected - actual), ("unexpected", actual - expected)):
+            for (at, family, state), count in sorted(delta.items()):
+                print(json.dumps({"stage": "mine_stats_identity_difference", "at": at, "family": family,
+                                  "state": state, "difference": kind, "count": count}, ensure_ascii=False))
+        raise ValueError("Mine Stats identity records differ from the independent census")
+    # All eight families are reported even if a particular cut has no cumulative periods.
+    families = ("ownership", "quarter_sum", "site_sheet", "sites_to_region", "region_to_total",
+                "sites_to_subtotal", "sold_weighted_rate", "site_quarter_sum")
+    if Counter(x["family"] for x in ledger["families"]) != Counter(families):
+        raise ValueError("incorrect Mine Stats family population")
+    states = Counter((x["family"], x["state"]) for x in identities)
+    for row in ledger["families"]:
+        family = row["family"]
+        counts = {s: states[family, s] for s in ("i", "iii", "iv", "v", "np")}
+        counts["n"] = sum(counts.values())
+        if not same_json(row, dict(counts, family=family, v_by_reason=dict(reasons[family]))):
+            raise ValueError(f"incorrect Mine Stats identity counts for {family}")
+    print(f"mine_stats_identity_records={len(identities)} families={len(families)}")
+
+
+def check_mine_components(ledger, identities):
+    # FACT (mine_stats_census.py, J29/J37/J47). Only these three families share
+    # the linear system. A joint failure leaves each separately scored state intact.
+    linear = [x for x in identities if x["family"] in ("ownership", "quarter_sum", "site_sheet")]
+    components, failures = mine.analyse(linear, with_values=True)
+    joint_only = sum(x["joint_only"] for x in failures)
+    for key, n in (("components", len(components)), ("infeasible_components", len(failures)),
+                   ("joint_only", joint_only)):
+        if not vintage.count_value(ledger[key]) or ledger[key] != n:
+            raise ValueError(f"incorrect Mine Stats {key} count")
+    if ledger["indeterminate"] != [] or len(ledger["infeasible"]) != len(failures):
+        raise ValueError("incomplete Mine Stats component decisions")
+    for expected, actual in zip(failures, sorted(ledger["infeasible"], key=lambda x: x["component"])):
+        corrections = [{"cells": cells, "implied": {k: f"[{lo}, {hi}]" for k, (lo, hi) in bounds.items()}}
+                       for cells, bounds in zip(expected["corrections"], expected["implied"], strict=True)]
+        if (actual["component"] != expected["component"] or actual["cells"] != expected["cells"]
+                or not isinstance(actual["anchors"], list) or sorted(actual["anchors"]) != sorted(expected["instances"])
+                or actual["joint_only"] is not expected["joint_only"] or actual["minimum"] is not True
+                or actual["corrections"] != corrections):
+            raise ValueError(f"incorrect joint evidence for {expected['component']}")
+    print(f"mine_stats_components={len(components)} infeasible={len(failures)} joint_only={joint_only}")
+
+
+def check_mine_exceptions(ledger, identities):
+    # analyse() has now assigned the component of each jointly infeasible identity.
+    keys = ("family", "subject", "field", "group", "anchor", "cells", "certificate")
+    for state, section in (("iii", "discrepancies"), ("iv", "unresolved")):
+        items = [x for x in identities if x["state"] == state]
+        if len(ledger[section]) != len(items):
+            raise ValueError(f"incorrect Mine Stats {section} population")
+        for expected, actual in zip(sorted(items, key=mine.sort_key), sorted(ledger[section], key=mine.sort_key)):
+            record = {k: expected[k] for k in keys}
+            record["period"] = expected["period"].replace(" ", "")
+            if state == "iii":
+                share = expected["share"]
+                record.update(component=expected["component"], printed_share=expected["printed_share"],
+                              share=mine.fstr(Fraction(share) / 100) if share is not None else None)
+            else:
+                record["needs"] = expected["reason"]
+            if actual != record:
+                raise ValueError(f"incorrect Mine Stats {section} at {expected['anchor']}: "
+                                 f"expected {record}, got {actual}")
+
+
+def site_coverage(population, identities, files, pairs, displayed, *, anchors):
+    """Count distinct eligible locators. Different identities can disagree on the same cell."""
+    eligible = {at for at, entry in population.items() if entry[0] == "numeric"}
+    outcomes = defaultdict(set)
+    for item in identities:
+        refs = [item["anchor"]] if anchors else item["cells"]
+        if (not anchors and item.get("family") == mine.SWR_FAMILY and item["certificate"] == "nil_token"):
+            # FACT (mine_stats_census.decide_swr). Nil sales remove the member's
+            # rate from the equation even if the issuer printed a number there.
+            ops = item["_ops"]
+            refs = [item["anchor"]]
+            for rate, sold in zip(ops[:-1:2], ops[1:-1:2], strict=True):
+                if sold.kind != "nil":
+                    refs.extend((rate.loc, sold.loc))
+        for ref in refs:
+            if ref is None:
+                continue
+            quarter, address = ref.split(":", 1)
+            at = files[quarter] + ":" + address
+            if at in eligible:
+                outcomes[item["state"]].add(at)
+    # Reprinting an amount unchanged is not an arithmetic check. A reconstructed
+    # restatement or a basis conflict belongs to the later appearance only.
+    for (_, later), (state, _, _, _) in pairs.items():
+        if later in eligible and state in ("ii", "iii"):
+            outcomes[state].add(later)
+    outcomes["v"].update(at for at in eligible if displayed[at][0] == "refused")
+    names = {"i": "passing_identity", "ii": "explained", "iii": "discrepancy",
+             "iv": "undecidable", "v": "refused"}
+    counts = {name: len(outcomes[state]) for state, name in names.items()}
+    hits = Counter(at for state in names for at in outcomes[state])
+    return dict(counts, numeric=len(eligible), extraction_only=len(eligible - hits.keys()),
+                multiple_states=sum(n > 1 for n in hits.values()))
 
 
 def detail_unit(row, heading):
@@ -587,7 +721,7 @@ def check_arithmetic(payload, targets, displayed, profile):
             raise ValueError(f"incorrect derived count at {at}")
         for submitted, expected in zip(actual, values):
             # JSON booleans compare equal to 0 and 1 in Python.
-            if submitted != expected or type(submitted["v"]) is bool:
+            if submitted != expected or isinstance(submitted["v"], bool):
                 raise ValueError(f"incorrect {expected['name']} at {at}: expected {expected}, got {submitted}")
         states[state] += 1
         if alt:
@@ -610,11 +744,7 @@ def check_exception(item, row, profile):
     at = row["at"]
     cited = row["cited"]
     operands = cited["operands"]
-    # Compare JSON types as well as values (a signed residual can be -1, 0 or 1).
-    def same(a, b):
-        return a == b and json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str)
-
-    if not same(item["cited"], cited):
+    if not same_json(item["cited"], cited):
         raise ValueError(f"incorrect exception citations at {at}")
     if row["state"] == "iii":
         total, = (o for o in operands if o["role"] == "total")
@@ -626,7 +756,7 @@ def check_exception(item, row, profile):
         certificate = dict(equations, printed={k: total[k] for k in ("at", "sha256", "v")},
                            total_cell=item["cell"], line_cells=[ref.split("!")[-1] for ref in lines],
                            sign_flip_witness=flip, alternate_consistent=row["alternate_consistent"])
-        if item["label"] != "issuer_discrepancy" or not same(item["certificate"], certificate):
+        if item["label"] != "issuer_discrepancy" or not same_json(item["certificate"], certificate):
             raise ValueError(f"incorrect discrepancy certificate at {at}")
     elif row["state"] == "ii":
         rule, = (r for r in profile["reconstruction"] if
@@ -888,6 +1018,8 @@ def main():
     if not args.assurance:
         return
     expected = expected_pairs(rows, profile, displayed)
+    files = {quarter: file for file, (_, quarter) in sources.items()}
+    identities = mine_identities(args.workbook_dir, sources, args.profile, profile)
     payload = assurance_payload(read_json(args.assurance, parse_float=Decimal))
     ledger = payload["cross_vintage_ledger"]["mine_stats"]
     aisc_files = check_sources(payload, profile, through)
@@ -911,6 +1043,9 @@ def main():
             raise ValueError(f"incorrect exception subject at {at}")
         check_exception(exception, instances[at, exception["family"]], profile)
     print(f"visible_aisc_tables={tables} identity_targets={len(targets)}")
+    check_mine_identities(payload["mine_stats_ledger"], identities, files)
+    check_mine_components(payload["mine_stats_ledger"], identities)
+    check_mine_exceptions(payload["mine_stats_ledger"], identities)
     actual = receipt_pairs(ledger, sources, claims)
     missing = expected.keys() - actual.keys()
     extra = actual.keys() - expected.keys()
@@ -933,8 +1068,11 @@ def main():
         "ii_stated": 0,
     }
     for key, want in totals.items():
-        if ledger[key] != want:
+        if not same_json(ledger[key], want):
             raise SystemExit(f"{key}: expected {want}, got {ledger[key]}")
+    for scope in ("anchor", "participating"):
+        coverage = site_coverage(population, identities, files, expected, displayed, anchors=scope == "anchor")
+        print(f"mine_stats_site_quarter_{scope}_coverage=" + json.dumps(coverage, sort_keys=True))
     for name, count in sorted(counts.items()):
         print(f"{name}={count}")
     print(f"token_changes={sum(reason == 'token' for _, _, reason, _ in expected.values())}")

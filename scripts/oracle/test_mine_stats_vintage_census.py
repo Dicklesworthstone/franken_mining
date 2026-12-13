@@ -6,6 +6,7 @@ from contextlib import redirect_stdout
 from decimal import Decimal
 from fractions import Fraction
 
+from mine_stats_census import Op
 from mine_stats_extract3 import detail_metal
 from mine_stats_vintage_census import (
     aisc_result,
@@ -14,12 +15,16 @@ from mine_stats_vintage_census import (
     check_arithmetic,
     check_claims,
     check_exception,
+    check_mine_components,
+    check_mine_exceptions,
+    check_mine_identities,
     check_sources,
     check_targets,
     independent_cells,
     locator,
     receipt_pairs,
     row_metadata,
+    site_coverage,
     site_quarters,
 )
 
@@ -169,17 +174,17 @@ class AiscArithmeticTest(unittest.TestCase):
         self.assertEqual(self.score(rate=[1], numerator=[0], ounces=[1000])[0], "i")
 
     def test_ownership_and_reconstruction_each_need_their_own_evidence(self):
-        rate = dict(rate=[500], numerator=[100], ounces=[100])
+        rate = {"rate": [500], "numerator": [100], "ounces": [100]}
         self.assertEqual(self.score(**rate)[:2], ("iv", None))
         self.assertEqual(self.score(**rate, label_check=[1], share=Fraction(1, 2))[:2], ("i", True))
         self.assertEqual(self.score(**rate, label_check=[1], share=Fraction(3, 5))[:2], ("iv", None))
-        rate = dict(rate=[1602], numerator=[312], ounces=[202], counted=[26] * 12)
+        rate = {"rate": [1602], "numerator": [312], "ounces": [202], "counted": [26] * 12}
         self.assertEqual(self.score(**rate, component=[10])[:2], ("ii", None))
         self.assertEqual(self.score(**rate, component=[1])[:2], ("iv", None))
         self.assertEqual(self.score(**dict(rate, rate=[1545]), component=[10])[:2], ("i", True))
 
     def test_region_weights_refutation_and_missing_ounces(self):
-        region = dict(numerator=[100], member_rate=[100, 300, None], member_ounces=[10, 30, None])
+        region = {"numerator": [100], "member_rate": [100, 300, None], "member_ounces": [10, 30, None]}
         self.assertEqual(self.score(**region, rate=[250], ounces=[40])[:2], ("i", True))
         self.assertEqual(self.score(**region, rate=[200], ounces=[40])[:2], ("iv", None))
         self.assertEqual(self.score(**region, rate=[250], ounces=[41])[:2], ("v", None))
@@ -204,6 +209,94 @@ class AiscArithmeticTest(unittest.TestCase):
                 check_exception(dict(item, certificate=dict(cert, **change)), row, {})
         with self.assertRaisesRegex(ValueError, "citations.*B4"):
             check_exception(dict(item, cited=dict(cited, derived=[])), row, {})
+
+
+class MineStatsLedgerTest(unittest.TestCase):
+    def test_joint_failure_needs_both_minimum_corrections_and_their_exact_bounds(self):
+        # A = B/2 permits A up to 5.25, A = S needs at least 5.5. Each alone fits A = 5 ± 0.5.
+        a, b, s = [Op(k, "num", Fraction(v), Fraction(1, 2)) for k, v in (("A", 5), ("B", 10), ("S", 6))]
+        base = {"anchor": "A", "state": "i", "group": "current", "field": "prod", "certificate": None}
+        items = [dict(base, family="ownership", cells=["B", "A"], _ops=[b, a], _s=Fraction(1, 2)),
+                 dict(base, family="site_sheet", cells=["A", "S"], _ops=[a, s])]
+        corrections = [{"cells": ["B"], "implied": {"B": "[11, 11]"}},
+                       {"cells": ["S"], "implied": {"S": "[19/4, 21/4]"}}]
+        component = {"component": "A", "cells": ["A", "B", "S"], "anchors": ["A", "A"],
+                     "joint_only": True, "minimum": True, "corrections": corrections}
+        ledger = {"components": 1, "joint_only": 1, "infeasible_components": 1, "indeterminate": [],
+                  "infeasible": [component]}
+        with redirect_stdout(io.StringIO()):
+            check_mine_components(ledger, items)
+        self.assertEqual([x["state"] for x in items], ["i", "i"])
+        for change in ({"minimum": 1}, {"anchors": ["A"]}, {"corrections": corrections[:1]},
+                       {"corrections": [corrections[0], dict(corrections[1], implied={"S": "[4, 6]"})]}):
+            with self.assertRaisesRegex(ValueError, "joint evidence"):
+                check_mine_components(dict(ledger, infeasible=[dict(component, **change)]), items)
+
+    def test_unresolved_rate_keeps_its_operands_and_missing_fact(self):
+        row = {"family": "sold_weighted_rate", "field": "cost", "subject": "Region", "group": "prior",
+               "anchor": "q:s!A2", "cells": ["q:s!A1", "q:s!A2"], "certificate": None}
+        items = [dict(row, state="iv", period="2024 H1", reason="cost_totals_unpublished")]
+        entry = dict(row, period="2024H1", needs="cost_totals_unpublished")
+        ledger = {"discrepancies": [], "unresolved": [entry]}
+        check_mine_exceptions(ledger, items)
+        for rows in ([], [dict(entry, cells=[])], [dict(entry, needs="unknown")]):
+            with self.assertRaisesRegex(ValueError, "unresolved"):
+                check_mine_exceptions(dict(ledger, unresolved=rows), items)
+
+    def test_same_counts_cannot_hide_swaps_missing_rows_or_invalid_reasons(self):
+        families = ("ownership", "quarter_sum", "site_sheet", "sites_to_region", "region_to_total",
+                    "sites_to_subtotal", "sold_weighted_rate", "site_quarter_sum")
+        groups = [{"family": f, "n": 0, "i": 0, "iii": 0, "iv": 0, "v": 0, "np": 0, "v_by_reason": {}}
+                  for f in families]
+        groups[0].update(n=2, i=1, v=1, v_by_reason={"withheld": 1})
+        rows = [{"family": "ownership", "at": "f:QTD!C1", "state": "i"},
+                {"family": "ownership", "at": "f:QTD!C2", "state": "v"}]
+        identities = [{"family": "ownership", "anchor": "2026Q2:QTD!C1", "state": "i"},
+                      {"family": "ownership", "anchor": "2026Q2:QTD!C2", "state": "v", "reason": "excluded_e818"}]
+        ledger = {"records": rows, "construction": "rounded_once", "families": groups}
+
+        def check(**changes):
+            with redirect_stdout(io.StringIO()):
+                check_mine_identities(dict(ledger, **changes), identities, {"2026Q2": "f"})
+
+        check(records=rows[::-1])
+        for records in (rows[:1], rows + rows[:1], [dict(rows[0], state="v"), dict(rows[1], state="i")]):
+            with self.assertRaisesRegex(ValueError, "records differ"):
+                check(records=records)
+        for change in ({"n": 1}, {"i": True}, {"v_by_reason": {"blank_operand": 1}}, {"v_by_reason": {"withheld": True}}):
+            with self.assertRaisesRegex(ValueError, "counts for ownership"):
+                check(families=[dict(groups[0], **change)] + groups[1:])
+        with self.assertRaisesRegex(ValueError, "family population"):
+            check(families=groups[:-1] + groups[:1])
+        with self.assertRaisesRegex(ValueError, "construction"):
+            check(construction="component_sum")
+
+    def test_site_coverage_counts_distinct_cells_and_keeps_overlapping_outcomes(self):
+        population = {f"f:s!C{i}": ["numeric"] for i in range(1, 7)}
+        population["f:s!C7"] = ["not_published"]
+        displayed = dict.fromkeys(population, ("shown", "10"))
+        displayed["f:s!C6"] = ("refused", "unsupported")
+        identities = [{"anchor": "q:s!C1", "cells": ["q:s!C1", "q:s!C2", "q:s!C7"], "state": "i"},
+                      {"anchor": "q:s!C1", "cells": ["q:s!C1", "q:s!C2"], "state": "iii"},
+                      {"anchor": "q:s!C1", "cells": ["q:s!C1", None], "state": "v"}]
+        pairs = {("f:s!C3", "f:s!C4"): ("ii", None, "value", False),
+                 ("f:s!C3", "f:s!C5"): ("i", None, None, False)}
+        args = population, identities, {"q": "f"}, pairs, displayed
+        expected = {"numeric": 6, "passing_identity": 1, "discrepancy": 1, "refused": 2, "explained": 1,
+                    "undecidable": 0, "multiple_states": 1, "extraction_only": 3}
+        self.assertEqual(site_coverage(*args, anchors=True), expected)
+        self.assertEqual(site_coverage(*args, anchors=False),
+                         dict(expected, passing_identity=2, discrepancy=2, multiple_states=2, extraction_only=2))
+
+    def test_zero_weight_rate_gets_no_arithmetic_credit(self):
+        population = {"f:s!A1": ["numeric"], "f:s!A2": ["numeric"], "f:s!B2": ["numeric"]}
+        ops = [Op("q:s!A1", "num"), Op("q:s!B1", "nil"), Op("q:s!A2", "num"), Op("q:s!B2", "num"),
+               Op("q:s!A3", "num")]
+        identity = {"anchor": "q:s!A3", "cells": [o.loc for o in ops], "family": "sold_weighted_rate",
+                    "state": "i", "certificate": "nil_token", "_ops": ops}
+        counts = site_coverage(population, [identity], {"q": "f"}, {}, dict.fromkeys(population, ("shown", "10")),
+                               anchors=False)
+        self.assertEqual((counts["passing_identity"], counts["extraction_only"]), (2, 1))
 
 
 class MineStatsDetailTest(unittest.TestCase):

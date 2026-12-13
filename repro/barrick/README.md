@@ -70,8 +70,9 @@ and South America & Asia Pacific, consistent with the filed Q3 MD&A, p. 7. The r
 to both displayed years. The independent Mine Stats reader checks the new footings and sold-weighted
 rates, including the refusals for Loulo-Gounkoto's withheld 2025 comparisons.
 
-To verify every Mine Stats cross-vintage source pair and classification (E867), Mine Stats Claim key and
-value, and AISC operand linkage (E868) through 2026Q3, use Python 3.11 or newer and openpyxl 3.1.5.
+To check the Mine Stats identities, cross-vintage pairs and classifications (E867), Mine Stats Claim keys
+and values, and visible AISC identities and citations (E868) through 2026Q3, use Python 3.11 or newer
+and openpyxl 3.1.5.
 Run from the repository root after fetching the registered files.
 Choose an empty scratch directory for `$scratch`.
 
@@ -124,6 +125,20 @@ bounds outward. It uses the same-release share label, member weights or register
 where applicable. A reconstruction requires the printed inputs alone to miss and the extra component
 to close the interval. These results cover the known whole-amount tables. Unsupported operands stop
 the comparison. Hidden sheets, independent human review and the prospective blind run remain separate.
+
+DESIGN (bd-272.12). The same comparison uses `mine_stats_census.py` to check all eight Mine Stats
+families under their rounded-once construction. It checks each target cell, family and state, refusal
+counts by reason, discrepancies and unresolved rates. For ownership, quarter sums and summary-to-site
+comparisons, it also checks jointly infeasible groups, minimum correction sets and exact implied ranges.
+An identity can pass alone while its group fails. A correction set identifies cells to investigate.
+
+The two `mine_stats_site_quarter_*_coverage` lines count distinct numeric locators in the sealed population.
+`anchor` uses the target cell of each equation. `participating` includes its inputs as well, excluding
+rates removed from a weighted average because the member reported nil sales. Each view
+counts reconstructed restatements and basis conflicts on the later cell only. Reprinting an unchanged
+value gives no arithmetic credit. Display refusals count as refused. Cells with none of the five outcomes
+count as extraction only. A cell with several outcomes appears in each applicable count and once in
+`multiple_states`, so the outcome counts can overlap. Joint decisions are reported separately.
 
 For the historical through-2026Q2 counts in E861, pass a separate workspace root as the script's argument.
 Place `registries/sources/barrick.toml` from revision `08b06594558d635e09efe5183b38a3d6b6ab7431` in that root,
