@@ -1,11 +1,13 @@
 import io
 import json
+import tomllib
 import unittest
 from collections import Counter
 from contextlib import redirect_stdout
 from decimal import Decimal
 from fractions import Fraction
 
+import hemlo_ownership as hemlo
 from mine_stats_census import Op
 from mine_stats_extract3 import detail_metal
 from mine_stats_vintage_census import (
@@ -40,6 +42,54 @@ from mine_stats_vintage_census import (
 
 def reported_differences(log):
     return [json.loads(line) for line in log.getvalue().splitlines() if line.startswith("{")]
+
+
+class OperatingOwnershipTest(unittest.TestCase):
+    def test_headers_distinguish_quarter_operating_results_and_divestiture(self):
+        text = ("Other Mines - Gold Summary of Operating and Financial Data For the three months ended "
+                "9/30/24 6/30/24 Hemlo (100%), Ontario, Canada")
+        self.assertEqual(hemlo.operating_share("2024Q3", text), ("Operating Performance", "100%"))
+        for bad in (text * 2, text.replace("100%", "95%"), text.replace("9/30/24", "9/30/25"),
+                    text.replace("Hemlo", "Other"), text + " Hemlo (50%)", "Gold Reserves Hemlo (100%)"):
+            with self.assertRaises(ValueError):
+                hemlo.operating_share("2024Q3", bad)
+        results = (hemlo.RESULTS + " For the three months ended For the years ended 12/31/24 "
+                   "Hemlo (100%) Gold produced")
+        self.assertEqual(hemlo.operating_share("2024Q4", results), (hemlo.RESULTS, "100%"))
+        divested = "Operating Division Guidance Our 2025 actual gold and copper production Divested Sites Hemlo (100%)"
+        self.assertEqual(hemlo.operating_share("2025Q4", divested), (hemlo.DIVESTED, "100%"))
+        with self.assertRaises(ValueError):
+            hemlo.operating_share("2025Q4", results)
+
+    def test_companion_requires_its_own_registered_link(self):
+        source = dict(kind="aisc_reconciliation", quarter="2024Q4", filing_pdf_sha256="a" * 64,
+                      operating_ownership_pdf_sha256="b" * 64)
+        doc = dict(file="Barrick_Q4_2024_Results.pdf", kind="results_release", sha256="b" * 64, pages=12)
+        profile = dict(source=[source], document=[doc])
+        self.assertEqual(hemlo.filing(profile, "2024Q4"), doc)
+        for change in (dict(file="Other.pdf"), dict(kind="mda"), dict(pages=11), dict(sha256="a" * 64)):
+            with self.assertRaises(ValueError):
+                hemlo.filing(dict(profile, document=[dict(doc, **change)]), "2024Q4")
+        with self.assertRaises(ValueError):
+            hemlo.filing(dict(profile, source=[source, source]), "2024Q4")
+        with self.assertRaisesRegex(ValueError, "document link"):
+            hemlo.filing(dict(profile, source=[dict(source, operating_ownership_pdf_sha256=None)]), "2024Q4")
+
+    def test_append_preserves_existing_bytes_and_does_not_relabel_readers(self):
+        base = b'# existing evidence\nschema = "fmine.transcriptions.v1"\nissuer = "barrick"\n'
+        a = dict(doc="sample.pdf", doc_sha256="a" * 64, page=1, table="Operating Performance", row="Hemlo",
+                 col="Ownership", period="2024Q3", token="100%", quantity="workbook_ownership_hemlo_2024q3",
+                 reader="a", reader_kind="agent", basis="operating_site_ownership", unit="percent")
+        b = dict(a, reader="b")
+        one = hemlo.merge(base, [a])
+        paired = hemlo.merge(one, [a, b])
+        self.assertTrue(paired.startswith(one))
+        self.assertEqual(tomllib.loads(paired.decode())["entry"], [a, b])
+        self.assertEqual(hemlo.merge(paired, [a, b]), paired)
+        self.assertEqual(hemlo.merge(base, [a, a, b]), paired)
+        for change in (dict(page=2), dict(reader_kind="human"), dict(token="101%"), dict(quantity="other")):
+            with self.assertRaises(ValueError):
+                hemlo.merge(paired, [dict(a, **change)])
 
 
 class VisibleIdentitiesTest(unittest.TestCase):

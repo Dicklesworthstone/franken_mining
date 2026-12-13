@@ -48,6 +48,32 @@ cargo test --locked -p xtask --test cli_public_contract \
 reader results. The separate recovery and PDF-conflict tests require local two-reader transcriptions or a
 local technical-report extraction.
 
+### Verifying Hemlo's operating share
+
+DESIGN (bd-504e.4). The AISC and Mine Stats sheets omit Hemlo's percentage. To qualify the six
+original releases from 2024Q3 through 2025Q4, use the registered MD&A PDFs for 2024Q3 and all four
+2025 quarters, plus the 2024Q4 results release. That release identifies operating ownership on page 12.
+Year-end reserve interests have a different scope.
+
+Keep these PDFs in the registered corpus directory locally. The workbook fetcher skips PDFs. With
+Poppler's `pdftotext` and MuPDF's `mutool` on PATH, run the following from the project root. Set
+`$scratch` to a private directory outside Git.
+
+```sh
+python3 -I scripts/oracle/hemlo_ownership.py "$scratch/barrick.toml"
+```
+
+The new file includes the current local readings, if any. The command checks each linked document's
+bytes, page, operating context and printed share before writing. It refuses an existing output file.
+Both readers are software and use the same filing. They provide no human sign-off.
+The ordinary `fmine assure public --issuer barrick --json` run reads
+`registries/transcriptions/barrick.toml` in its workspace. Use the merged file there after checking
+the original registry is still its exact prefix. Keep all transcription files outside Git.
+Look for the page citations under `workbook_comparisons.rows[].basis_citations`. The original Claim keys
+remain unprinted. Historical `--through` runs deliberately skip local PDF evidence.
+
+### First-registered AISC counts
+
 To reproduce the first-registered AISC counts independently of Rust after fetching the workbooks:
 
 ```sh
