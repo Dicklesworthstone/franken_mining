@@ -3,7 +3,18 @@ import json
 import unittest
 from contextlib import redirect_stdout
 
+from mine_stats_extract3 import detail_metal
 from mine_stats_vintage_census import check_claims, locator, receipt_pairs
+
+
+class MineStatsDetailTest(unittest.TestCase):
+    def test_same_tab_can_report_different_metals_across_releases(self):
+        self.assertEqual(detail_metal("Mine Statistics (Gold)", "Minestats3"), "au")
+        self.assertEqual(detail_metal("Mine Statistics (Copper)", "Minestats3"), "cu")
+        self.assertEqual(detail_metal("Mine Statistics (Copper)", "Minestats4"), "cu")
+        for title in (None, "Mine Statistics", "Mine Statistics (Other)"):
+            with self.assertRaisesRegex(SystemExit, "Minestats3!A1"):
+                detail_metal(title, "Minestats3")
 
 
 class MineStatsClaimDisplayTest(unittest.TestCase):

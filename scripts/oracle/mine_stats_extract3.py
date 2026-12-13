@@ -1,14 +1,13 @@
-# Oracle for bd-gwf1.1 (label-anchored Mine Stats reader). Copied unchanged, apart from this header, from the W1
+# Oracle for bd-gwf1.1 (label-anchored Mine Stats reader). Originally copied from the W1
 # research scratch (w1/extract3.py, written 2026-10-29 00:13, before any Rust Mine Stats reader existed). Its output
 # long_all3.json (22,732 rows, sha256 8992ae5085591926037374d3c9f913b31e38d7cce0366bf2f2ca1c37577881dd) is the
 # reference W1 section 4's token census was taken from. It uses openpyxl, a reader independent of fmine-io.
 # Run: uv run -q --with openpyxl python3 -I scripts/oracle/mine_stats_extract3.py <new-out.json> <Mine_Stats xlsx...>
 # The workbooks are not in git; never commit long_all3.json (derived tables wait on OPEN-R7-1).
-"""Normalize ALL Barrick Mine Stats workbooks (Q1 2024 .. Q2 2026) into a long table with file:sheet!cell locators.
+"""Normalize Barrick Mine Stats workbooks into a long table with file:sheet!cell locators.
 Adapted from scratchpad/scripts/extract.py (C1). Label-anchored; no fixed row numbers.
-Usage: python3 -I extract2.py <out.json> <xlsx> [<xlsx> ...]   (downloads are parsed as data only)"""
-import sys, re, json, os, openpyxl
-from openpyxl.utils import get_column_letter
+Usage: python3 -I mine_stats_extract3.py <out.json> <xlsx> [<xlsx> ...]   (downloads are parsed as data only)"""
+import sys, re, json, os
 
 CHILD = {s.lower() for s in ['Open Pit Ore', 'Open Pit Waste', 'Underground', 'Open Pit', 'Oxide Mill', 'Roasters',
          'Autoclave', 'Heap Leach', 'Open Pit mined', 'Underground mined', 'Processed', 'Royalties', 'Depreciation',
@@ -70,9 +69,23 @@ def summary_metric(name):
     return f'{f}_usd_per_{"oz" if metal == "au" else "lb"}'
 
 
+def detail_metal(title, sheet):
+    # FACT (bd-272.6). Barrick Q2 2026 Minestats4!A1 and Q3 Minestats3!A1 both name copper.
+    labels = {'Mine Statistics (Gold)': 'au', 'Mine Statistics (Copper)': 'cu'}
+    normalized = ' '.join(str(title).split())
+    if normalized not in labels:
+        raise SystemExit(f'{sheet}!A1: unknown Mine Statistics metal heading {title!r}')
+    return labels[normalized]
+
+
 rows = []
-out = sys.argv[1]
-for path in sys.argv[2:]:
+paths = ()
+if __name__ == '__main__':
+    import openpyxl
+    from openpyxl.utils import get_column_letter
+    out, *paths = sys.argv[1:]
+
+for path in paths:
     fkey = os.path.basename(path).replace('Barrick_', '').replace('_Mine_Stats.xlsx', '')  # e.g. Q3_2025
     fq, fy = int(fkey[1]), int(fkey[3:])
     wb = openpyxl.load_workbook(path, data_only=True)
@@ -110,6 +123,7 @@ for path in sys.argv[2:]:
                 else:
                     r += 1
         elif ws.title.startswith('Minestats'):
+            metal = detail_metal(ws['A1'].value, ws.title)
             r = 1
             while r <= ws.max_row:
                 a = ws.cell(r, 1).value
@@ -148,7 +162,7 @@ for path in sys.argv[2:]:
                                 o, ob = own(site_of[c])
                                 rows.append(dict(file=fkey, fq=fq, fy=fy, sheet=ws.title, cell=f'{get_column_letter(c)}{rr}',
                                                  period_label=plabel, year=year, period=period, vintage='current' if year == fy else 'comparative',
-                                                 view='minestats', metal='cu' if ws.title == 'Minestats4' else 'au',
+                                                 view='minestats', metal=metal,
                                                  site_raw=site_of[c], site=sitename(site_of[c]), own=o, own_basis=ob,
                                                  section=sec, metric=name, metric_fn=fn, field=None, value=ws.cell(rr, c).value,
                                                  fmt=ws.cell(rr, c).number_format))
@@ -157,5 +171,7 @@ for path in sys.argv[2:]:
                 else:
                     r += 1
 
-json.dump(rows, open(out, 'x'), indent=0, default=str)  # 'x': never overwrite
-print(len(rows), 'rows')
+if __name__ == '__main__':
+    with open(out, 'x') as target:
+        json.dump(rows, target, indent=0, default=str)
+    print(len(rows), 'rows')
