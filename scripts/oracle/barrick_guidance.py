@@ -1,10 +1,12 @@
 """Read dated Barrick MD&A guidance into a new local registry (bd-bi9f.7).
 
-python3 -I scripts/oracle/barrick_guidance.py NEW_REGISTRY [--workspace ROOT] [--include-aif] [--include-lumwana]
+python3 -I scripts/oracle/barrick_guidance.py NEW_REGISTRY [--workspace ROOT] [--include-aif] [--include-lumwana] [--include-hemlo]
 Two software extractions, no human sign-off or evidence of advance registration.
 The MD&A tables include NGM components and omit their aggregate, unlabelled
 Hemlo and Lumwana, and dashes. --include-lumwana adds the latter only with
-its same-filing operating share. --include-aif also reads North Mara and Lumwana
+its same-filing operating share. --include-hemlo requires the operating evidence
+from 2023Q1 through the 2025Q4 disposal, including the linked 2024Q4 results release.
+--include-aif also reads North Mara and Lumwana
 from FY2025 AIF PDF pages 31 and 32 with operating ownership checked separately.
 FY2023 copper production is in M lbs, outside the kt series. Copper costs
 require a reconciliation labelling the pounds sold as attributable.
@@ -17,6 +19,7 @@ from fractions import Fraction
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import hemlo_ownership as hemlo
 from hemlo_ownership import page_texts, registry_parser, write_registry
 
 
@@ -48,6 +51,8 @@ TABLE = "Operating Division Guidance"
 CONSOLIDATED_COPPER_SALES = {"2022Q4", "2023Q1", "2023Q2"}
 OPERATING_TABLE = "Summary of Operating and Financial Data"
 ATTRIBUTABLE_NOTE = "Endnote 2: Attributable basis"
+HEMLO_PAGES = {"2023Q1": 68, "2023Q2": 36, "2023Q3": 36, "2023Q4": 24,
+               "2024Q1": 35, "2024Q2": 36, **hemlo.PAGES}
 LUMWANA_PAGES = {
     "2023Q3": 37, "2023Q4": 46,
     "2024Q1": 36, "2024Q2": 37, "2024Q3": 29, "2024Q4": 39,
@@ -81,6 +86,22 @@ def lumwana_share(quarter, text):
     return "100%"
 
 
+def hemlo_share(quarter, text):
+    if quarter == "2023Q1":
+        # FACT. The same sentence explicitly names both sites.
+        if text.count("Hemlo") != 1:
+            raise ValueError("2023Q1: ambiguous Hemlo ownership")
+        return ATTRIBUTABLE_NOTE, lumwana_share(quarter, text)
+    if quarter == "2023Q4":
+        flat = " ".join(text.split())
+        heading = hemlo.RESULTS + " For the three months ended For the years ended 12/31/23 "
+        if (flat.count(heading) != 1 or len(re.findall(r"\bHemlo\s*\(", flat)) != 1
+                or "Hemlo (100%) Gold produced (000s oz)" not in flat.partition(heading)[2]):
+            raise ValueError("2023Q4: missing or ambiguous Hemlo operating summary")
+        return hemlo.RESULTS, "100%"
+    return hemlo.operating_share(quarter, text)
+
+
 def check_header(text, year, copper):
     """Both engines emit headings in reading order outside layout mode."""
     volume, rate, cash, metal = (
@@ -107,9 +128,9 @@ def forecasts(text, site, share, annual, copper, layout, *, missing_actual=False
     # across many lines, so require a nonnumeric boundary after the fourth range.
     label = "(" + re.escape(f"{site} ({share}%)") + r"[a-z]?) "
     if share is None:
-        if site != "Lumwana" or not copper:
+        if (site, copper) not in {("Lumwana", True), ("Hemlo", False)}:
             raise ValueError(f"{site}: missing forecast ownership")
-        label = "(Lumwana) "
+        label = f"({site}) "
     if layout:
         lines = [" ".join(line.split()) for line in text.splitlines()]
         matches = [line for line in lines if line.startswith(site + " ")]
@@ -177,7 +198,7 @@ def filing(profile, quarter):
     return docs[0]
 
 
-def readings(root, profile, *, include_lumwana=False):
+def readings(root, profile, *, include_lumwana=False, include_hemlo=False):
     if profile["issuer"] != "barrick" or profile["schema"] != "fmine.sources.v1":
         raise ValueError("expected the Barrick source profile")
     for quarter, (_, page, gold_page, copper_page) in PAGES.items():
@@ -194,21 +215,40 @@ def readings(root, profile, *, include_lumwana=False):
         copper_sites = COPPER.copy()
         operating_basis = {}
         operating = LUMWANA_PAGES.get(quarter)
-        # DESIGN (bd-230t.2). Historical sales only, when the original workbook is registered.
+        # DESIGN (bd-230t.4). Historical production and sales require the original workbook.
         if quarter in {"2023Q1", "2023Q2"} and any(
                 s["kind"] == "mine_stats" and s["quarter"] == quarter for s in profile["source"]):
             operating = 68 if quarter == "2023Q1" else 37
         if include_lumwana and operating is not None:
             table = ATTRIBUTABLE_NOTE if quarter == "2023Q1" else OPERATING_TABLE
             for reader, text in page_texts(root, profile, doc, operating):
-                operating_basis[reader] = lumwana_share(quarter, text)
+                operating_basis["Lumwana", reader] = lumwana_share(quarter, text)
                 yield {"doc": doc["file"], "doc_sha256": doc["sha256"], "page": operating, "table": table,
-                       "row": "Lumwana", "col": "Ownership", "token": operating_basis[reader],
+                       "row": "Lumwana", "col": "Ownership", "token": operating_basis["Lumwana", reader],
                        "quantity": f"workbook_ownership_lumwana_{quarter.lower()}", "unit": "percent",
                        "basis": "operating_site_ownership", "period": quarter, "reader": reader, "reader_kind": "agent"}
             # DESIGN. Keep the literal forecast row. Only the operating summary prints the share.
             if quarter not in CONSOLIDATED_COPPER_SALES:
                 copper_sites["Lumwana"] = None
+        if include_hemlo and quarter in HEMLO_PAGES:
+            proof = doc
+            if quarter == "2024Q4":
+                proof = hemlo.filing(profile, quarter)
+                linked, = (s for s in profile["source"]
+                           if s["quarter"] == quarter and s["kind"] == "aisc_reconciliation")
+                if (linked["filing_pdf_sha256"] != doc["sha256"]
+                        or proof["published_at"] != doc["published_at"]):
+                    raise ValueError("2024Q4: companion results and guidance must share a filing and date")
+            operating = HEMLO_PAGES[quarter]
+            for reader, text in page_texts(root, profile, proof, operating):
+                table, token = hemlo_share(quarter, text)
+                operating_basis["Hemlo", reader] = token
+                yield dict(doc=proof["file"], doc_sha256=proof["sha256"], page=operating, table=table,
+                           row="Hemlo", col="Ownership", token=token,
+                           quantity=f"workbook_ownership_hemlo_{quarter.lower()}", unit="percent",
+                           basis="operating_site_ownership", period=quarter, reader=reader, reader_kind="agent")
+            if quarter != "2025Q4":
+                gold_sites["Hemlo"] = None
         tables = dict(page_texts(root, profile, doc, page, include_raw=True))
         # Keep Poppler's physical row boundaries and check its multiline column
         # labels separately, without borrowing MuPDF's reading of a heading.
@@ -222,7 +262,7 @@ def readings(root, profile, *, include_lumwana=False):
                     or headings.count(f"{year} forecast") != 5 or gold.count(f"{year} forecast") != 4
                     or headings.count("($/oz)") != (6 if annual else 3)
                     or gold.count("($/lb)") != (6 if annual else 3) or not end
-                    or any(site + " (" not in gold for site in gold_sites)
+                    or any(site + (" (" if share else " ") not in gold for site, share in gold_sites.items())
                     or ("Tongon" in gold) != ("Tongon" in gold_sites)
                     or any(site + " (" not in copper_rows for site in COPPER)
                     or (f"Our {quarter[:4]} actual gold and copper production" in flat) != annual):
@@ -250,7 +290,7 @@ def readings(root, profile, *, include_lumwana=False):
                     continue
                 stem = re.sub("[^a-z]+", "_", site.lower().replace("í", "i"))
                 for reader, text in tables.items():
-                    ownership = operating_basis[reader] if share is None else f"attributable:{Fraction(share) / 100}"
+                    ownership = operating_basis[site, reader] if share is None else f"attributable:{Fraction(share) / 100}"
                     label, tokens = forecasts(text, site, share, annual, copper, reader == "poppler_layout",
                                               missing_actual=quarter == "2023Q4" and site == "Porgera")
                     for kind, token, column in zip(("production", metric, "aisc"), tokens, columns, strict=True):
@@ -330,10 +370,11 @@ if __name__ == "__main__":
         parser = registry_parser(__doc__)
         parser.add_argument("--include-aif", action="store_true")
         parser.add_argument("--include-lumwana", action="store_true")
+        parser.add_argument("--include-hemlo", action="store_true")
         args = parser.parse_args()
 
         def selected(root, profile):
-            yield from readings(root, profile, include_lumwana=args.include_lumwana)
+            yield from readings(root, profile, include_lumwana=args.include_lumwana, include_hemlo=args.include_hemlo)
             if args.include_aif:
                 yield from aif_readings(root, profile)
 

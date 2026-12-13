@@ -101,6 +101,46 @@ class OperatingOwnershipTest(unittest.TestCase):
 
 
 class OperatingGuidanceTest(unittest.TestCase):
+    def test_hemlo_needs_the_original_operating_context(self):
+        heading = hemlo.RESULTS + " For the three months ended For the years ended 12/31/23 "
+        row = "Hemlo (100%) Gold produced (000s oz)"
+        full = heading + row
+        self.assertEqual(guidance.hemlo_share("2023Q4", full), (hemlo.RESULTS, "100%"))
+        for bad in (row, full + " " + row, full.replace("100%", "80%"), full.replace("23", "24"),
+                    full.replace("Gold produced", "Gold reserves")):
+            with self.assertRaises(ValueError):
+                guidance.hemlo_share("2023Q4", bad)
+        line = "Hemlo 140 - 160 1,470 - 1,570 1,210 - 1,290 1,600 - 1,700"
+        for layout in (True, False):
+            self.assertEqual(guidance.forecasts(line, "Hemlo", None, False, False, layout),
+                             ("Hemlo", ("140 - 160", "1,210 - 1,290", "1,600 - 1,700")))
+            for bad in (line + "\n" + line, line.replace("140", "(50%) 140"), line + " 3"):
+                with self.assertRaises(ValueError):
+                    guidance.forecasts(bad, "Hemlo", None, False, False, layout)
+
+    @unittest.skipUnless(os.environ.get("FMINE_REAL_FILES") == "1", "needs registered reports and both readers")
+    def test_hemlo_ranges_keep_their_own_release_and_disposal_boundary(self):
+        root = Path(__file__).resolve().parents[2]
+        profile = tomllib.loads((root / "registries/sources/barrick.toml").read_text())
+        rows = [r for r in guidance.readings(root, profile, include_hemlo=True) if r["row"] == "Hemlo"]
+        self.assertEqual(len(rows), 2 * (12 + 33))
+        for quarter, page in guidance.HEMLO_PAGES.items():
+            proof = [r for r in rows if r["period"] == quarter]
+            a, b = proof
+            self.assertEqual({a["reader"], b["reader"]}, {"poppler_layout", "mupdf_text"})
+            self.assertEqual(dict(a, reader=b["reader"]), b)
+            self.assertEqual((a["page"], a["token"]), (page, "100%"))
+            doc = guidance.filing(profile, quarter)
+            expected = hemlo.filing(profile, quarter) if quarter == "2024Q4" else doc
+            self.assertEqual(a["doc_sha256"], expected["sha256"])
+            for reader in (a["reader"], b["reader"]):
+                ranges = [r for r in rows if r["doc"] == doc["file"] and r["reader"] == reader
+                          and r["quantity"].startswith("guidance_")]
+                self.assertEqual(len(ranges), 0 if quarter == "2025Q4" else 3)
+                for r in ranges:
+                    self.assertEqual(r["basis"].split(";")[0], a["token"])
+                    self.assertEqual(r["page"], guidance.PAGES[quarter][1])
+
     def test_whole_share_requires_dated_operating_summary_and_exact_forecast_row(self):
         text = ("Lumwana (100%), Zambia Summary of Operating and Financial Data For the three months ended "
                 "For the nine months ended 9/30/26 Copper produced (kt) Copper sold (kt) "

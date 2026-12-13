@@ -143,6 +143,47 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "requires FMINE_WORKSPACE with the original 2023 workbooks and --include-hemlo readings"]
+    fn hemlo_uses_only_original_operating_shares_and_refuses_the_disposal_stub() {
+        let root = std::path::PathBuf::from(std::env::var_os("FMINE_WORKSPACE").unwrap());
+        let report =
+            guidance::track_record::run(&root, "barrick", Some("hemlo"), "2026-02-05").unwrap();
+        assert_eq!(report.rows.len(), 33);
+        for row in &report.rows {
+            let original = &row.first_published;
+            if row.year == 2025 {
+                assert_eq!(original.status, "definition_changed");
+                assert!(original.score.is_none());
+                continue;
+            }
+            assert_eq!(original.status, "original_annual_release");
+            assert!(original.score.is_some());
+            if row.metric == "production_koz" {
+                assert!(original.operating_share.is_none());
+                continue;
+            }
+            let proof = original.operating_share.as_ref().unwrap();
+            let expected = match row.year {
+                2023 => "Barrick_Q4_2023_MD-A.pdf:p24:",
+                2024 => "Barrick_Q4_2024_Results.pdf:p12:",
+                year => panic!("unexpected year {year}"),
+            };
+            assert!(proof.locator.starts_with(expected));
+            assert!(proof.locator.ends_with("Hemlo/Ownership = 100%"));
+            assert_eq!(row.latest_registered.status, "unusable_outcome");
+            assert!(row.latest_registered.operating_share.is_none());
+        }
+        let first =
+            guidance::run_public(&root, "barrick", "hemlo", "2024Q1", "2024-05-01").unwrap();
+        assert_eq!(first.history.tier, EnvelopeTier::T1);
+        assert_eq!(first.history_sources.len(), 2);
+        let q = &first.history_sources[0].quarters[0];
+        assert_eq!(q.id, "2023Q1");
+        assert_eq!(q.sold.anchors[1], q.aisc.anchors[1]);
+        assert!(q.sold.anchors[1].locator.contains(":p68:Endnote 2"));
+    }
+
+    #[test]
     fn rolling_and_cross_year_windows_are_compared_without_rewriting_source_periods() {
         let (report, mut cells) = fixture();
         for (template, token) in cells[..3].to_vec().iter().zip(["70", "70", "1300"]) {

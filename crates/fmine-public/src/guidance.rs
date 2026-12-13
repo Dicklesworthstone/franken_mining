@@ -375,18 +375,8 @@ fn guidance_rows<'a>(
 }
 
 fn sha_bytes(hex: &str) -> Result<[u8; 32]> {
-    if hex.len() != 64 || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err(refuse(
-            RefusalCode::DigestMismatch505,
-            "invalid document sha256",
-        ));
-    }
-    let mut out = [0; 32];
-    for (index, byte) in out.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&hex[index * 2..index * 2 + 2], 16)
-            .map_err(|_| refuse(RefusalCode::DigestMismatch505, "invalid document sha256"))?;
-    }
-    Ok(out)
+    fmine_calib::record::parse_hex32(&hex.to_ascii_lowercase())
+        .ok_or_else(|| refuse(RefusalCode::DigestMismatch505, "invalid document sha256"))
 }
 
 #[allow(
@@ -544,10 +534,17 @@ fn operating_share<'a>(c: &KeyedCell, shares: &'a OperatingShares) -> Option<&'a
 }
 
 fn needs_operating_share(c: &KeyedCell) -> bool {
-    let line = c.key.line.label.as_str();
-    c.key.ownership_basis == OwnershipBasis::Unprinted
-        && c.key.scope == Scope::Site
+    const GOLD: [&str; 3] = [
+        "summary:au_sold_attr_koz",
+        "summary:aisc_usd_per_oz",
+        "summary:tcc_usd_per_oz",
+    ];
+    let key = &c.key;
+    let line = key.line.label.as_str();
+    key.ownership_basis == OwnershipBasis::Unprinted
+        && key.scope == Scope::Site
         && (COPPER_SALES.contains(&line)
+            || (key.issuer == "barrick" && key.subject == "Hemlo" && GOLD.contains(&line))
             || matches!(
                 line,
                 COPPER_PRODUCTION_MLB | "summary:aisc_usd_per_lb" | "summary:c1_usd_per_lb"
@@ -564,12 +561,15 @@ fn operating_shares(
     let mut needed = BTreeMap::new();
     for c in cells.iter().filter(|c| needs_operating_share(c)) {
         let site = site_key(&c.key.subject);
-        if selected(c, &site) {
-            let vintage = &c.key.reporting_vintage;
+        let vintage = &c.key.reporting_vintage;
+        if selected(c, &site)
+            && let Some(book) = workbook(profile, vintage)
+            && let Some(link) = profile.workbook_filings.get(&book.file_name)
+        {
             let stem = site.replace('-', "_");
             let release = vintage.release.to_ascii_lowercase();
             let id = format!("workbook_ownership_{stem}_{release}");
-            needed.insert(id, (vintage, &c.key.subject));
+            needed.insert(id, (vintage, &c.key.subject, link));
         }
     }
     let mut shares = OperatingShares::new();
@@ -582,11 +582,40 @@ fn operating_shares(
         return Ok(shares);
     };
     let agreed = &report.agreement;
-    for (key, (vintage, subject)) in needed {
+    for (key, (vintage, subject, link)) in needed {
         let mut rows = agreed.accepted.iter().filter(|a| a.quantity == key);
         let Some(a) = rows.next() else { continue };
-        let filing =
-            workbook(profile, vintage).and_then(|s| profile.workbook_filings.get(&s.file_name));
+        let Some(doc) = profile.documents.iter().find(|d| d.file == a.locator.doc) else {
+            continue;
+        };
+        let (page, table) = (a.locator.page, a.locator.table.as_str());
+        let gold = "Production and Cost Summary - Gold (continued)";
+        let source = (profile.issuer.as_str(), subject.as_str(), a.period.as_str());
+        let header = match source {
+            ("barrick", "Lumwana" | "Hemlo", "2023Q1") => (68, "Endnote 2: Attributable basis"),
+            ("barrick", "Hemlo", "2023Q4") => (24, gold),
+            ("barrick", "Hemlo", "2024Q4") => (12, gold),
+            ("barrick", "Hemlo", "2025Q4") => (12, "Operating Division Guidance – Divested Sites"),
+            ("barrick", "Hemlo", "2023Q2" | "2023Q3" | "2024Q2") => (36, "Operating Performance"),
+            ("barrick", "Hemlo", "2024Q1") => (35, "Operating Performance"),
+            ("barrick", "Hemlo", "2024Q3" | "2025Q3") => (28, "Operating Performance"),
+            ("barrick", "Hemlo", "2025Q1") => (22, "Operating Performance"),
+            ("barrick", "Hemlo", "2025Q2") => (27, "Operating Performance"),
+            ("barrick", "Hemlo", _) => continue,
+            _ => (page, "Summary of Operating and Financial Data"),
+        };
+        // FACT (bd-bi9f.17). The FY2024 gold summary is in the same filing's results release.
+        let linked = if source == ("barrick", "Hemlo", "2024Q4") {
+            doc.kind == "results_release"
+                && profile.workbook_filings.values().any(|s| {
+                    s.pdf_sha256 == link.pdf_sha256
+                        && s.accession.is_some()
+                        && s.accession == link.accession
+                        && s.operating_ownership_pdf_sha256.as_ref() == Some(&doc.sha256)
+                })
+        } else {
+            doc.kind == "mda" && doc.url == link.pdf_url && doc.sha256 == link.pdf_sha256
+        };
         if rows.next().is_none()
             && agreed.is_complete_for_prefix(&key)
             && a.period == vintage.release
@@ -595,21 +624,9 @@ fn operating_shares(
             && a.unit == "percent"
             && a.basis == "operating_site_ownership"
             && a.locator.col == "Ownership"
-            && match (profile.issuer.as_str(), subject.as_str(), a.period.as_str()) {
-                // FACT (bd-230t.2). Endnote 2 defines attributable basis as 100% for Lumwana.
-                ("barrick", "Lumwana", "2023Q1") => {
-                    a.locator.page == 68 && a.locator.table == "Endnote 2: Attributable basis"
-                }
-                _ => a.locator.table == "Summary of Operating and Financial Data",
-            }
-            && let Some(link) = filing
-            && link.pdf_sha256 == a.doc_sha256
-            && profile.documents.iter().any(|d| {
-                d.file == a.locator.doc
-                    && d.kind == "mda"
-                    && d.url == link.pdf_url
-                    && d.sha256 == a.doc_sha256
-            })
+            && doc.sha256 == a.doc_sha256
+            && linked
+            && (page, table) == header
         {
             let at = format!("{} = {}", a.locator, a.token);
             let anchor = SourceAnchor::new(&a.locator.doc, sha_bytes(&a.doc_sha256)?, at);

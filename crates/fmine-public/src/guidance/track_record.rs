@@ -246,26 +246,18 @@ fn checked_document<'a>(
 }
 
 fn stated_guidance(row: &Accepted) -> Result<Guidance> {
-    match row.value {
-        Token::AtMost(d) => {
-            return Ok(Guidance::AtMost {
-                upper: super::decimal(d)?,
-            });
-        }
-        Token::AtLeast(d) => {
-            return Ok(Guidance::AtLeast {
-                lower: super::decimal(d)?,
-            });
-        }
-        Token::Point(_) | Token::Range(..) => {}
-    }
-    let range = super::token_interval(row.value, false)?;
-    Ok(if range.lo == range.hi {
-        Guidance::Point { value: range.lo }
-    } else {
-        Guidance::Range {
-            lo: range.lo,
-            hi: range.hi,
+    use super::decimal;
+    Ok(match row.value {
+        Token::AtMost(d) => Guidance::AtMost { upper: decimal(d)? },
+        Token::AtLeast(d) => Guidance::AtLeast { lower: decimal(d)? },
+        Token::Point(d) => Guidance::Point { value: decimal(d)? },
+        Token::Range(a, b) => {
+            let (lo, hi) = (decimal(a)?, decimal(b)?);
+            if lo == hi {
+                Guidance::Point { value: lo }
+            } else {
+                Guidance::Range { lo, hi }
+            }
         }
     })
 }
@@ -428,14 +420,9 @@ fn outcome(
     let original_release = format!("{year:04}Q4");
     // DESIGN (bd-bi9f.16). The operating heading describes this original year alone.
     let share = |c: &KeyedCell| {
-        if matches!(metric, "aisc_usd_per_lb" | "c1_usd_per_lb")
-            && c.key.reporting_vintage.release == original_release
-            && row.locator.row == c.key.subject
-        {
-            super::operating_share(c, shares)
-        } else {
-            None
-        }
+        super::operating_share(c, shares).filter(|_| {
+            c.key.reporting_vintage.release == original_release && row.locator.row == c.key.subject
+        })
     };
     let candidates: Vec<_> = cells
         .iter()
@@ -589,12 +576,12 @@ pub fn assess_with_workspace(
             requested.as_deref().is_none_or(|s| s == name)
                 && period.kind == PeriodKind::FullYear
                 && c.key.reporting_vintage.release == format!("{:04}Q4", period.year)
-                && c.key.unit == "usd_per_lb"
+                && matches!(c.key.unit.as_str(), "usd_per_lb" | "usd_per_oz")
                 && transcripts.agreement.accepted.iter().any(|a| {
                     a.locator.row == c.key.subject
                         && a.period == period.code()
                         && metric_key(&a.quantity)
-                            .is_some_and(|(s, m)| s == name && m.ends_with("_per_lb"))
+                            .is_some_and(|(s, m)| s == name && unit(m) == c.key.unit)
                 })
         })?
     } else {
@@ -701,8 +688,7 @@ pub fn assess_with_workspace(
             .unwrap_or("")
             .to_string();
         let initial: Vec<_> = indexes
-            .iter()
-            .copied()
+            .into_iter()
             .filter(|i| rows[*i].document.published_at == date)
             .collect();
         for i in &initial {
@@ -714,11 +700,7 @@ pub fn assess_with_workspace(
         let member = |o: &OutcomeAssessment| ScoringMember {
             id: site.clone(),
             guidance,
-            outcome: if row.ambiguous_earliest {
-                None
-            } else {
-                o.printed
-            },
+            outcome: o.printed.filter(|_| !row.ambiguous_earliest),
         };
         let pair = (member(&row.first_published), member(&row.latest_registered));
         groups.entry((year, metric, basis)).or_default().push(pair);
