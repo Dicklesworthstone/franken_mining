@@ -566,13 +566,39 @@ fn public_packet_files_match_the_checked_drafts_and_preserve_existing_files() {
         let out = root.join("target/packets");
         let ordinary = original(&root, selection);
         assert!(!out.exists());
+        let checked = command(&root, &[&["assure", "challenges"][..], selection].concat());
+        assert_eq!(checked.exit_code, 0);
+        let verify = |ext| {
+            replay(
+                &root,
+                &checked.to_json(),
+                &[&["--challenges", "--packets", ext][..], selection].concat(),
+            )
+        };
+        assert_eq!(verify(format).refusal.unwrap().code, "FMINE-REF-506");
+        assert!(!root.join("target").exists());
         let args = [&["assure", "public"][..], selection, &["--packets", format]].concat();
         let export = command(&root, &args);
         assert_eq!(export.exit_code, 0, "{}", export.to_json());
         assert_eq!(export.to_json(), ordinary.to_json());
-        let checked = command(&root, &[&["assure", "challenges"][..], selection].concat());
-        assert_eq!(checked.exit_code, 0);
         let data = payload(&checked);
+        let receipt = verify(format);
+        assert_eq!(receipt.exit_code, 0, "{}", receipt.to_json());
+        let proof = payload(&receipt);
+        assert_eq!(
+            proof.get("verified_packet_files").and_then(Json::as_str),
+            Some(format)
+        );
+        assert_eq!(
+            proof.get("packet_set_sha256"),
+            data.get("packet_set_sha256")
+        );
+        assert_eq!(
+            proof.get("external_use_allowed").and_then(Json::as_bool),
+            Some(false)
+        );
+        let other = if format == "md" { "json" } else { "md" };
+        assert_eq!(verify(other).refusal.unwrap().code, "FMINE-REF-505");
         let packets = data.get("packets").unwrap().as_array().unwrap();
         assert!(!packets.is_empty());
         assert_eq!(std::fs::read_dir(&out).unwrap().count(), packets.len());
@@ -594,14 +620,73 @@ fn public_packet_files_match_the_checked_drafts_and_preserve_existing_files() {
         let mut edited = std::fs::read(&path).unwrap();
         edited[0] ^= 1;
         std::fs::write(&path, &edited).unwrap();
+        let failure = verify(format).refusal.unwrap();
+        assert_eq!(failure.code, "FMINE-REF-505");
+        assert!(failure.what.contains(first));
         assert_eq!(command(&root, &args).refusal.unwrap().code, "FMINE-REF-507");
         assert_eq!(std::fs::read(&path).unwrap(), edited);
         std::fs::write(out.join("review-note"), "keep").unwrap();
+        assert!(
+            verify(format)
+                .refusal
+                .unwrap()
+                .what
+                .contains("unexpected files")
+        );
         assert_eq!(command(&root, &args).refusal.unwrap().code, "FMINE-REF-507");
         assert_eq!(
             std::fs::read_to_string(out.join("review-note")).unwrap(),
             "keep"
         );
+    }
+}
+
+#[test]
+fn draft_replay_requires_exact_filenames_and_regular_files() {
+    let source = workspace();
+    let exported = command(
+        &source,
+        &["assure", "public", "--synthetic", "--packets", "md"],
+    );
+    assert_eq!(exported.exit_code, 0);
+    let saved = command(&source, &["assure", "challenges", "--synthetic"]).to_json();
+    let inputs = source.join("target/packets");
+    let mut entries: Vec<_> = std::fs::read_dir(&inputs)
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    entries.sort_by_key(|e| e.file_name());
+    let first = entries.first().unwrap();
+    let verify = |root: &Path| {
+        replay(
+            root,
+            &saved,
+            &["--synthetic", "--challenges", "--packets", "md"],
+        )
+    };
+    let root = workspace();
+    let out = root.join("target/packets");
+    std::fs::create_dir_all(&out).unwrap();
+    for file in entries.iter().skip(1) {
+        std::fs::copy(file.path(), out.join(file.file_name())).unwrap();
+    }
+    assert_eq!(verify(&root).refusal.unwrap().code, "FMINE-REF-505");
+    assert!(!out.join(first.file_name()).exists());
+    let wrong_case = first.file_name().to_string_lossy().to_uppercase();
+    std::fs::copy(first.path(), out.join(wrong_case)).unwrap();
+    assert_eq!(verify(&root).refusal.unwrap().code, "FMINE-REF-505");
+    #[cfg(unix)]
+    {
+        let root = workspace();
+        let out = root.join("target/packets");
+        std::fs::create_dir_all(&out).unwrap();
+        for file in &entries {
+            std::os::unix::fs::symlink(file.path(), out.join(file.file_name())).unwrap();
+        }
+        assert_eq!(verify(&root).refusal.unwrap().code, "FMINE-REF-505");
+        let linked = workspace();
+        std::os::unix::fs::symlink(source.join("target"), linked.join("target")).unwrap();
+        assert_eq!(verify(&linked).refusal.unwrap().code, "FMINE-REF-505");
     }
 }
 
@@ -612,6 +697,7 @@ fn packet_files_require_an_explicit_compatible_public_run() {
         "assure public --synthetic --packets bad",
         "assure public --synthetic --packets md --packets json",
         "assure replay saved.json --synthetic --packets md",
+        "assure replay saved.json --issuer synthetic --challenges --packets md --definitions bad",
         "assure challenges --synthetic --packets json",
         "assure public --issuer synthetic --definitions bad --packets md",
         "assure public --synthetic --output copy --packets md",
@@ -940,6 +1026,23 @@ fn challenge_replay_distinguishes_cuts_even_when_the_same_workbooks_qualify() {
         )
     };
     assert_eq!(replay_at("2030Q2").exit_code, 0);
+    expect_mismatch(
+        replay(
+            &root,
+            &saved,
+            &[
+                "--challenges",
+                "--issuer",
+                "synthetic",
+                "--through",
+                "2030Q3",
+                "--packets",
+                "md",
+            ],
+        ),
+        "$.payload.through",
+        "replayed_value_mismatch",
+    );
     expect_mismatch(
         replay_at("2030Q3"),
         "$.payload.through",

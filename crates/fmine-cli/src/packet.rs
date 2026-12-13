@@ -709,6 +709,72 @@ pub(super) fn hidden_exclusions(report: &PublicAssuranceReport) -> Result<String
     Ok(out)
 }
 
+pub(super) fn extension(format: crate::OutputFormat) -> &'static str {
+    match format {
+        crate::OutputFormat::Markdown => "md",
+        crate::OutputFormat::Json => "json",
+    }
+}
+
+fn draft_body(packet: &ChallengePacket, format: crate::OutputFormat) -> String {
+    match format {
+        crate::OutputFormat::Markdown => packet.to_markdown(),
+        crate::OutputFormat::Json => packet.to_json(),
+    }
+}
+
+/// DESIGN (bd-koef). Compare exact directory entries even on case-insensitive volumes.
+/// Only open expected regular files. Replay must never create or repair missing drafts.
+pub(super) fn verify_drafts(
+    root: &std::path::Path,
+    packets: &[ChallengePacket],
+    format: crate::OutputFormat,
+) -> Result<(), Refusal> {
+    use std::fs;
+    use std::io::Read as _;
+
+    let mismatch = |detail| Refusal::new(RefusalCode::DigestMismatch505, detail);
+    let unreadable = |e| input_refusal(format!("cannot read target/packets ({e})"));
+    let target = root.join("target");
+    let out = target.join("packets");
+    for path in [&target, &out] {
+        if !fs::symlink_metadata(path).map_err(unreadable)?.is_dir() {
+            return Err(mismatch(format!(
+                "expected a directory at {}",
+                path.display()
+            )));
+        }
+    }
+    let mut names = BTreeSet::new();
+    for entry in fs::read_dir(&out).map_err(unreadable)? {
+        let name = entry.map_err(unreadable)?.file_name();
+        if !names.insert(name) || names.len() > packets.len() {
+            return Err(mismatch("unexpected files in target/packets".to_owned()));
+        }
+    }
+    for packet in packets {
+        let name = format!("{}.{}", packet.id(), extension(format));
+        if !names.remove(std::ffi::OsStr::new(&name)) {
+            return Err(mismatch(format!("missing draft target/packets/{name}")));
+        }
+        let path = out.join(&name);
+        let meta = fs::symlink_metadata(&path).map_err(unreadable)?;
+        let body = draft_body(packet, format);
+        let mut bytes = Vec::new();
+        if meta.is_file() && meta.len() == body.len() as u64 {
+            fs::File::open(&path)
+                .map_err(unreadable)?
+                .take(meta.len() + 1)
+                .read_to_end(&mut bytes)
+                .map_err(unreadable)?;
+        }
+        if bytes != body.as_bytes() {
+            return Err(mismatch(format!("draft mismatch at target/packets/{name}")));
+        }
+    }
+    Ok(())
+}
+
 /// DESIGN (BD-349.S3). An existing draft set is read-only. Never mix evidence
 /// from two runs or replace an edited review copy, even on a retry.
 pub(super) fn write_drafts(
@@ -740,28 +806,20 @@ pub(super) fn write_drafts(
     let target = root.join("target");
     directory(&target)?;
     let out = target.join("packets");
-    let fresh = directory(&out)?;
-    if !fresh && fs::read_dir(&out).map_err(io_error)?.count() != packets.len() {
-        return Err(conflict());
+    if !directory(&out)? {
+        return verify_drafts(root, packets, format).map_err(|refusal| {
+            if refusal.code == RefusalCode::DigestMismatch505.as_str() {
+                conflict()
+            } else {
+                refusal
+            }
+        });
     }
     for packet in packets {
-        let (ext, body) = match format {
-            crate::OutputFormat::Markdown => ("md", packet.to_markdown()),
-            crate::OutputFormat::Json => ("json", packet.to_json()),
-        };
-        let path = out.join(format!("{}.{ext}", packet.id()));
-        if fresh {
-            let mut file = fs::File::create_new(path).map_err(io_error)?;
-            file.write_all(body.as_bytes()).map_err(io_error)?;
-        } else {
-            let meta = fs::symlink_metadata(&path).map_err(|_| conflict())?;
-            if !meta.is_file()
-                || meta.len() != body.len() as u64
-                || fs::read(path).map_err(io_error)? != body.as_bytes()
-            {
-                return Err(conflict());
-            }
-        }
+        let path = out.join(format!("{}.{}", packet.id(), extension(format)));
+        let mut file = fs::File::create_new(path).map_err(io_error)?;
+        file.write_all(draft_body(packet, format).as_bytes())
+            .map_err(io_error)?;
     }
     Ok(())
 }

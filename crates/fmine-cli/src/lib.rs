@@ -213,6 +213,7 @@ pub enum CliCommand {
         issuer: Option<String>,
         through: Option<String>,
         challenges: bool,
+        verify_packets: Option<OutputFormat>,
     },
     /// Replay a complete report including its explicitly selected declared-table appendix.
     AssureReplayTables {
@@ -2069,12 +2070,13 @@ pub fn parse_args(
         return Err("--discover requires 'lint'".to_string());
     }
     if packet_format.is_some()
+        && !replay_challenges
         && (positional[0] != "assure"
             || positional.get(1).map(String::as_str) != Some("public")
             || definitions.is_some()
             || html_definitions.is_some())
     {
-        return Err("--packets requires 'assure public' without source appendices".into());
+        return Err("--packets requires 'assure public' or 'assure replay --challenges' without source appendices".into());
     }
     if replay_challenges
         && (positional[0] != "assure"
@@ -2337,6 +2339,7 @@ pub fn parse_args(
                     issuer,
                     through,
                     challenges: replay_challenges,
+                    verify_packets: packet_format,
                 }
             } else if challenges || packet_format.is_some() {
                 let (issuer, through) = match selected {
@@ -3011,7 +3014,38 @@ pub fn enforce_cited_assurance_envelope(envelope: Envelope) -> Envelope {
     )
 }
 
+fn load_public_summary(
+    issuer: Option<&str>,
+    through: Option<&str>,
+    root: &Path,
+) -> Result<
+    (
+        fmine_public::PublicAssuranceReport,
+        Option<assure_figures::BoundFigures>,
+    ),
+    Refusal,
+> {
+    let Some(name) = issuer else {
+        return run_synthetic_assurance(&[]).map(|r| (r, None));
+    };
+    fmine_public::refuse_if_salted(root)?;
+    let mut profile = load_issuer_profile(root, name)?;
+    if let Some(bound) = through {
+        profile = profile.through(bound)?;
+    }
+    let mut report = run_public_assurance(&profile, root)?;
+    let replacement = reserve::in_assurance(root, &profile, &report)?;
+    let figures = assure_figures::bind(&mut report, replacement.as_ref())?;
+    Ok((report, figures))
+}
+
 fn challenge_envelope(report: &fmine_public::PublicAssuranceReport) -> Result<Envelope, Refusal> {
+    challenge_with_packets(report).map(|(env, _)| env)
+}
+
+fn challenge_with_packets(
+    report: &fmine_public::PublicAssuranceReport,
+) -> Result<(Envelope, Vec<packet::ChallengePacket>), Refusal> {
     let packets = packet::packets_from_report(report)?;
     let (mut env, digest) = checked_packet_set(report, &packets);
     if env.exit_code == 0 {
@@ -3031,7 +3065,7 @@ fn challenge_envelope(report: &fmine_public::PublicAssuranceReport) -> Result<En
             packet::hidden_exclusions(report)?
         ));
     }
-    Ok(env)
+    Ok((env, packets))
 }
 
 fn checked_packet_set(
@@ -3352,11 +3386,13 @@ fn execute_command_with_counts(
             issuer,
             through,
             challenges,
+            verify_packets,
         } => assure_replay::execute(
             input,
             issuer.as_deref(),
             through.as_deref(),
             *challenges,
+            *verify_packets,
             workspace_root,
         ),
         CliCommand::AssureReplayTables {
@@ -3382,26 +3418,10 @@ fn execute_command_with_counts(
             } else {
                 "assure challenges"
             };
-            if issuer.is_some()
-                && let Err(refusal) = fmine_public::refuse_if_salted(workspace_root)
-            {
-                return Envelope::refused(verb, refusal, to_doctor());
+            if issuer.is_none() && through.is_some() {
+                return Envelope::usage_error(verb, "--through requires --issuer");
             }
-            let report = match issuer {
-                Some(name) => load_issuer_profile(workspace_root, name)
-                    .and_then(|p| match through {
-                        Some(bound) => p.through(bound),
-                        None => Ok(p),
-                    })
-                    .and_then(|p| {
-                        let mut r = run_public_assurance(&p, workspace_root)?;
-                        let replacement = reserve::in_assurance(workspace_root, &p, &r)?;
-                        let figures = assure_figures::bind(&mut r, replacement.as_ref())?;
-                        Ok((r, figures))
-                    }),
-                None if through.is_none() => run_synthetic_assurance(&[]).map(|r| (r, None)),
-                None => return Envelope::usage_error(verb, "--through requires --issuer"),
-            };
+            let report = load_public_summary(issuer.as_deref(), through.as_deref(), workspace_root);
             let result = if is_report {
                 report.and_then(|(r, figures)| {
                     use fmine_report::public_m0 as m0_report;

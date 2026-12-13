@@ -1400,13 +1400,19 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     and Markdown. Unbounded exports omit the field. The packet digest covers the array, so two cuts
     can share that digest and still fail full replay. An older export without a cutoff cannot verify
     a bounded run. Assurance, challenge and report commands reject repeated source selectors.
+    DESIGN (bd-koef). Add `--packets md|json` to `assure replay <saved.json> --challenges` to
+    check the existing `target/packets` directory after the saved challenge envelope matches.
+    The exact filenames and all bytes must match the regenerated drafts, including whitespace.
+    Only a successful check sets `verified_packet_files` to the requested format. A different set
+    or linked path refuses (505), as does a changed file. Missing or unreadable directories
+    refuse (506). Replay never creates directories or writes files.
   - `check citations <citations.json> [--issuer <issuer>] [--ndjson]` audits a complete assurance envelope,
     a streaming newline-delimited JSON record sequence (`--ndjson`, schema `fmine.citation-check.ndjson.v1`,
     16 MiB per line, unbounded stream length; `NB-4`, `bd-8vsj`), or a
     selected citation object of at most 128 MiB. Source mode uses the named registry and verifies
     workbook bytes, visible cell values and four `m0-ledger/1` equations. Findings retain their
     exact JSON paths on `FMINE-REF-508`. Issuer-consistency excerpts retain their `sources`,
-    `instances` and `mine_stats_ledger.records` populations. `assure replay` checks reproducibility;
+    `instances` and `mine_stats_ledger.records` populations. `assure replay` checks reproducibility.
   - DESIGN (BD-349.S3). `assure public` with `--synthetic` or `--issuer <issuer> [--through YYYYQn]`
     accepts `--packets md|json` for internal review. After both citation checks pass, each visible packet
     goes to `target/packets/<id>.<format>` under the selected workspace. Standard output stays identical.

@@ -10,11 +10,14 @@ use fmine_evidence::{Refusal, RefusalCode};
 use fmine_io::omf::json::{self, Json};
 use fmine_public::AssuranceCountFormat;
 
-use crate::{CliCommand, Envelope, execute_command_with_counts, json_string as js, to_doctor};
+use crate::{
+    CliCommand, Envelope, OutputFormat, execute_command_with_counts, json_string as js, packet,
+    to_doctor,
+};
 
 pub(super) const VERB: &str = "assure replay";
-pub(super) const USAGE: &str = "assure replay <saved.json> (--issuer <issuer> [--through YYYYQn | --definitions <path> [--table-as-of YYYY-MM-DD] | --html-definitions <path> [--html-as-of YYYY-MM-DD] [--definitions <path> [--table-as-of YYYY-MM-DD]]] | --synthetic) or assure replay <saved.json> --challenges (--issuer <issuer> [--through YYYYQn] | --synthetic)";
-pub(super) const ROBOT_DOCS_JSON: &str = r#"{"command":"assure replay <saved.json> with explicit --issuer or --synthetic and the same optional --through, --definitions/--table-as-of, --html-definitions/--html-as-of selections","schema":"fmine.assurance-replay.v1","input":"Complete successful assure public JSON envelope, at most 256 MiB","challenges":"Use --challenges for a complete assure challenges JSON envelope with --synthetic or --issuer and optional --through. No table or HTML appendices. A match returns the packet set digest and grants no review or external use.","selection":"The caller selects the current registry, through quarter or explicit table/HTML definitions and their separate evidence cuts, or the built-in synthetic fixture. Saved metadata cannot select the inputs.","comparison":"Every field must match; JSON whitespace and object order are immaterial, array order and number tokens must match exactly","result":"Both SHA-256 digests, matched anchor and certificate on success. The first differing path accompanies FMINE-REF-505. Missing or altered sources retain their assurance refusal.","scope":"Read-only reproducibility against the current assurance implementation and selected local inputs. No historical registry authentication, independent oracle, or authorization to reuse an issued report."}"#;
+pub(super) const USAGE: &str = "assure replay <saved.json> (--issuer <issuer> [--through YYYYQn | --definitions <path> [--table-as-of YYYY-MM-DD] | --html-definitions <path> [--html-as-of YYYY-MM-DD] [--definitions <path> [--table-as-of YYYY-MM-DD]]] | --synthetic) or assure replay <saved.json> --challenges (--issuer <issuer> [--through YYYYQn] | --synthetic) [--packets md|json]";
+pub(super) const ROBOT_DOCS_JSON: &str = r#"{"command":"assure replay <saved.json> with explicit --issuer or --synthetic and the same optional --through, --definitions/--table-as-of, --html-definitions/--html-as-of selections","schema":"fmine.assurance-replay.v1","input":"Complete successful assure public JSON envelope, at most 256 MiB","challenges":"Use --challenges for a complete assure challenges JSON envelope with --synthetic or --issuer and optional --through. No table or HTML appendices. A match returns the packet set digest and grants no review or external use.","packet_files":"With --challenges add --packets md|json to compare every filename and byte in target/packets after the envelope matches. Only a successful directory check returns verified_packet_files with the selected format. Replay never writes drafts.","selection":"The caller selects the current registry, through quarter or explicit table/HTML definitions and their separate evidence cuts, or the built-in synthetic fixture. Saved metadata cannot select the inputs.","comparison":"Every field must match. JSON whitespace and object order are immaterial, array order and number tokens must match exactly","result":"Both SHA-256 digests, matched anchor and certificate on success. The first differing path accompanies FMINE-REF-505. Missing or altered sources retain their assurance refusal.","scope":"Read-only reproducibility against the current assurance implementation and selected local inputs. No historical registry authentication, independent oracle, or authorization to reuse an issued report."}"#;
 
 const NO_CLAIM: &str = "Reproduces the saved public assurance report against the selected local inputs and current implementation. It establishes neither issuer truth, independent numerical agreement, original publication time, historical registry authenticity, nor permission to reuse an issued report. Reference appendices keep their existing evidence limits.";
 // FACT (2026Q3 registered workbook replay): the current complete JSON envelope is 87,646,882 bytes.
@@ -54,8 +57,12 @@ pub(super) fn execute(
     issuer: Option<&str>,
     through: Option<&str>,
     challenges: bool,
+    verify_packets: Option<OutputFormat>,
     root: &Path,
 ) -> Envelope {
+    if issuer.is_none() && through.is_some() {
+        return Envelope::usage_error(VERB, "--through requires --issuer");
+    }
     if challenges {
         return execute_selected(
             input,
@@ -64,17 +71,20 @@ pub(super) fn execute(
                 through: through.map(str::to_owned),
             },
             root,
+            verify_packets,
         );
+    }
+    if verify_packets.is_some() {
+        return Envelope::usage_error(VERB, "--packets requires --challenges on replay");
     }
     let command = match issuer {
         Some(issuer) => CliCommand::AssurePublic {
             issuer: issuer.into(),
             through: through.map(str::to_owned),
         },
-        None if through.is_none() => CliCommand::AssureSynthetic,
-        None => return Envelope::usage_error(VERB, "--through requires --issuer"),
+        None => CliCommand::AssureSynthetic,
     };
-    execute_selected(input, &command, root)
+    execute_selected(input, &command, root, None)
 }
 
 pub(super) fn execute_tables(
@@ -92,6 +102,7 @@ pub(super) fn execute_tables(
             table_as_of: table_as_of.map(str::to_owned),
         },
         root,
+        None,
     )
 }
 
@@ -104,10 +115,16 @@ pub(super) fn execute_html(
         input,
         &CliCommand::AssurePublicHtml(selection.clone()),
         root,
+        None,
     )
 }
 
-fn execute_selected(input: &Path, command: &CliCommand, root: &Path) -> Envelope {
+fn execute_selected(
+    input: &Path,
+    command: &CliCommand,
+    root: &Path,
+    verify_packets: Option<OutputFormat>,
+) -> Envelope {
     let challenges = matches!(command, CliCommand::AssureChallenges { .. });
     let expected_verb = if challenges {
         "assure challenges"
@@ -216,7 +233,19 @@ fn execute_selected(input: &Path, command: &CliCommand, root: &Path) -> Envelope
         (false, _, false, true) => AssuranceCountFormat::LegacyDiagnostics,
         (false, _, false, false) => AssuranceCountFormat::LegacyGroups,
     };
-    let mut current = execute_command_with_counts(command, root, count_format);
+    let (mut current, drafts) = if let Some(format) = verify_packets {
+        match crate::load_public_summary(issuer, through, root)
+            .and_then(|(report, _)| crate::challenge_with_packets(&report))
+        {
+            Ok((env, packets)) => (env, Some((format, packets))),
+            Err(refusal) => return Envelope::refused(VERB, refusal, to_doctor()),
+        }
+    } else {
+        (
+            execute_command_with_counts(command, root, count_format),
+            None,
+        )
+    };
     if current.status != "ok" {
         current.verb = VERB.into();
         return current;
@@ -287,6 +316,15 @@ fn execute_selected(input: &Path, command: &CliCommand, root: &Path) -> Envelope
                 return invalid("missing packet set digest");
             };
             payload.push_str(&format!(r#","packet_set_sha256":{}"#, js(digest)));
+            if let Some((format, packets)) = drafts {
+                if let Err(refusal) = packet::verify_drafts(root, &packets, format) {
+                    return Envelope::refused(VERB, refusal, to_doctor());
+                }
+                payload.push_str(&format!(
+                    r#","verified_packet_files":{}"#,
+                    js(packet::extension(format))
+                ));
+            }
         }
         payload.push('}');
     } else if matched && let Some(report) = saved.get("payload") {
