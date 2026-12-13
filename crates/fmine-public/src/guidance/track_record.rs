@@ -369,12 +369,10 @@ fn checked_source<'a>(
 }
 
 fn score_source(
-    profile: &IssuerProfile,
     row: &Accepted,
     metric: &str,
     source: &KeyedCell,
 ) -> Result<(GuidanceScore, PrintedOutcome)> {
-    checked_source(profile, row, metric, source)?;
     let PublicValue::Number {
         displayed: Ok(text),
         under_status: None,
@@ -494,6 +492,14 @@ fn outcome(
             ),
         );
     };
+    if let Err(error) = checked_source(profile, row, metric, source) {
+        return failure("unusable_outcome", sources, error);
+    }
+    // DESIGN (INV-016). Status qualifies a visible annual observation. The current
+    // registry alone cannot establish what was known on an earlier decision date.
+    if let Some((status, error)) = target_status(profile, site, year) {
+        return failure(status, sources, error);
+    }
     let status = if source.key.reporting_vintage.release == original_release {
         "original_annual_release"
     } else if candidates
@@ -504,7 +510,7 @@ fn outcome(
     } else {
         "comparative_only_original_missing"
     };
-    match score_source(profile, row, metric, source) {
+    match score_source(row, metric, source) {
         Ok((score, printed)) => OutcomeAssessment {
             status,
             sources,
@@ -627,22 +633,14 @@ pub fn assess(
             as_of,
             &availability,
         );
-        if let Some((status, error)) = target_status(profile, &site, period.year) {
-            for outcome in [&mut first, &mut latest] {
-                outcome.score = None;
-                outcome.printed = None;
-                outcome.status = status;
-                outcome.refusal = Some(error.clone());
-            }
-        }
-        if document.published_at > format!("{:04}-12-31", period.year) {
+        if document.published_at >= format!("{:04}-12-31", period.year) {
             for outcome in [&mut first, &mut latest] {
                 outcome.score = None;
                 outcome.printed = None;
                 outcome.status = "guidance_timing_unproven";
                 outcome.refusal = Some(refuse(
                     RefusalCode::AssayLookahead108,
-                    "registered exact-byte guidance availability is after the target year; no historical score is asserted",
+                    "registered guidance availability must precede the annual close to support a historical score",
                 ));
             }
         }

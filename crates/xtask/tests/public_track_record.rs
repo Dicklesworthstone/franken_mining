@@ -818,11 +818,14 @@ fn altered_projection_unregistered_digest_and_pending_reading_cannot_score() {
 #[test]
 fn late_guidance_and_future_outcomes_cannot_become_historical_successes() {
     let (mut p, mut t, c) = fixture();
-    p.documents[0].published_at = "2031-02-01".into();
-    t.documents[0].published_at = "2031-02-01".into();
-    let r = run(&p, &t, &c);
-    assert!(r.rows.iter().all(|r| r.first_published.score.is_none()));
-    assert_eq!(r.rows[0].first_published.status, "guidance_timing_unproven");
+    for date in ["2030-12-31", "2031-02-01"] {
+        p.documents[0].published_at = date.into();
+        t.documents[0].published_at = date.into();
+        let r = run(&p, &t, &c);
+        assert!(r.rows.iter().all(|r| r.first_published.score.is_none()));
+        assert!(r.rows.iter().all(|r| r.latest_registered.score.is_none()));
+        assert_eq!(r.rows[0].first_published.status, "guidance_timing_unproven");
+    }
     let (mut p, t, c) = fixture();
     p.retrieved_utc = "2030-06-30T00:00:00Z".into();
     let r = track_record::assess(&p, &t, &c, None, "2030-07-01").unwrap();
@@ -994,6 +997,45 @@ fn printed_zaldivar_accent_matches_ascii_transcription_and_site_queries() {
         ascii.rows[0].first_published.score.unwrap().z,
         Some(Rat::new(3, 2).unwrap())
     );
+}
+
+#[test]
+fn future_disposal_cannot_change_a_report_before_annual_evidence_arrives() {
+    let (p, t, c) = fixture();
+    let earlier = |profile: &IssuerProfile, cut| {
+        track_record::assess(profile, &t, &c, Some("Example Mine"), cut).unwrap()
+    };
+    let mut disposed = p.clone();
+    disposed.subject_statuses = vec![SubjectStatus::from_date(
+        "Example Mine",
+        StatusKind::Disposed,
+        (2030, 12, 1),
+        "later disposal evidence",
+    )];
+    for cut in ["2030-07-01", "2031-01-01"] {
+        let reference = earlier(&p, cut);
+        let report = earlier(&disposed, cut);
+        assert_eq!(
+            report.rows[0].first_published.status,
+            "not_published_or_not_registered"
+        );
+        assert_eq!(report.to_json(), reference.to_json());
+        assert_eq!(report.to_markdown(), reference.to_markdown());
+    }
+    let latest: Vec<_> = c
+        .into_iter()
+        .filter(|cell| cell.key.reporting_vintage.release != "2030Q4")
+        .collect();
+    let report = run(&disposed, &t, &latest);
+    assert_eq!(
+        report.rows[0].first_published.status,
+        "not_published_or_not_registered"
+    );
+    assert_eq!(
+        report.rows[0].latest_registered.status,
+        "definition_changed"
+    );
+    assert!(report.rows[0].latest_registered.score.is_none());
 }
 
 #[test]
