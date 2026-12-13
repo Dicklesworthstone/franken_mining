@@ -1348,3 +1348,62 @@ published_at_basis = "INFERENCE: exact MD&A URL in Barrick Quarterly Reports ent
 pages = 74
 bytes = 1_869_430
 sha256 = "0da29ad5913e76f523ffb94885e894b7bf50206b10dd0c24948e092c33eae7eb"
+
+# FACT (bd-bi9f.11). Pre-M0 operating guidance, outside the workbook denominator.
+# Barrick Quarterly Reports, E859 query with the indicated year, fetched 2026-12-13.
+# 2022 feed SHA-256 7f6b4293d9a18f4af83e2e106dd7c0981702a88a565c6e2e3cc8076ff01c447c
+# 2023 feed SHA-256 82c99d1ddb0cc6f6cd415423957df0754287a1908414e54d46237a034aebb768
+[[document]]
+file = "Barrick_Q4_2022_MD-A.pdf"
+kind = "mda"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2022/q4/Barrick_Q4_2022_MD-A.pdf"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2023-02-15"
+published_at_basis = "INFERENCE: exact MD&A URL in Barrick Quarterly Reports entry 2689, document 7389 (2022 feed)"
+pages = 174
+bytes = 3_049_207
+sha256 = "320dcc86f843aef36cc0026dda567c8ccb89639be518ea7739a4dd6553de5c4e"
+
+[[document]]
+file = "Barrick_Q1_2023_MD-A.pdf"
+kind = "mda"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2023/q1/Barrick_Q1_2023_MD-A.pdf"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2023-05-03"
+published_at_basis = "INFERENCE: exact MD&A URL in Barrick Quarterly Reports entry 2690, document 7401 (2023 feed)"
+pages = 89
+bytes = 1_997_993
+sha256 = "788bf36643b63573fce5ec923c91ca8615357a60d477d52d15a48f92a0581566"
+
+[[document]]
+file = "Barrick_Q2_2023_MD-A.pdf"
+kind = "mda"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2023/q2/Barrick_Q2_2023_MD-A.pdf"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2023-08-08"
+published_at_basis = "INFERENCE: exact MD&A URL in Barrick Quarterly Reports entry 2693, document 7413 (2023 feed)"
+pages = 101
+bytes = 2_805_632
+sha256 = "ba13408df773923293c1b02cfe771b9d809baaba0fc4c1dff4c4b6966352a2cb"
+
+[[document]]
+file = "Barrick_Q3_2023_MD-A.pdf"
+kind = "mda"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2023/q3/Barrick_Q3_2023_MD-A.pdf"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2023-11-02"
+published_at_basis = "INFERENCE: exact MD&A URL in Barrick Quarterly Reports entry 2694, document 7428 (2023 feed)"
+pages = 98
+bytes = 2_159_364
+sha256 = "a0256de1f55728b6c87ca0346d1e68b6a3a6cb6ddbffb7b7e313cc9afff03390"
+
+[[document]]
+file = "Barrick_Q4_2023_MD-A.pdf"
+kind = "mda"
+url = "https://s25.q4cdn.com/322814910/files/doc_financial/quarterly_results/2023/q4/Barrick_Q4_2023_MD-A.pdf"
+url_basis = "fetched and verified 2026-12-13"
+published_at = "2024-02-14"
+published_at_basis = "INFERENCE: exact MD&A URL in Barrick Quarterly Reports entry 2697, document 7448 (2023 feed)"
+pages = 163
+bytes = 2_998_867
+sha256 = "1155d6e369bf897b2430279137b97dd41a2413733d91bf9efdf2df5ea96b833a"

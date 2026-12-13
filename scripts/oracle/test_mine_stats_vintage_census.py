@@ -102,20 +102,56 @@ class OperatingGuidanceTest(unittest.TestCase):
         profile = tomllib.loads((root / "registries/sources/barrick.toml").read_text())
         base = b'schema = "fmine.transcriptions.v2"\nissuer = "barrick"\n'
         rows = tomllib.loads(hemlo.merge(base, guidance.readings(root, profile)).decode())["entry"]
-        # FACT. FY2025 excludes Loulo-Gounkoto and FY2026 excludes Tongon.
+        # FACT. FY2023 includes Long Canyon, excludes Porgera and prints copper
+        # in M lbs. Only Q3 has attributable copper sales for the two rates.
+        # FY2025 excludes Loulo-Gounkoto and FY2026 excludes Tongon.
         self.assertEqual(Counter(r["period"] for r in rows),
-                         {"2024FY": 3 * 14 * 3 * 2, "2025FY": 4 * 13 * 3 * 2, "2026FY": 4 * 13 * 3 * 2})
-        self.assertEqual(len({r["doc"] for r in rows}), 11)
+                         {"2023FY": (4 * 12 * 3 + 2 * 2) * 2, "2024FY": 4 * 14 * 3 * 2,
+                          "2025FY": 4 * 13 * 3 * 2, "2026FY": 4 * 13 * 3 * 2})
+        self.assertEqual(len({r["doc"] for r in rows}), 16)
         pairs = {}
         for row in rows:
             pairs.setdefault((row["doc"], row["quantity"]), []).append(row)
-        self.assertEqual(len(pairs), 438)
+        self.assertEqual(len(pairs), 628)
+        self.assertEqual(pairs["Barrick_Q4_2022_MD-A.pdf", "guidance_long_canyon_production_koz"][0]["token"],
+                         "0 - 10")
+        self.assertEqual(pairs["Barrick_Q4_2023_MD-A.pdf", "guidance_porgera_production_koz"][0]["token"],
+                         "50 - 70")
         for a, b in pairs.values():
             self.assertEqual({a["reader"], b["reader"]}, {"poppler_layout", "mupdf_text"})
             self.assertEqual(dict(a, reader=b["reader"]), b)
             self.assertEqual(a["reader_kind"], "agent")
             self.assertTrue(a["col"].startswith(a["period"][:4] + " forecast "))
             self.assertNotIn(a["row"].split(" (")[0], ("Nevada Gold Mines", "Hemlo", "Lumwana"))
+            if a["period"] == "2023FY":
+                self.assertNotEqual(a["unit"], "kt")
+                if a["unit"] == "usd_per_lb":
+                    self.assertEqual(a["doc"], "Barrick_Q3_2023_MD-A.pdf")
+
+    def test_pre_workbook_pdf_has_its_own_dated_listing(self):
+        profile = tomllib.loads((Path(__file__).resolve().parents[2] / "registries/sources/barrick.toml").read_text())
+        doc = guidance.filing(profile, "2023Q4")
+        self.assertEqual(doc["published_at"], "2024-02-14")
+        for change in (dict(url=doc["url"].replace("q4/", "q3/")), dict(published_at="2024-02-13"),
+                       dict(published_at_basis=""), dict(kind="aif")):
+            with self.assertRaises(ValueError):
+                guidance.filing(dict(profile, document=[dict(doc, **change)]), "2023Q4")
+
+    def test_legacy_copper_volume_and_sold_basis_are_not_interchangeable(self):
+        header = ("2023 forecast attributable production (M lbs) 2023 forecast COSa ($/lb) "
+                  "2023 forecast C1 cash costsb ($/lb) 2023 forecast AISCb ($/lb) Copper")
+        self.assertIn("M lbs", guidance.check_header(header, 2023, True)[0])
+        for bad, year in [(header.replace("M lbs", "kt"), 2023), (header.replace("2023", "2024"), 2024)]:
+            with self.assertRaises(ValueError):
+                guidance.check_header(bad, year, True)
+        gold = "Ounces sold - equity basis Total cash costs per ounce All-in sustaining costs per ounce"
+        guidance.check_sales(gold, False, "2023Q1")
+        with self.assertRaises(ValueError):
+            guidance.check_sales(gold, False, "2024Q1")
+        copper = "Pounds sold - consolidated basis C1 cash costs per pound All-in sustaining costs per pound"
+        guidance.check_sales(copper, True, "2023Q2")
+        with self.assertRaises(ValueError):
+            guidance.check_sales(copper, True, "2023Q3")
 
     def test_q4_actuals_are_never_forecasts_or_cost_denominators(self):
         row = "Alpha (84%)c 194 1,111 901 1,213 210 - 220 1,200 - 1,300 990 - 999 1,400 - 1,500"

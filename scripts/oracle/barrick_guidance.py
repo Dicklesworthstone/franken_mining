@@ -4,6 +4,8 @@ python3 -I scripts/oracle/barrick_guidance.py NEW_REGISTRY [--workspace ROOT]
 Two software extractions, no human sign-off or evidence of advance registration.
 Only site rows with a printed share. Includes NGM components and omits their
 aggregate, unlabelled Hemlo and Lumwana, dashes and the separate AIF.
+FY2023 copper production is in M lbs, outside the kt series. Copper costs
+require a reconciliation labelling the pounds sold as attributable.
 """
 
 import re
@@ -19,6 +21,11 @@ from hemlo_ownership import page_texts, write_registry
 # FACT. One-based PDF pages for operating guidance, gold and copper reconciliations.
 # The registry records the SEC acceptance or dated issuer listing for each filing.
 PAGES = {
+    "2022Q4": ("2023-02-15", 12, 74, 85),
+    "2023Q1": ("2023-05-03", 13, 57, 65),
+    "2023Q2": ("2023-08-08", 14, 61, 72),
+    "2023Q3": ("2023-11-02", 14, 62, 73),
+    "2023Q4": ("2024-02-14", 11, 73, 84),
     "2024Q1": ("2024-05-01", 13, 57, 65),
     "2024Q2": ("2024-08-12", 13, 61, 72),
     "2024Q3": ("2024-11-07", 11, 49, 59),
@@ -36,6 +43,7 @@ GOLD = {"Carlin": "61.5", "Cortez": "61.5", "Turquoise Ridge": "61.5", "Phoenix"
         "Kibali": "45", "North Mara": "84", "Bulyanhulu": "84", "Tongon": "89.7"}
 COPPER = {"Zaldívar": "50", "Jabal Sayid": "50"}
 TABLE = "Operating Division Guidance"
+CONSOLIDATED_COPPER_SALES = {"2022Q4", "2023Q1", "2023Q2"}
 
 
 def check_header(text, year, copper):
@@ -46,7 +54,10 @@ def check_header(text, year, copper):
     )
     prefix = f"{year} forecast "
     unit = rf" \(\$/{rate}\)"
-    header = rf"({prefix}attributable production \({volume}\)h?)"
+    if copper and year == 2023:
+        volume = "M lbs"
+    note = "j?" if copper and year == 2024 else ""
+    header = rf"({prefix}attributable production{note} \({volume}\)h?)"
     for metric in ("(?:COS|cost of sales)a", cash + "b", "(?:AISC|all-in sustaining costs)b"):
         header += " (" + prefix + metric + unit + ")"
     matches = re.findall(r"(?<!\S)" + header + " " + metal + r"(?=\s|$)", text)
@@ -56,7 +67,7 @@ def check_header(text, year, copper):
     return production, cash, aisc
 
 
-def forecasts(text, site, share, annual, copper, layout):
+def forecasts(text, site, share, annual, copper, layout, *, missing_actual=False):
     # Poppler must have one complete physical line. MuPDF can break a single row
     # across many lines, so require a nonnumeric boundary after the fourth range.
     label = "(" + re.escape(f"{site} ({share}%)") + r"[a-z]?) "
@@ -73,6 +84,8 @@ def forecasts(text, site, share, annual, copper, layout):
     integer = r"[0-9]{1,3}(?:,[0-9]{3})*"
     price = r"[0-9]+\.[0-9]{2}" if copper else integer
     actual = " ".join([integer, price, price, price]) + " " if annual else ""
+    if missing_actual:
+        actual = "— — — — "
     production = rf"({integer} - {integer})"
     # FACT. FY2025 p12 prints a compact hyphen in Zaldívar COS. COS is
     # consumed for alignment only. The three reported tokens keep their spacing.
@@ -89,14 +102,19 @@ def forecasts(text, site, share, annual, copper, layout):
     return label, tuple(tokens)
 
 
-def check_sales(text, copper):
+def check_sales(text, copper, quarter=None):
     basis = "pounds" if copper else "ounces"
     rate = r"c1 cash costs(?:/lb| per pound)" if copper else r"(?:tcc/oz|total cash costs per ounce)"
     aisc = r"(?:aisc/lb|sustaining costs per pound)" if copper else r"(?:aisc/oz|sustaining costs per ounce)"
     foot = " ".join(text.lower().split())
-    if (basis + " sold - attributable basis" not in foot or not re.search(rate, foot)
+    # FACT. The earlier reconciliation headings differ by metal. Consolidated
+    # copper sales cannot stand in for an attributable denominator.
+    ownership = "attributable"
+    if quarter in CONSOLIDATED_COPPER_SALES:
+        ownership = "consolidated" if copper else "equity"
+    if (basis + " sold - " + ownership + " basis" not in foot or not re.search(rate, foot)
             or not re.search(aisc, foot)):
-        raise ValueError(f"missing attributable {basis} sold or rate definition")
+        raise ValueError(f"missing {ownership} {basis} sold or rate definition")
 
 
 def filing(profile, quarter):
@@ -104,11 +122,19 @@ def filing(profile, quarter):
     docs = [doc for doc in profile["document"] if doc["file"] == name]
     links = [s for s in profile["source"] if s["quarter"] == quarter and s["kind"] == "mine_stats"]
     date, _, _, last = PAGES[quarter]
-    if (len(docs) != 1 or len(links) != 1 or docs[0]["kind"] != "mda" or docs[0]["pages"] < last
-            or docs[0]["url"] != links[0]["filing_pdf_url"]
-            or docs[0]["sha256"] != links[0]["filing_pdf_sha256"] or docs[0]["published_at"] != date
+    if (len(docs) != 1 or docs[0]["kind"] != "mda" or docs[0]["pages"] < last
+            or docs[0]["published_at"] != date
             or not docs[0]["published_at_basis"].strip()):
-        raise ValueError(f"{name}: expected one dated document linked to {quarter}")
+        raise ValueError(f"{name}: expected one dated MD&A for {quarter}")
+    if quarter < "2024Q1":
+        # DESIGN. The original document listing precedes the M0 Mine Stats population.
+        path = f"{quarter[:4]}/q{quarter[-1]}/{name}"
+        if docs[0]["url"] != profile["url_prefix"] + path:
+            raise ValueError(f"{name}: wrong historical MD&A URL")
+    if (links or quarter >= "2024Q1") and (
+            len(links) != 1 or docs[0]["url"] != links[0]["filing_pdf_url"]
+            or docs[0]["sha256"] != links[0]["filing_pdf_sha256"]):
+        raise ValueError(f"{name}: expected one matching workbook filing link")
     return docs[0]
 
 
@@ -122,6 +148,8 @@ def readings(root, profile):
         # FACT. FY2025 p12 prints divested sites with dashes. The 2026
         # interim reports omit those rows entirely from the operating table.
         gold_sites = GOLD.copy()
+        if year == 2023:
+            gold_sites.update({"Long Canyon": "61.5", "Porgera": "47.5"})
         if quarter.startswith("2026"):
             del gold_sites["Tongon"]
         tables = dict(page_texts(root, profile, doc, page, include_raw=True))
@@ -149,22 +177,28 @@ def readings(root, profile):
                 raise ValueError(f"{quarter}: readers disagree on forecast column labels")
             for reader, text in page_texts(root, profile, doc, reconciliation):
                 try:
-                    check_sales(text, copper)
+                    check_sales(text, copper, quarter)
                 except ValueError as error:
                     raise ValueError(f"{quarter} p{reconciliation} {reader}: {error}") from error
             volume, unit, metric = ("kt", "lb", "c1") if copper else ("koz", "oz", "tcc")
             for site, share in (COPPER if copper else gold_sites).items():
-                if (site, year) in {("Loulo-Gounkoto", 2025), ("Tongon", 2026)}:
+                if (site, year) in {("Porgera", 2023), ("Loulo-Gounkoto", 2025), ("Tongon", 2026)}:
                     # Only omit a row where the complete forecast block is four printed dashes.
-                    missing = re.escape(f"{site} ({share}%)") + r"[a-z]? " + (r"(?:[\d,]+ ){4}" if annual else "")
-                    if any(len(re.findall(missing + "— — — —", " ".join(t.split()))) != 1 for t in tables.values()):
+                    missing = re.escape(f"{site} ({share}%)") + r"[a-z]? "
+                    if annual:
+                        missing += "— — — — " if year == 2023 else r"(?:[\d,]+ ){4}"
+                    if any(len(re.findall(missing + "— — — —(?= [A-Z])", " ".join(t.split()))) != 1
+                           for t in tables.values()):
                         raise ValueError(f"{quarter}: unexpected guidance for {site}")
                     continue
                 stem = re.sub("[^a-z]+", "_", site.lower().replace("í", "i"))
                 ownership = f"attributable:{Fraction(share) / 100}"
                 for reader, text in tables.items():
-                    label, tokens = forecasts(text, site, share, annual, copper, reader == "poppler_layout")
+                    label, tokens = forecasts(text, site, share, annual, copper, reader == "poppler_layout",
+                                              missing_actual=quarter == "2023Q4" and site == "Porgera")
                     for kind, token, column in zip(("production", metric, "aisc"), tokens, columns, strict=True):
+                        if copper and (quarter in CONSOLIDATED_COPPER_SALES or (year == 2023 and kind == "production")):
+                            continue
                         measure = volume if kind == "production" else f"usd_per_{unit}"
                         definition = "" if kind == "production" else f";{kind}=issuer-reported-per-sold-{unit}"
                         yield dict(doc=doc["file"], doc_sha256=doc["sha256"], page=page, table=TABLE,
