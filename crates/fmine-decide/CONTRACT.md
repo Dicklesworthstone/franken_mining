@@ -464,7 +464,7 @@ onto S1's exact contained-metal recovery-bounds kernel. Covered bands form strat
 bands collapse into one stratum `U`; weights use exact contained-metal shares (never tonne shares), with
 point weights marked `point_weight_degenerate` on the card. `PublicationCopy`, `RepeatedReading`,
 `TechnicalReplicate`, and duplicate rows follow `BD-352` origin accounting and never narrow `R_T`.
-DESIGN (bd-p3vw). A reviewed replacement may change that interval only if its rank advances
+DESIGN (bd-p3vw, bd-8s5j). A reviewed replacement may change that interval only if its positive rank advances
 along the target chain and every replacement row is available at or after every row on that
 chain, including copies. An earlier replacement refuses with `FMINE-REF-502`. A later copy
 on another branch does not move the target date.

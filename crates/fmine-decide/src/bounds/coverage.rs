@@ -724,6 +724,12 @@ fn aggregate_tested_recovery(
         for (origin, rank) in chain.into_iter().rev() {
             let (first, last) = availability[origin];
             if let Some(rank) = rank {
+                if rank == 0 {
+                    return Err(bad(
+                        RefusalCode::UndeclaredUnitBasisOrTz107,
+                        format!("correction {origin} requires a positive vintage rank"),
+                    ));
+                }
                 if first < available_at {
                     return Err(bad(
                         RefusalCode::StaleAnchor502,
@@ -1342,6 +1348,14 @@ mod tests {
         assert!(matches!(
             aggregate_tested_recovery(&ids, &rows),
             Err(r) if r.code == "FMINE-REF-502"
+        ));
+        rows[1].relation = OriginRelation::SupersedingPublication {
+            supersedes: rows[0].origin_id.clone(),
+            vintage_rank: 0,
+        };
+        assert!(matches!(
+            aggregate_tested_recovery(&ids, &rows[..2]),
+            Err(r) if r.code == "FMINE-REF-107"
         ));
         rows[1].relation_status = RelationStatus::Reviewed {
             reviewer_role: "  ".into(),

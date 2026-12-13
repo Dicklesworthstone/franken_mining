@@ -253,6 +253,105 @@ available_ns = 200
 }
 
 #[test]
+fn chained_corrections_revise_one_covered_origin_and_keep_all_citations() {
+    let coverage = COVERAGE.replace("as_of_ns = 200", "as_of_ns = 300");
+    let first = r#"
+[[correction]]
+origin_id = "report-b"
+supersedes = "core-01"
+vintage_rank = 2
+reviewer_role = "metallurgist"
+lower = "1/2"
+upper = "1/2"
+available_ns = 250
+"#;
+    let last = r#"
+[[correction]]
+origin_id = "report-c"
+supersedes = "report-b"
+vintage_rank = 3
+reviewer_role = "metallurgist"
+lower = "9/10"
+upper = "1"
+available_ns = 300
+"#;
+    let reversed = POLICY.replace("[[testwork]]", &format!("{last}{first}[[testwork]]"));
+    for policy in [format!("{POLICY}{first}{last}"), reversed] {
+        let current = report(&execute(&coverage, &policy));
+        assert_eq!(get(&current, &["canonical_test_origins"]).u64(), Some(1));
+        let result = card_result(&current);
+        assert_eq!(
+            get(result, &["untested_metal_fraction", "lower"]).as_str(),
+            Some("3/7")
+        );
+        // SYNTHETIC. 4/7 * [9/10, 1] + 3/7 * [2/5, 9/10].
+        assert_eq!(get(result, &["recovery", "lower"]).as_str(), Some("24/35"));
+        assert_eq!(get(result, &["recovery", "upper"]).as_str(), Some("67/70"));
+        assert_eq!(get(result, &["stability"]).as_str(), Some("unstable"));
+        assert_eq!(
+            get(&current, &["card", "result", "evidence"]).as_str(),
+            Some("assumed")
+        );
+        let anchors = get(&current, &["card", "inputs", "anchors"])
+            .as_array()
+            .unwrap();
+        for id in ["core-01", "report-b", "report-c"] {
+            assert!(anchors.iter().any(|a| {
+                get(a, &["locator"])
+                    .as_str()
+                    .is_some_and(|s| s.contains(id))
+            }));
+        }
+    }
+    let sibling = first
+        .replace("report-b", "report-d")
+        .replace("rank = 2", "rank = 3");
+    let tied = report(&execute(
+        &coverage,
+        &format!("{POLICY}{first}{last}{sibling}"),
+    ));
+    assert_eq!(
+        get(card_result(&tied), &["recovery", "lower"]).as_str(),
+        Some("16/35")
+    );
+    assert_eq!(
+        get(card_result(&tied), &["recovery", "upper"]).as_str(),
+        Some("67/70")
+    );
+
+    for (edits, code) in [
+        (last.to_owned(), "FMINE-REF-105"),
+        (
+            format!("{}{last}", first.replace("core-01", "report-c")),
+            "FMINE-REF-105",
+        ),
+        (
+            format!("{}{last}", first.replace("core-01", "core-02")),
+            "FMINE-REF-105",
+        ),
+        (
+            format!("{first}{}", last.replace("report-b", "report-c")),
+            "FMINE-REF-105",
+        ),
+        (
+            format!("{first}{}", last.replace("rank = 3", "rank = 2")),
+            "FMINE-REF-502",
+        ),
+        (
+            format!("{first}{}", last.replace("300", "249")),
+            "FMINE-REF-502",
+        ),
+        (
+            format!("{first}{}", last.replace("300", "301")),
+            "FMINE-REF-502",
+        ),
+    ] {
+        let bad = execute(&coverage, &format!("{POLICY}{edits}"));
+        assert_eq!(bad.refusal.expect("invalid chain").code, code, "{edits}");
+    }
+}
+
+#[test]
 fn wholly_untested_feed_uses_the_declared_interval_and_target() {
     let (coverage, _) = COVERAGE.split_once("[[test]]").expect("test rows");
     let (header, testwork) = POLICY.split_once("[[testwork]]").expect("test policy");

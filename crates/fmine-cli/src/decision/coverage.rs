@@ -22,7 +22,7 @@ pub(crate) const USAGE: &str =
     "decide coverage-bounds --coverage <smu-worksheet.toml> --input <policy.toml>";
 const SCHEMA: &str = "fmine.coverage-bounds.v1";
 const NO_CLAIM: &str = "Conditional exact recovery bounds for one declared domain, element and route. The policy assumes that the hull of the declared tested intervals applies to the covered bands and that recovery is additive on contained metal. Coverage gives neither recovery measurements of those bands nor evidence of representative sampling, calibrated probabilities, disclosure eligibility or operating authority.";
-pub(crate) const ROBOT_DOCS_JSON: &str = r#"{"command":"decide coverage-bounds --coverage <smu-worksheet.toml> --input <policy.toml>","schema":"fmine.coverage-bounds.v1","coverage":"Same finite SMU worksheet admitted by plant coverage. The policy must name its population ID, revision, domain, route and element.","header":["schema","model_key","question","coverage_id","coverage_revision","domain","route","metal","transfer_basis","additivity_basis","untested_bound_basis","untested_lower","untested_upper","threshold"],"testwork":["origin_id","lower","upper","available_ns"],"correction":["origin_id","lower","upper","available_ns","supersedes","vintage_rank","reviewer_role"],"uu":["id","description","trigger","downside_usd_m"],"rule":"Recovery fractions and the threshold are quoted exact decimals or n/d. Dates are signed integer UTC Unix nanoseconds. Each used origin must have a declared interval available by the coverage cut. Copies share one origin and cannot tighten its hull. Out-of-range origins supply no tested recovery.","correction_rule":"An optional [[correction]] has a unique new ID and supersedes a covered [[testwork]] origin. Its availability must be between the original and the cut inclusive. Highest positive integer rank wins, taking the hull across ties. A declared reviewer role grants no authority.","output":"Contains both source worksheets and digests, covered and uncovered bands, and the existing exact recovery card with stable/unstable verdict and decisive test condition. Weights come from contained metal; no manual override.","example":"tests/decisions/geomet_coverage_bounds.toml"}"#;
+pub(crate) const ROBOT_DOCS_JSON: &str = r#"{"command":"decide coverage-bounds --coverage <smu-worksheet.toml> --input <policy.toml>","schema":"fmine.coverage-bounds.v1","coverage":"Same finite SMU worksheet admitted by plant coverage. The policy must name its population ID, revision, domain, route and element.","header":["schema","model_key","question","coverage_id","coverage_revision","domain","route","metal","transfer_basis","additivity_basis","untested_bound_basis","untested_lower","untested_upper","threshold"],"testwork":["origin_id","lower","upper","available_ns"],"correction":["origin_id","lower","upper","available_ns","supersedes","vintage_rank","reviewer_role"],"uu":["id","description","trigger","downside_usd_m"],"rule":"Recovery fractions and the threshold are quoted exact decimals or n/d. Dates are signed integer UTC Unix nanoseconds. Each used origin must have a declared interval available by the coverage cut. Copies share one origin and cannot tighten its hull. Out-of-range origins supply no tested recovery.","correction_rule":"Each [[correction]] has a unique new ID and supersedes a covered [[testwork]] origin or a correction of that origin. Rows may appear in any order. Positive ranks must increase along a chain, with availability at or after each target and no later than the cut. Take the hull of all highest-ranked corrections per original. A declared reviewer role grants no authority.","output":"Contains both source worksheets and digests, covered and uncovered bands, and the existing exact recovery card with stable/unstable verdict and decisive test condition. Weights come from contained metal with no manual override.","example":"tests/decisions/geomet_coverage_bounds.toml"}"#;
 
 pub(crate) fn parse(words: &[String]) -> Result<(PathBuf, PathBuf), String> {
     let [verb, mode, first_flag, first_path, second_flag, second_path] = words else {
@@ -163,13 +163,10 @@ fn load_card(
                         row.line,
                     )?;
                     let target = text(f, "supersedes")?;
-                    if physical(origin) || !corrections.insert(origin) || !covered.contains(target)
-                    {
+                    if physical(origin) || !corrections.insert(origin) {
                         return Err(bad(
                             RefusalCode::BasisMismatch105,
-                            format!(
-                                "correction {origin} needs a distinct ID and a covered original, got {target}"
-                            ),
+                            format!("correction {origin} needs a distinct nonphysical ID"),
                         ));
                     }
                     let vintage_rank = u64::try_from(integer(f, "vintage_rank")?)
@@ -263,6 +260,14 @@ fn load_card(
     }
     let unknown =
         unknown.ok_or_else(|| bad(RefusalCode::UnbudgetedUnknowns204, "missing UU term"))?;
+    // DESIGN (bd-8s5j). Only covered readings and corrections belong to the
+    // selected graph. Physical rows have no outgoing links and every correction
+    // has a unique ID and one target. A detached chain must not silently disappear.
+    let expected_rows = corrections.len()
+        + samples
+            .iter()
+            .filter(|s| covered.contains(s.sample_id.as_str()))
+            .count();
     let mut strata = bounds::strata_from_coverage(
         report,
         &domain_id,
@@ -279,6 +284,12 @@ fn load_card(
             }),
         },
     )?;
+    if strata.raw_sample_count != expected_rows {
+        return Err(bad(
+            RefusalCode::BasisMismatch105,
+            "every correction chain must end at a covered testwork origin",
+        ));
+    }
     strata.anchors.push(coverage.source.clone());
     let additivity = format!(
         "{}. Tested-band recovery transfer assumption: {}",
