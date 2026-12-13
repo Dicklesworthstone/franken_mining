@@ -7,6 +7,7 @@ import argparse
 import hashlib
 import io
 import json
+import math
 import re
 import sys
 import tomllib
@@ -26,9 +27,9 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import register_vintage as vintage
 
 
-def read_json(path):
+def read_json(path, *, parse_float=float):
     try:
-        return json.loads(path.read_text(encoding="utf-8"))
+        return json.loads(path.read_text(encoding="utf-8"), parse_float=parse_float)
     except (OSError, ValueError) as error:
         raise SystemExit(f"{path}: {error}") from error
 
@@ -392,8 +393,8 @@ def aisc_targets(prefix, cells, shown, quarter, profile, share_labels):
     tcc, aisc = rows["TCC"], rows["AISC"]
     if not cost < tcc < aisc:
         raise ValueError(f"out-of-order AISC totals in {prefix}")
-    operating = [r for r in labels if cost <= r < tcc and labels[r]]
-    sustaining = [r for r in labels if tcc < r < aisc and labels[r]]
+    operating = sorted(r for r in labels if cost <= r < tcc and labels[r])
+    sustaining = sorted(r for r in labels if tcc < r < aisc and labels[r])
     nci = [r for r in operating + sustaining if labels[r] == "non-controlling interests"]
     # DESIGN (bd-272.10). Footings cite their summands. Rounded rates also cite
     # the lines that determine the numerator's rounding interval (plan §21.8).
@@ -424,6 +425,9 @@ def aisc_targets(prefix, cells, shown, quarter, profile, share_labels):
                 citations[prefix + note, "label_check"] += 1
                 members = region_members(profile, subject, quarter)
                 if members:
+                    present = [name for name in heads.values() if name in members]
+                    if not present or len(set(present)) != len(present):
+                        raise ValueError(f"missing or duplicate regional members at {key[0]}")
                     for member_col, name in heads.items():
                         if name in members:
                             citations[f"{prefix}{member_col}{cos}", "member_rate"] += 1
@@ -468,6 +472,179 @@ def check_targets(instances, targets, claims):
             if (role not in ("component", "member_rate", "member_ounces", "label_check")
                     and claims[ref]["subject"] != subject):
                 raise ValueError(f"incorrect {family} subject for {ref} in {at}")
+
+
+def rate_box(n, k, q):
+    """US$M / koz to US$/oz, with separately rounded lines and closed half-unit boxes."""
+    corners = [Fraction(1000 * (2 * n + a), 2 * q + b) for a in (-k, k) for b in (-1, 1)]
+    return min(corners), max(corners)
+
+
+def rounded_region_fits(used, rate):
+    # DESIGN (bd-272.11). For the alternative, the sum of member weights must
+    # also lie in the region's own half-unit box. Double all weights. Starting
+    # at their lower bounds, allocate m-1, m or m+1 unit increments in order
+    # of marginal gain. These include the extrema for m members whose ounces foot.
+    def reaches(sign):
+        gains = [1 + sign * (r - rate) for _, r, _ in used]
+        base = sum((2 * w - 1) * g for (_, _, w), g in zip(used, gains))
+        steps = sorted(gains * 2, reverse=True)
+        return any(base + sum(steps[:len(used) + delta]) >= 0 for delta in (-1, 0, 1))
+
+    return reaches(1) and reaches(-1)
+
+
+def aisc_result(target, displayed, shares):
+    """Score the workbook target without using the receipt's values, input order or state."""
+    subject, required, unpublished = target
+    if unpublished:
+        return "np", None, []
+    refs = defaultdict(list)
+    for locator, role in required.elements():
+        refs[role].append(locator)
+
+    def operand(at):
+        return at, region_census.operand({}, displayed, at)
+
+    def amount(at):
+        kind, value = operand(at)[1]
+        if kind not in ("whole", "token"):
+            raise ValueError(f"no whole AISC amount at {at}")
+        return value
+
+    def derived(name, value, rule, inputs):
+        return {"name": name, "v": value, "rule": rule, "rules_version": "m0-ledger/1", "in": inputs}
+
+    counted = refs["counted"]
+    if refs["total"]:
+        lines = refs["line"]
+        total = sum(map(amount, lines))
+        residual = amount(refs["total"][0]) - total
+        # AISC's first summand is TCC. Its alternative counts the operating lines in its place.
+        k = len(lines) + len(counted) - bool(counted)
+        return "iii" if residual else "i", 2 * abs(residual) <= k + 1, [
+            derived("component_sum", total, "aisc.footing.component_sum", lines),
+            derived("residual", residual, "aisc.footing.residual", refs["total"] + lines),
+        ]
+
+    n, q, r = (amount(refs[role][0]) for role in ("numerator", "ounces", "rate"))
+    if not q or not r:
+        return ("np" if q == r else "v"), None, []
+    if q < 0:
+        raise ValueError(f"negative ounces at {refs['ounces'][0]}")
+    k = len(counted) or 1
+    lo, hi = rate_box(n, k, q)
+    inputs = refs["ounces"] + refs["numerator"] + counted
+    # FACT (fmine-public::citation::derived). These are the unadjusted bounds,
+    # even where the decision needs a share, a regional weighting or E816.
+    values = [
+        derived("k", k, "ledger.count", counted or refs["numerator"]),
+        derived("range_lo", Decimal(math.floor(lo * 1000)) / 1000, "aisc.rate_interval", inputs),
+        derived("range_hi", Decimal(math.ceil(hi * 1000)) / 1000, "aisc.rate_interval", inputs),
+    ]
+
+    def fits(bounds):
+        low, high = bounds
+        return 2 * low <= 2 * r + 1 and 2 * high >= 2 * r - 1
+
+    if refs["member_rate"]:
+        members = [(a, operand(a), operand(b)) for a, b in
+                   zip(refs["member_rate"], refs["member_ounces"], strict=True)]
+        verdict, _, _, used, _, _, _ = region_census.evaluate({
+            "present": members, "region_rate": operand(refs["rate"][0]),
+            "region_oz": operand(refs["ounces"][0])})
+        if verdict == "refused":
+            return "v", None, values
+        ok, alternate = verdict == "not_refuted", rounded_region_fits(used, r)
+    elif refs["label_check"] and not refs["component"]:
+        ok = alternate = share_census.check(shares[subject], n, q, r)[0]
+    else:
+        ok, alternate = fits((lo, hi)), fits(rate_box(n, 1, q))
+        if not ok and refs["component"]:
+            component, = refs["component"]
+            if fits(rate_box(n + amount(component), k + 1, q)):
+                return "ii", None, values
+    return ("i", alternate, values) if ok else ("iv", None, values)
+
+
+def check_arithmetic(payload, targets, displayed, profile):
+    summary = payload["identity_ledger"]
+    alternate = summary["alternate_construction"]
+    if (summary["construction"] != "component_sum" or alternate["construction"] != "rounded_once"
+            or alternate["scored"] is not False):
+        raise ValueError("incorrect declared AISC construction")
+    shares = {s["subject"]: Fraction(s["num"], s["den"]) for s in profile.get("share", [])}
+    counts = Counter()
+    states = Counter()
+    for row in payload["instances"]:
+        at, family = row["at"], row["family"]
+        state, alt, values = aisc_result(targets[at, family], displayed, shares)
+        if row["state"] != state or row["alternate_consistent"] is not alt or row["relaxation_only"] is not False:
+            raise ValueError(f"incorrect {family} result at {at}: expected state {state}, "
+                             f"alternate_consistent={alt}, relaxation_only=False")
+        actual = row["cited"]["derived"]
+        if not isinstance(actual, list) or len(actual) != len(values):
+            raise ValueError(f"incorrect derived count at {at}")
+        for submitted, expected in zip(actual, values):
+            # JSON booleans compare equal to 0 and 1 in Python.
+            if submitted != expected or type(submitted["v"]) is bool:
+                raise ValueError(f"incorrect {expected['name']} at {at}: expected {expected}, got {submitted}")
+        states[state] += 1
+        if alt:
+            counts["footing" if family.endswith("_footing") else "rate"] += 1
+    for key, kind, selector in (
+        ("footing_consistent", "footing", "kind=footing"),
+        ("rate_consistent_of_declared_consistent", "rate", "kind=rate,state=i"),
+    ):
+        if vintage.cited_count(alternate[key], "ledger.instance_count",
+                               f"instances[alternate_consistent=true,{selector}]") != counts[kind]:
+            raise ValueError(f"incorrect alternate construction count for {kind}")
+    if vintage.cited_count(summary["relaxation_only"], "ledger.instance_count",
+                           "instances[relaxation_only=true]") != 0:
+        raise ValueError("incorrect relaxation-only count")
+    print("visible_aisc_states=" + json.dumps({k: states[k] for k in ("i", "ii", "iii", "iv", "v", "np")}))
+
+
+def check_exception(item, row, profile):
+    """Bind the separate exception projection to the already replayed row."""
+    at = row["at"]
+    cited = row["cited"]
+    operands = cited["operands"]
+    # Compare JSON types as well as values (a signed residual can be -1, 0 or 1).
+    def same(a, b):
+        return a == b and json.dumps(a, sort_keys=True, default=str) == json.dumps(b, sort_keys=True, default=str)
+
+    if not same(item["cited"], cited):
+        raise ValueError(f"incorrect exception citations at {at}")
+    if row["state"] == "iii":
+        total, = (o for o in operands if o["role"] == "total")
+        equations = {d["name"]: {k: v for k, v in d.items() if k != "name"} for d in cited["derived"]}
+        residual = equations["residual"]["v"]
+        lines = equations["component_sum"]["in"]
+        amounts = {o["at"]: o["v"] for o in operands}
+        flip = next((ref.split("!")[-1] for ref in lines if -2 * amounts[ref] == residual), None)
+        certificate = dict(equations, printed={k: total[k] for k in ("at", "sha256", "v")},
+                           total_cell=item["cell"], line_cells=[ref.split("!")[-1] for ref in lines],
+                           sign_flip_witness=flip, alternate_consistent=row["alternate_consistent"])
+        if item["label"] != "issuer_discrepancy" or not same(item["certificate"], certificate):
+            raise ValueError(f"incorrect discrepancy certificate at {at}")
+    elif row["state"] == "ii":
+        rule, = (r for r in profile["reconstruction"] if
+                 (r["table_file"], r["sheet"], r["subject"], r["family"]) ==
+                 (item["file"], item["sheet"], item["subject"], item["family"]))
+        component, = (o for o in operands if o["role"] == "component")
+        if (rule["basis"] != "reconstructed" or item["label"] != "explained_reconstructed"
+                or item["rule"] != rule["rule"]
+                or item["detail"] != f"{rule['evidence_id']}: {component['at']}={component['v']}"):
+            raise ValueError(f"incorrect reconstruction at {at}")
+    else:
+        roles = {o["role"] for o in operands}
+        reason = ("region_outside_members" if "member_rate" in roles else
+                  "reconstruction_not_applied" if "component" in roles else
+                  "rate_outside_interval_at_stated_share" if "label_check" in roles else "rate_outside_interval")
+        if (item["label"] != "undecidable_from_public_data" or item["reason_code"] != reason
+                or not isinstance(item["missing_fact"], str) or not item["missing_fact"].strip()):
+            raise ValueError(f"incorrect undecidable rate explanation at {at}")
 
 
 def check_operands(payload, claims, stored, displayed, aisc_files, labels, difference):
@@ -522,7 +699,7 @@ def check_claims(rows, payload, cells, stored, displayed, aisc_files, statuses=(
         errors.append(f"{reason} for {at}")
         print(json.dumps({"stage": "mine_stats_claim_difference", "reason": reason,
                           "at": at, "sha256": sha256, "expected": expected, "actual": actual},
-                         ensure_ascii=False))
+                         ensure_ascii=False, default=str))
 
     for at, claim in by_locator.items():
         file = at.split(":", 1)[0]
@@ -591,7 +768,7 @@ def check_claims(rows, payload, cells, stored, displayed, aisc_files, statuses=(
                     "sha256": sha256,
                     "expected": shown,
                     "actual": actual,
-                }, ensure_ascii=False))
+                }, ensure_ascii=False, default=str))
         elif raw == 0 and status:
             matches = (matches and value.get("reason") == status
                        and same_decimal(value.get("token"), expected["token"]))
@@ -711,12 +888,13 @@ def main():
     if not args.assurance:
         return
     expected = expected_pairs(rows, profile, displayed)
-    payload = assurance_payload(read_json(args.assurance))
+    payload = assurance_payload(read_json(args.assurance, parse_float=Decimal))
     ledger = payload["cross_vintage_ledger"]["mine_stats"]
     aisc_files = check_sources(payload, profile, through)
     claims = check_claims(rows, payload, cells, stored, displayed, aisc_files,
                           profile["subject_status"], labels=labels)
     check_targets(payload["instances"], targets, claims)
+    check_arithmetic(payload, targets, displayed, profile)
     if aisc_files and not targets:
         raise ValueError("no visible identity tables in the registered AISC sources")
     summary = payload["identity_ledger"]
@@ -726,10 +904,12 @@ def main():
     vintage.visible_ledger_counts(payload, "known-file")
     exceptions, _, _ = vintage.visible_identity_details(
         payload, {file: digest for file, (digest, _) in aisc_files.items()}, "known-file")
+    instances = {(i["at"], i["family"]): i for i in payload["instances"]}
     for exception in exceptions:
         at = f"{exception['file']}:{exception['sheet']}!{exception['cell']}"
         if exception["subject"] != claims[at]["subject"]:
             raise ValueError(f"incorrect exception subject at {at}")
+        check_exception(exception, instances[at, exception["family"]], profile)
     print(f"visible_aisc_tables={tables} identity_targets={len(targets)}")
     actual = receipt_pairs(ledger, sources, claims)
     missing = expected.keys() - actual.keys()

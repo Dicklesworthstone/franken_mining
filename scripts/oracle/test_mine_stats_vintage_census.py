@@ -1,13 +1,19 @@
 import io
 import json
 import unittest
+from collections import Counter
 from contextlib import redirect_stdout
+from decimal import Decimal
+from fractions import Fraction
 
 from mine_stats_extract3 import detail_metal
 from mine_stats_vintage_census import (
+    aisc_result,
     aisc_targets,
     assurance_payload,
+    check_arithmetic,
     check_claims,
+    check_exception,
     check_sources,
     check_targets,
     independent_cells,
@@ -90,6 +96,114 @@ class VisibleIdentitiesTest(unittest.TestCase):
         self.assertEqual(kibali[self.prefix + "C15", "nci_line"], 1)
         with self.assertRaisesRegex(ValueError, "ownership label.*Carlin"):
             aisc_targets(self.prefix, self.sheet, {}, "2026Q3", {}, {("2026Q2", "Carlin"): label})
+
+    def test_footing_receipt_binds_amounts_inputs_and_declared_construction(self):
+        row = self.rows[0]
+        line = self.prefix + "B5"
+        displayed = {row["at"]: ("shown", "228"), line: ("shown", "228")}
+        row.update(alternate_consistent=True, relaxation_only=False)
+        total = {"name": "component_sum", "v": 228, "rule": "aisc.footing.component_sum",
+                 "rules_version": "m0-ledger/1", "in": [line]}
+        residual = {**total, "name": "residual", "v": 0, "rule": "aisc.footing.residual", "in": [row["at"], line]}
+        row["cited"]["derived"] = [total, residual]
+
+        def count(n, selector):
+            return {"v": n, "of": f"instances[{selector}]", "rule": "ledger.instance_count",
+                    "rules_version": "m0-ledger/1"}
+
+        alt = {"construction": "rounded_once", "scored": False,
+               "footing_consistent": count(1, "alternate_consistent=true,kind=footing"),
+               "rate_consistent_of_declared_consistent": count(0, "alternate_consistent=true,kind=rate,state=i")}
+        ledger = {"construction": "component_sum", "alternate_construction": alt,
+                  "relaxation_only": count(0, "relaxation_only=true")}
+
+        def check(item=row):
+            with redirect_stdout(io.StringIO()):
+                check_arithmetic({"instances": [item], "identity_ledger": ledger}, self.targets, displayed, {})
+
+        check()
+        for change in ({"v": 229}, {"in": [row["at"]]}, {"rule": "ledger.count"}, {"rules_version": "old"}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "component_sum.*B11"):
+                check(dict(row, cited={"derived": [dict(total, **change), residual]}))
+        for values in ([], [total, total], [total, dict(residual, v=False)]):
+            with self.assertRaisesRegex(ValueError, "B11"):
+                check(dict(row, cited={"derived": values}))
+        for change in ({"state": "np"}, {"alternate_consistent": 1}, {"relaxation_only": True}):
+            with self.assertRaisesRegex(ValueError, "result.*B11"):
+                check(dict(row, **change))
+        alt["footing_consistent"]["v"] = 0
+        with self.assertRaisesRegex(ValueError, "alternate construction count"):
+            check()
+        alt["scored"] = True
+        with self.assertRaisesRegex(ValueError, "declared AISC construction"):
+            check()
+
+
+class AiscArithmeticTest(unittest.TestCase):
+    def score(self, share=None, **groups):
+        refs, displayed = Counter(), {}
+        for role, amounts in groups.items():
+            for i, value in enumerate(amounts):
+                at = f"{role}{i}"
+                refs[at, role] += 1
+                displayed[at] = ("token", "-") if value is None else ("shown", str(value))
+        return aisc_result(("Site", refs, False), displayed, {"Site": share})
+
+    def test_tcc_and_aisc_signed_residual_and_half_unit_boundary(self):
+        state, alt, values = self.score(total=[9], line=[11, -1])
+        self.assertEqual((state, alt, [v["v"] for v in values]), ("iii", True, [10, -1]))
+        self.assertEqual(self.score(total=[12], line=[10, None])[:2], ("iii", False))
+        self.assertEqual(self.score(total=[12], line=[10, None], counted=[7, 3])[:2], ("iii", True))
+        self.assertEqual(self.score(total=[13], line=[10, None], counted=[7, 3])[:2], ("iii", False))
+
+    def test_rounded_once_never_overrides_the_scored_rate(self):
+        state, alt, values = self.score(rate=[110], numerator=[10], ounces=[100], counted=[10, None])
+        self.assertEqual((state, alt), ("i", False))
+        self.assertEqual([v["v"] for v in values], [2, Decimal("89.552"), Decimal("110.553")])
+        self.assertEqual(values[2]["in"], ["ounces0", "numerator0", "counted0", "counted1"])
+        self.assertEqual(self.score(rate=[0], numerator=[1], ounces=[0]), ("np", None, []))
+        self.assertEqual(self.score(rate=[1], numerator=[1], ounces=[0]), ("v", None, []))
+        # 1000/2001 rounds out to 0.500, but the exact high bound misses the rate's box.
+        state, _, values = self.score(rate=[1], numerator=[0], ounces=[1001])
+        self.assertEqual((state, values[2]["v"]), ("iv", Decimal("0.500")))
+        self.assertEqual(self.score(rate=[1], numerator=[0], ounces=[1000])[0], "i")
+
+    def test_ownership_and_reconstruction_each_need_their_own_evidence(self):
+        rate = dict(rate=[500], numerator=[100], ounces=[100])
+        self.assertEqual(self.score(**rate)[:2], ("iv", None))
+        self.assertEqual(self.score(**rate, label_check=[1], share=Fraction(1, 2))[:2], ("i", True))
+        self.assertEqual(self.score(**rate, label_check=[1], share=Fraction(3, 5))[:2], ("iv", None))
+        rate = dict(rate=[1602], numerator=[312], ounces=[202], counted=[26] * 12)
+        self.assertEqual(self.score(**rate, component=[10])[:2], ("ii", None))
+        self.assertEqual(self.score(**rate, component=[1])[:2], ("iv", None))
+        self.assertEqual(self.score(**dict(rate, rate=[1545]), component=[10])[:2], ("i", True))
+
+    def test_region_weights_refutation_and_missing_ounces(self):
+        region = dict(numerator=[100], member_rate=[100, 300, None], member_ounces=[10, 30, None])
+        self.assertEqual(self.score(**region, rate=[250], ounces=[40])[:2], ("i", True))
+        self.assertEqual(self.score(**region, rate=[200], ounces=[40])[:2], ("iv", None))
+        self.assertEqual(self.score(**region, rate=[250], ounces=[41])[:2], ("v", None))
+        result = self.score(numerator=[100], member_rate=[0, 0, 0, 40], member_ounces=[1, 2, 3, 1],
+                            rate=[11], ounces=[7])
+        self.assertEqual(result[:2], ("i", False))
+
+    def test_exception_must_preserve_the_signed_certificate_and_witness(self):
+        printed = {"at": "f:s!B4", "sha256": "a" * 64, "v": 9}
+        operands = [dict(printed, role="total"), {"at": "f:s!B2", "role": "line", "v": 10},
+                    {"at": "f:s!B3", "role": "line", "v": 1}]
+        lines = ["f:s!B2", "f:s!B3"]
+        total, residual = {"v": 11, "in": lines}, {"v": -2, "in": [printed["at"]] + lines}
+        cited = {"operands": operands, "derived": [dict(total, name="component_sum"), dict(residual, name="residual")]}
+        row = {"at": printed["at"], "state": "iii", "alternate_consistent": False, "cited": cited}
+        cert = {"printed": printed, "component_sum": total, "residual": residual, "total_cell": "B4",
+                "line_cells": ["B2", "B3"], "sign_flip_witness": "B3", "alternate_consistent": False}
+        item = {"cited": cited, "cell": "B4", "certificate": cert, "label": "issuer_discrepancy"}
+        check_exception(item, row, {})
+        for change in ({"residual": dict(residual, v=2)}, {"sign_flip_witness": "B2"}, {"alternate_consistent": 0}):
+            with self.assertRaisesRegex(ValueError, "certificate.*B4"):
+                check_exception(dict(item, certificate=dict(cert, **change)), row, {})
+        with self.assertRaisesRegex(ValueError, "citations.*B4"):
+            check_exception(dict(item, cited=dict(cited, derived=[])), row, {})
 
 
 class MineStatsDetailTest(unittest.TestCase):

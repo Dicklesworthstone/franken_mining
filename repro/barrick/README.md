@@ -115,8 +115,15 @@ DESIGN (bd-272.10). Before reading the receipt the checker locates the five iden
 recognized visible AISC table. It compares their exact target cells, subjects, input cells and roles,
 including whole unpublished columns, ownership notes, regional members and registered reconstructions.
 It reads cited text directly from the visible sheets. It also reconciles the receipt's state and family
-counts, exceptions, refusals and unpublished groups with the individual records. These checks establish
-coverage and citation agreement. They do not independently classify every rounding outcome.
+counts, exceptions, refusals and unpublished groups with the individual records.
+
+DESIGN (bd-272.11). `visible_aisc_states` reports the workbook calculation for each visible target.
+The component sum determines the score. The checker separately tests rounding once, checks signed
+residuals and sign-flip witnesses, and uses exact intervals for rates before rounding the displayed
+bounds outward. It uses the same-release share label, member weights or registered reconstruction
+where applicable. A reconstruction requires the printed inputs alone to miss and the extra component
+to close the interval. These results cover the known whole-amount tables. Unsupported operands stop
+the comparison. Hidden sheets, independent human review and the prospective blind run remain separate.
 
 For the historical through-2026Q2 counts in E861, pass a separate workspace root as the script's argument.
 Place `registries/sources/barrick.toml` from revision `08b06594558d635e09efe5183b38a3d6b6ab7431` in that root,
