@@ -426,11 +426,12 @@ The public lane of M0 (`fmine assure public`).
   rounding endpoints to kt by 45359237/100000000 before comparison. Apply registered label corrections
   first. A stale pounds label on a kt site row cannot create a second source or trigger conversion.
   The YTD production input continues to require its kt summary.
-  DESIGN (bd-230t.1, bd-230t.4). For unlabelled copper sales, historical million-lb site production
-  and USD/lb rates only, an agreed 100% operating share can supply the missing basis.
-  Each original workbook needs its own linked MD&A, eligible by
-  the cut, with the exact site and quarter in the operating summary. FACT (bd-230t.2). For Barrick's
-  Lumwana Q1 2023 only, the share comes from the attributable basis definition in endnote 2, PDF page 68.
+  DESIGN (bd-230t.1, bd-230t.4, bd-bi9f.17). An agreed 100% operating share can supply the missing basis
+  for copper sales, historical million-lb site production and USD/lb rates, and for Barrick's Hemlo
+  attributable sales, AISC and TCC. Each original workbook requires eligible operating evidence from
+  its own filing for the exact site and release. FACT. Q1 2023 MD&A endnote 2 on PDF page 68 names
+  Hemlo and Lumwana. Hemlo's FY2024 evidence is the registered results release on PDF page 12, bound
+  by the same filing accession and MD&A hash. The FY2025 disposal still prevents a full-year score.
   The derived Claim adds the PDF locator and hash. The workbook Claim stays unprinted.
   This also applies to every historical window.
   Registered stale-label corrections remain visible; production and summary rows cannot replace site sales.
@@ -480,8 +481,8 @@ The public lane of M0 (`fmine assure public`).
   The explicit information-cut mode emits `fmine.guidance.track-record.as-of.v1`, distinct from the CLI's
   retrospective `fmine.guidance.track-record.v1` payload and its workbook-release `--through` selection.
   Both entry paths select all `guidance_` quantities before checking document bytes and reader agreement.
-  DESIGN (bd-bi9f.16). The dated runner can also cite an agreed operating share for original full-year
-  copper AISC and C1, under the same rule as completion. A scored outcome using it includes
+  DESIGN (bd-bi9f.16, bd-bi9f.17). The dated runner can cite an agreed operating share for original
+  full-year copper AISC and C1 or Hemlo AISC and TCC under the completion rule. A scored outcome includes
   `operating_share` beside the unchanged source Claim. A later comparative cannot borrow this evidence.
   Unsupported guidance keys remain in scope; optional technical readings cannot block the guidance report.
   Every reader at a selected locator remains, including a conflicting quantity key. Registry syntax and

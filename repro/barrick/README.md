@@ -155,6 +155,24 @@ For Q2 and Q3 use `2024Q2` with
 Porgera retains `FMINE-REF-208` for both gold cost metrics at each cut. The preceding FY sales
 cell, `Barrick_Q4_2023_Mine_Stats.xlsx:YTD!D15`, contains a dash.
 
+### Hemlo guidance and the November 2025 sale
+
+DESIGN (bd-bi9f.17). Use the 2024 completion recipe above in a fresh directory. Before the Python
+step, link the registered companion release and include Hemlo in the same extraction.
+
+```sh
+ln -s "$PWD/$corpus/Barrick_Q4_2024_Results.pdf" "$replay/$corpus/"
+python3 -I scripts/oracle/barrick_guidance.py --workspace "$replay" --include-hemlo --include-lumwana "$replay/registries/transcriptions/barrick.toml"
+fmine guidance completion --workspace "$replay" --issuer barrick --site hemlo --through 2024Q1 --as-of 2024-05-01 --json
+fmine track-record --workspace "$replay" --issuer barrick --site hemlo --as-of 2026-02-05 --json
+```
+
+FACT. The 11 guidance tables from 2023Q1 through 2025Q3 each give three Hemlo ranges. The reader
+checks the ownership separately. The Q4 2023 MD&A and Q4 2024 results release give the operating
+share on PDF pages 24 and 12 respectively. The FY2025 workbook footnote at `YTD!A32` limits
+the results to the November 26 closing date. The 12 guidance rows for that year remain unscored.
+The Q4 2025 MD&A lists Hemlo under divested sites and supplies no FY2026 ranges.
+
 ### First-registered AISC counts
 
 To reproduce the first-registered AISC counts independently of Rust after fetching the workbooks:
