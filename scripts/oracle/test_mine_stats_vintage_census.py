@@ -5,9 +5,11 @@ from contextlib import redirect_stdout
 
 from mine_stats_extract3 import detail_metal
 from mine_stats_vintage_census import (
+    aisc_targets,
     assurance_payload,
     check_claims,
     check_sources,
+    check_targets,
     independent_cells,
     locator,
     receipt_pairs,
@@ -18,6 +20,76 @@ from mine_stats_vintage_census import (
 
 def reported_differences(log):
     return [json.loads(line) for line in log.getvalue().splitlines() if line.startswith("{")]
+
+
+class VisibleIdentitiesTest(unittest.TestCase):
+    def setUp(self):
+        self.prefix = "Barrick_Q3_2026_AISC.xlsx:Q3 2026!"
+        self.sheet = {"B2": "Carlin", "C2": "Kibali", "A5": "Cost of sales applicable to gold production",
+                      "A11": "Total cash costs", "A17": "All-in sustaining costs", "A18": "Ounces sold",
+                      "A19": "COS/oz", "A20": "Total cash costs per ounce", "A21": "AISC/oz"}
+        self.targets = aisc_targets(self.prefix, self.sheet, {}, "2026Q3", {}, {})
+        self.rows, self.claims = [], {}
+        for col, subject in (("B", "Carlin"), ("C", "Kibali")):
+            for row, family, refs in (
+                (11, "tcc_footing", [(11, "total"), (5, "line")]),
+                (17, "aisc_footing", [(17, "total"), (11, "line"), (5, "counted")]),
+                (19, "cos_per_oz", [(19, "rate"), (5, "numerator"), (18, "ounces")]),
+                (20, "tcc_per_oz", [(20, "rate"), (11, "numerator"), (18, "ounces"), (5, "counted")]),
+                (21, "aisc_per_oz", [(21, "rate"), (17, "numerator"), (18, "ounces"), (5, "counted")]),
+            ):
+                at = self.prefix + col + str(row)
+                operands = [{"at": self.prefix + col + str(r), "role": role} for r, role in refs]
+                self.rows.append({"at": at, "family": family, "state": "i", "cited": {"operands": operands}})
+                for operand in operands:
+                    self.claims[operand["at"]] = {"subject": subject}
+
+    def test_exact_population_and_primary_citation(self):
+        check_targets(self.rows, self.targets, self.claims)
+        for rows in (self.rows[1:], self.rows[1:] + [self.rows[1]],
+                     [dict(self.rows[0], family="aisc_footing")] + self.rows[1:]):
+            with redirect_stdout(io.StringIO()), self.assertRaisesRegex(ValueError, "identity population"):
+                check_targets(rows, self.targets, self.claims)
+        first = self.rows[0]
+        for citations in ([], first["cited"]["operands"][:1], first["cited"]["operands"] * 2,
+                          [first["cited"]["operands"][0], self.rows[5]["cited"]["operands"][1]],
+                          self.rows[5]["cited"]["operands"],
+                          [{"at": first["at"], "role": "rate"}]):
+            with self.assertRaisesRegex(ValueError, "target.*B11"):
+                check_targets([dict(first, cited={"operands": citations})] + self.rows[1:], self.targets, self.claims)
+        self.claims[first["at"]]["subject"] = "Kibali"
+        with self.assertRaisesRegex(ValueError, "subject.*B11"):
+            check_targets(self.rows, self.targets, self.claims)
+
+    def test_unpublished_column_requires_its_own_whole_column(self):
+        column = {"B5": "line", "B11": "total", "B17": "total", "B18": "ounces",
+                  "B19": "rate", "B20": "rate", "B21": "rate"}
+        self.sheet.update(dict.fromkeys(column, "0"))
+        targets = aisc_targets(self.prefix, self.sheet, dict.fromkeys(column, ("token", "-")), "2026Q3", {}, {})
+        with self.assertRaisesRegex(ValueError, "all-zero"):
+            check_targets(self.rows, targets, self.claims)
+        for item in self.rows[:5]:
+            item["state"] = "np"
+            item["cited"]["operands"] = [{"at": self.prefix + ref, "role": role} for ref, role in column.items()]
+        check_targets(self.rows, targets, self.claims)
+        self.rows[1]["cited"]["operands"].pop()
+        with self.assertRaisesRegex(ValueError, "target.*B17"):
+            check_targets(self.rows, targets, self.claims)
+
+    def test_share_basis_depends_on_operating_nci_and_same_release(self):
+        self.sheet.update(A9="Non-controlling interests", A15="Non-controlling interests",
+                          B9="1", C9="0", C15="1",
+                          A31="Gold cost of sales per ounce is calculated as cost of sales "
+                              "divided by ounces sold (both on an attributable basis using Barrick's ownership share)")
+        label = "Barrick_Q3_2026_Mine_Stats.xlsx:QTD!A5"
+        targets = aisc_targets(self.prefix, self.sheet, {}, "2026Q3", {}, {("2026Q3", "Carlin"): label})
+        carlin = targets[self.prefix + "B19", "cos_per_oz"][1]
+        kibali = targets[self.prefix + "C19", "cos_per_oz"][1]
+        self.assertEqual({at for at, role in carlin if role == "label_check"}, {label, self.prefix + "A31"})
+        self.assertFalse(any(role == "label_check" for at, role in kibali))
+        self.assertEqual(kibali[self.prefix + "C15", "nci_line"], 1)
+        with self.assertRaisesRegex(ValueError, "ownership label.*Carlin"):
+            aisc_targets(self.prefix, self.sheet, {}, "2026Q3", {}, {("2026Q2", "Carlin"): label})
 
 
 class MineStatsDetailTest(unittest.TestCase):
@@ -167,6 +239,13 @@ class MineStatsClaimDisplayTest(unittest.TestCase):
             label["sha256"] = "b" * 64
             with self.assertRaisesRegex(ValueError, "operand source.*B3"):
                 check_claims(*args)
+            label.update(at=file + ":QTD!A5", sha256=self.digest, token="Example Mine (61.5%)")
+            del label["v"]
+            labels = {label["at"]: label["token"]}
+            check_claims(*args, labels=labels)
+            label["token"] = "Example Mine (100%)"
+            with self.assertRaisesRegex(ValueError, "operand label.*A5"):
+                check_claims(*args, labels=labels)
 
     def test_aisc_amount_and_operand_must_each_match_the_workbook(self):
         cells, _ = self.independent()

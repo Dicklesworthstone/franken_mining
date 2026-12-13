@@ -1,20 +1,29 @@
 # FACT: The input is the independent openpyxl read from mine_stats_extract3.py (W1).
 # Usage: mine_stats_vintage_census.py PROFILE WORKBOOK_DIR EXTRACT [ASSURANCE] [--site-quarters PATH]
 # EXTRACT must come from the same registered Mine Stats workbooks as ASSURANCE.
-"""Check Mine Stats Claim values and the first-to-later ledger against the workbooks."""
+"""Check Mine Stats Claims, first-to-later pairs and visible AISC citations against the workbooks."""
 
 import argparse
 import hashlib
+import io
 import json
 import re
+import sys
 import tomllib
 from collections import Counter, defaultdict
 from decimal import Decimal, InvalidOperation
 from fractions import Fraction
 from pathlib import Path
 
+import census2
+import region_census
+import share_census
+import xl
 from claim_body_known_answers import blake3, crc32c, s
 from formats import Unsupported, parse_format, read_displayed
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+import register_vintage as vintage
 
 
 def read_json(path):
@@ -365,7 +374,103 @@ def number_value(stored, display, status):
             "display_refusal": text.removeprefix("REFUSED:") if kind == "refused" else None}
 
 
-def check_operands(payload, claims, stored, displayed, aisc_files, difference):
+def aisc_targets(prefix, cells, shown, quarter, profile, share_labels):
+    """Use the same visible subject columns and family labels as the independent readers."""
+    labels = {int(ref[1:]): census2.norm(text).lower() for ref, text in cells.items()
+              if re.fullmatch(r"A[0-9]+", ref)}
+    if "cost of sales applicable to gold production" not in labels.values():
+        return {}
+    cost, ounces, cos, _, heads = region_census.layout(cells)
+    note = share_census.sheet_layout(cells)[3]
+    rows = {
+        "TCC": census2.required_row(labels, "Total cash costs"),
+        "AISC": census2.required_row(labels, "All-in sustaining costs"),
+        "COS/oz": cos,
+        "TCC/oz": census2.required_row(labels, "Total cash costs per ounce", "tcc/oz"),
+        "AISC/oz": census2.required_row(labels, "All-in sustaining costs per ounce", "aisc/oz"),
+    }
+    tcc, aisc = rows["TCC"], rows["AISC"]
+    if not cost < tcc < aisc:
+        raise ValueError(f"out-of-order AISC totals in {prefix}")
+    operating = [r for r in labels if cost <= r < tcc and labels[r]]
+    sustaining = [r for r in labels if tcc < r < aisc and labels[r]]
+    nci = [r for r in operating + sustaining if labels[r] == "non-controlling interests"]
+    # DESIGN (bd-272.10). Footings cite their summands. Rounded rates also cite
+    # the lines that determine the numerator's rounding interval (plan §21.8).
+    inputs = {
+        "TCC": {"total": [tcc], "line": operating},
+        "AISC": {"total": [aisc], "line": [tcc] + sustaining, "counted": operating},
+        "COS/oz": {"rate": [cos], "ounces": [ounces], "numerator": [cost], "nci_line": nci},
+        "TCC/oz": {"rate": [rows["TCC/oz"]], "ounces": [ounces], "numerator": [tcc], "counted": operating},
+        "AISC/oz": {"rate": [rows["AISC/oz"]], "ounces": [ounces], "numerator": [aisc],
+                    "counted": operating + sustaining},
+    }
+    column = {"line": operating + sustaining, "total": [tcc, aisc], "ounces": [ounces],
+              "rate": [cos, rows["TCC/oz"], rows["AISC/oz"]]}
+    targets = {}
+    for col, subject in heads.items():
+        values = (census2.val(cells, f"{col}{r}", shown) for group in column.values() for r in group)
+        unpublished = all(kind == "place" or (kind == "num" and value == 0) for kind, value in values)
+        # FACT (E860). Only operating NCI changes the earlier cost-of-sales basis.
+        adjustments = (census2.val(cells, f"{col}{r}") for r in nci if r < tcc)
+        needs_share = any(kind == "num" and value != 0 for kind, value in adjustments)
+        for family, row in rows.items():
+            required = column if unpublished else inputs[family]
+            citations = Counter((f"{prefix}{col}{r}", role) for role, group in required.items() for r in group)
+            key = f"{prefix}{col}{row}", vintage.AISC_FAMILIES[family]
+            if family == "COS/oz" and not unpublished and needs_share:
+                if not note:
+                    raise ValueError(f"missing cost-of-sales footnote at {key[0]}")
+                citations[prefix + note, "label_check"] += 1
+                members = region_members(profile, subject, quarter)
+                if members:
+                    for member_col, name in heads.items():
+                        if name in members:
+                            citations[f"{prefix}{member_col}{cos}", "member_rate"] += 1
+                            citations[f"{prefix}{member_col}{ounces}", "member_ounces"] += 1
+                else:
+                    label = share_labels.get((quarter, subject))
+                    if not label:
+                        raise ValueError(f"no matching {quarter} ownership label for {subject} at {key[0]}")
+                    citations[label, "label_check"] += 1
+            for rule in profile.get("reconstruction", []):
+                if (f"{rule['table_file']}:{rule['sheet']}!", rule["subject"], rule["family"]) != (
+                        prefix, subject, key[1]):
+                    continue
+                base = f"{rule['component_file']}:{rule['component_sheet']}!"
+                citations[base + rule["component_cell"], "component"] += 1
+                for check in profile["label_check"]:
+                    if check["set"] == rule["label_checks"]:
+                        citations[base + check["cell"], "label_check"] += 1
+            targets[key] = subject, citations, unpublished
+    return targets
+
+
+def check_targets(instances, targets, claims):
+    actual = Counter((item["at"], item["family"]) for item in instances)
+    expected = Counter(targets.keys())
+    if actual != expected:
+        for kind, delta in (("missing", expected - actual), ("unexpected", actual - expected)):
+            for (at, family), count in sorted(delta.items()):
+                print(json.dumps({"stage": "aisc_identity_difference", "at": at, "family": family,
+                                  "difference": kind, "count": count}, ensure_ascii=False))
+        raise ValueError("AISC identity population differs from the visible workbook tables")
+    for item in instances:
+        at, family = item["at"], item["family"]
+        subject, required, unpublished = targets[at, family]
+        if unpublished and item["state"] != "np":
+            raise ValueError(f"all-zero column treated as published at {at}")
+        cited = Counter((o["at"], o["role"]) for o in item["cited"]["operands"])
+        if cited != required:
+            raise ValueError(f"incorrect {family} target citations for {at}: "
+                             f"missing {list((required - cited).elements())}, extra {list((cited - required).elements())}")
+        for ref, role in required:
+            if (role not in ("component", "member_rate", "member_ounces", "label_check")
+                    and claims[ref]["subject"] != subject):
+                raise ValueError(f"incorrect {family} subject for {ref} in {at}")
+
+
+def check_operands(payload, claims, stored, displayed, aisc_files, labels, difference):
     sources = {r["file"]: r["sha256"] for r in payload["sources"]}
     operands = checked = 0
     for instance in payload["instances"]:
@@ -380,6 +485,8 @@ def check_operands(payload, claims, stored, displayed, aisc_files, difference):
                 if "claim_id" in operand or at in claims:
                     raise ValueError(f"unexpected keyed label operand {at}")
                 if at not in stored and actual.keys() == {"token"} and isinstance(actual["token"], str):
+                    if labels.get(at) != actual["token"]:
+                        difference("incorrect operand label", at, operand["sha256"], labels.get(at), actual["token"])
                     continue
             else:
                 claim = claims.get(at)
@@ -401,7 +508,7 @@ def check_operands(payload, claims, stored, displayed, aisc_files, difference):
     return operands, checked
 
 
-def check_claims(rows, payload, cells, stored, displayed, aisc_files, statuses=()):
+def check_claims(rows, payload, cells, stored, displayed, aisc_files, statuses=(), *, labels=None):
     claims = payload["public_claims"]["cells"]
     by_locator = {claim["at"]: claim for claim in claims}
     ids = {claim.get("claim_id") for claim in claims}
@@ -503,7 +610,7 @@ def check_claims(rows, payload, cells, stored, displayed, aisc_files, statuses=(
     }
     print("mine_stats_display=" + json.dumps(display_summary, sort_keys=True))
     claim_errors = len(errors)
-    operands, checked = check_operands(payload, by_locator, stored, displayed, aisc_files, difference)
+    operands, checked = check_operands(payload, by_locator, stored, displayed, aisc_files, labels or {}, difference)
     if errors:
         raise ValueError(f"{errors[0]} ({claim_errors} Claim differences, "
                          f"{display_mismatches} additional display differences, "
@@ -558,8 +665,12 @@ def main():
     sources = {}
     displayed = {}
     stored = {}
+    labels, targets = {}, {}
+    share_labels = {}
+    tables = 0
     kinds = {"mine_stats", "aisc_reconciliation"} if args.assurance else {"mine_stats"}
-    for source in profile["source"]:
+    # Read the same-release QTD ownership labels before the AISC sheets that cite them.
+    for source in sorted(profile["source"], key=lambda item: item["kind"] != "mine_stats"):
         quarter = source["quarter"]
         if quarter > through or source["kind"] not in kinds:
             continue
@@ -572,6 +683,25 @@ def main():
             raise SystemExit(f"unregistered bytes for {workbook}")
         if source["kind"] == "mine_stats":
             sources[file] = source["sha256"], quarter
+        if args.assurance:
+            data = workbook.read_bytes()
+            if hashlib.sha256(data).hexdigest() != source["sha256"]:
+                raise ValueError(f"workbook changed before reading labels for {file}")
+            book = xl.load(io.BytesIO(data))
+            for sheet in xl.visible(io.BytesIO(data)):
+                prefix = f"{file}:{sheet}!"
+                labels.update({prefix + ref: val for ref, val in book[sheet].items() if (sheet, ref) not in raw})
+                if source["kind"] == "mine_stats" and sheet == "QTD":
+                    for share in profile["share"]:
+                        subject = share["subject"]
+                        hits = share_census.find_label(book[sheet], subject)
+                        if len(hits) == 1 and hits[0][1] == Fraction(share["num"], share["den"]):
+                            share_labels[quarter, subject] = prefix + hits[0][0]
+                if source["kind"] == "aisc_reconciliation":
+                    shown = {ref: value for (name, ref), value in cells.items() if name == sheet}
+                    if found := aisc_targets(prefix, book[sheet], shown, quarter, profile, share_labels):
+                        tables += 1
+                        targets.update(found)
         displayed.update({f"{file}:{sheet}!{cell}": value for (sheet, cell), value in cells.items()})
         stored.update({f"{file}:{sheet}!{cell}": value for (sheet, cell), value in raw.items()})
     if not sources or {locator(row).split(":", 1)[0] for row in rows} != set(sources):
@@ -584,12 +714,23 @@ def main():
     payload = assurance_payload(read_json(args.assurance))
     ledger = payload["cross_vintage_ledger"]["mine_stats"]
     aisc_files = check_sources(payload, profile, through)
-    count = payload["identity_ledger"]["instances"]["v"]
-    if type(count) is not int or count != len(payload["instances"]):
-        raise ValueError("identity instance count differs from the cited ledger")
-    if aisc_files and not count:
-        raise ValueError("no cited instances for the registered AISC sources")
-    claims = check_claims(rows, payload, cells, stored, displayed, aisc_files, profile["subject_status"])
+    claims = check_claims(rows, payload, cells, stored, displayed, aisc_files,
+                          profile["subject_status"], labels=labels)
+    check_targets(payload["instances"], targets, claims)
+    if aisc_files and not targets:
+        raise ValueError("no visible identity tables in the registered AISC sources")
+    summary = payload["identity_ledger"]
+    if (not vintage.count_value(summary["aisc_tables"]) or summary["aisc_tables"] != tables
+            or not isinstance(summary["instances"], dict)):
+        raise ValueError("incorrect visible AISC table count or uncited instance count")
+    vintage.visible_ledger_counts(payload, "known-file")
+    exceptions, _, _ = vintage.visible_identity_details(
+        payload, {file: digest for file, (digest, _) in aisc_files.items()}, "known-file")
+    for exception in exceptions:
+        at = f"{exception['file']}:{exception['sheet']}!{exception['cell']}"
+        if exception["subject"] != claims[at]["subject"]:
+            raise ValueError(f"incorrect exception subject at {at}")
+    print(f"visible_aisc_tables={tables} identity_targets={len(targets)}")
     actual = receipt_pairs(ledger, sources, claims)
     missing = expected.keys() - actual.keys()
     extra = actual.keys() - expected.keys()

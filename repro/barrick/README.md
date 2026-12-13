@@ -109,8 +109,14 @@ DESIGN (bd-272.9). Sealing uses only Mine Stats files. Comparing also requires t
 workbooks through the same cutoff. The checker verifies their bytes, compares visible AISC Claim values
 and checks each cited whole amount against its workbook display. `visible_operand_amounts` counts references,
 including repeats, Mine Stats components and numeric year labels. A zero displayed as a dash retains its
-stored zero even when its Claim is withheld. Text labels get a file hash check only. This comparison
-does not establish that every identity was supplied or that its construction was correct.
+stored zero even when its Claim is withheld.
+
+DESIGN (bd-272.10). Before reading the receipt the checker locates the five identity families in every
+recognized visible AISC table. It compares their exact target cells, subjects, input cells and roles,
+including whole unpublished columns, ownership notes, regional members and registered reconstructions.
+It reads cited text directly from the visible sheets. It also reconciles the receipt's state and family
+counts, exceptions, refusals and unpublished groups with the individual records. These checks establish
+coverage and citation agreement. They do not independently classify every rounding outcome.
 
 For the historical through-2026Q2 counts in E861, pass a separate workspace root as the script's argument.
 Place `registries/sources/barrick.toml` from revision `08b06594558d635e09efe5183b38a3d6b6ab7431` in that root,
