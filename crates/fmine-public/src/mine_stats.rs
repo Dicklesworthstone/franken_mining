@@ -903,6 +903,7 @@ const AGGREGATES: &[&str] = &[
     "Latin America & Asia Pacific",
     "South America & Asia Pacific",
     "Africa & Middle East",
+    "Rest of World",
     "Total Gold",
     "Total Copper",
     "Nevada Gold Mines LLC",

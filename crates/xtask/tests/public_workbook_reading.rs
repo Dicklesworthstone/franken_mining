@@ -1751,6 +1751,19 @@ mod mine_stats {
         );
     }
 
+    #[test]
+    fn current_quarter_cost_targets_exclude_rest_of_world() {
+        let read = read_mine_stats(&workbook(fixture(false)), "2030Q2", None).expect("read");
+        // FACT. Barrick Q3 2026 QTD!E20:G20 report regional costs under this label.
+        for label in ["cos_usd_per_oz", "tcc_usd_per_oz", "aisc_usd_per_oz"] {
+            let mut rate = value(&read, "2030Q2:QTD!C5").clone();
+            rate.label = label.into();
+            assert!(is_m0_target(&rate, "2030"));
+            rate.site = "Rest of World".into();
+            assert!(!is_m0_target(&rate, "2030"), "{label}");
+        }
+    }
+
     /// The drifted layout reads to the same values: no coordinate from one vintage is used on another.
     #[test]
     fn test_drifted_layout_reads_identically() {
