@@ -40,6 +40,7 @@ fn quarter(serial: u32) -> Result<String> {
 fn window(
     inputs: &CompletionInputs,
     cells: &[KeyedCell],
+    shares: &OperatingShares,
     start: u32,
     count: u32,
 ) -> Result<HistorySourceWindow> {
@@ -52,14 +53,13 @@ fn window(
     let mut history = Vec::new();
     for serial in start..start + count {
         let release = quarter(serial)?;
-        let p = select_cell(cells, subject, &release, &release, prod)?;
-        let s = select_lines(cells, subject, &release, &release, sold)?;
-        let r = select_cell(cells, subject, &release, &release, rate)?;
+        let read = |lines: &[&str]| select_lines(cells, subject, &release, &release, lines);
+        let (p, s, r) = (read(&[prod])?, read(sold)?, read(&[rate])?);
         history.push(HistoricalContinuation {
             id: release,
-            production: actual_claim(p, family.production_kind())?,
-            sold: actual_claim(s, family.sold_kind())?,
-            aisc: actual_claim(r, metric.rate_kind(family)?)?,
+            production: actual_claim(p, family.production_kind(), shares)?,
+            sold: actual_claim(s, family.sold_kind(), shares)?,
+            aisc: actual_claim(r, metric.rate_kind(family)?, shares)?,
         });
         source_claims.extend([p.clone(), s.clone(), r.clone()]);
     }
@@ -73,6 +73,14 @@ fn window(
 /// Forms all contiguous prior-year windows of the required duration from verified source Claims.
 /// A later comparative cannot fill a missing original release. Every omitted window names its reason.
 pub fn compare(inputs: &CompletionInputs, cells: &[KeyedCell]) -> Result<HistoricalEnvelope> {
+    compare_with_shares(inputs, cells, &OperatingShares::new())
+}
+
+pub(super) fn compare_with_shares(
+    inputs: &CompletionInputs,
+    cells: &[KeyedCell],
+    shares: &OperatingShares,
+) -> Result<HistoricalEnvelope> {
     // Validate the current assumptions even when the inventory contains no historical quarter.
     let empty = quarters::compare_quarters(inputs, &[])?;
     let subject = &inputs.production_guidance.value.subject;
@@ -118,7 +126,7 @@ pub fn compare(inputs: &CompletionInputs, cells: &[KeyedCell]) -> Result<Histori
     let mut histories = Vec::new();
     for start in first..=last + 1 - count {
         let id = format!("{}..{}", quarter(start)?, quarter(start + count - 1)?);
-        let candidate = window(inputs, cells, start, count).and_then(|source| {
+        let candidate = window(inputs, cells, shares, start, count).and_then(|source| {
             let history = quarters::QuarterlyHistory {
                 id: id.clone(),
                 quarters: source.quarters.clone(),

@@ -164,7 +164,11 @@ fn sheets(
         xf: 1,
     };
     let heading = format!("For the {months} months ended {end},");
-    let subject = format!("Copper Mine ({share})");
+    let subject = if share.is_empty() {
+        "Copper Mine".to_string()
+    } else {
+        format!("Copper Mine ({share})")
+    };
     let rate = match fault {
         "signed_cost" => format!("-{}", values[2]),
         "zero_cost" => "0".into(),
@@ -341,6 +345,10 @@ fn workspace(tag: &str, share: &str, fault: &str) -> PathBuf {
         );
         std::fs::write(root.join("corpus").join(&file), &bytes).unwrap();
         write!(registry, "\n[[source]]\nfile = \"{file}\"\nkind = \"mine_stats\"\nquarter = \"{release}\"\npath = \"{file}\"\nurl_basis = \"W1 table\"\nbytes = {}\nsha256 = \"{}\"\npublished_at = \"{date}\"\npublished_at_basis = \"FACT: invented publication date\"\n", bytes.len(), sha256(&bytes).to_hex()).unwrap();
+        if share.is_empty() {
+            let digest = sha256(&document(&format!("{release}.pdf")));
+            write!(registry, "filing_pdf_url = \"https://example.invalid/{release}.pdf\"\nfiling_pdf_sha256 = \"{digest}\"\nfiling_page = 1\n").unwrap();
+        }
     }
     std::fs::write(registry_path(&root, ISSUER), registry).unwrap();
     register_document(&root, "Guidance.pdf", "2030-01-15", "mda");
@@ -381,6 +389,170 @@ fn run(root: &Path) -> Result<GuidanceCompletionReport, fmine_evidence::Refusal>
 
 fn run_c1(root: &Path) -> Result<GuidanceCompletionReport, fmine_evidence::Refusal> {
     guidance::run_public_with_metric(root, ISSUER, "copper-mine", "2030Q2", AS_OF, CostMetric::C1)
+}
+
+fn operating_reading(release: &str, reader: &str) -> String {
+    let key = format!(
+        "workbook_ownership_copper_mine_{}",
+        release.to_ascii_lowercase()
+    );
+    let file = format!("{release}.pdf");
+    entry(
+        &file,
+        "Ownership",
+        "100%",
+        "percent",
+        "operating_site_ownership",
+        reader,
+    )
+    .replace(
+        "Invented annual guidance",
+        "Summary of Operating and Financial Data",
+    )
+    .replace("guidance_copper_mine_Ownership", &key)
+    .replace("2030FY", release)
+}
+
+#[test]
+fn annual_copper_score_binds_the_in_cut_share_and_retains_the_raw_outcome() {
+    let root = workspace("annual", "", "c1");
+    register_document(&root, "Opening.pdf", "2029-02-15", "mda");
+    register_document(&root, "2029Q4.pdf", "2030-02-20", "mda");
+    let entries = (guidance_entries("Opening.pdf", "100%")
+        + &c1_entries("Opening.pdf", "100%", false))
+        .replace("2030FY", "2029FY");
+    let first = operating_reading("2029Q4", "reader-a");
+    let both = first.clone() + &operating_reading("2029Q4", "reader-b");
+    let run_at = |cut| guidance::track_record::run(&root, ISSUER, None, cut).unwrap();
+    for (text, cut) in [
+        (first, AS_OF),
+        (both.replace("100%", "80%"), AS_OF),
+        (both.clone(), "2030-02-19"),
+    ] {
+        write_entries(&root, &format!("{entries}{text}"));
+        let report = run_at(cut);
+        assert_eq!(report.rows.len(), 3);
+        for row in &report.rows {
+            assert_eq!(
+                row.first_published.score.is_some(),
+                row.metric == "production_kt"
+            );
+            assert!(row.first_published.operating_share.is_none());
+        }
+    }
+    write_entries(&root, &format!("{entries}{both}"));
+    let report = run_at("2030-02-20");
+    assert_eq!(report.rows.len(), 3);
+    for row in &report.rows {
+        for outcome in [&row.first_published, &row.latest_registered] {
+            assert!(outcome.score.is_some(), "{outcome:?}");
+            if row.metric != "production_kt" {
+                let proof = outcome.operating_share.as_ref().unwrap();
+                assert_eq!(proof.artifact_sha256, sha256(&document("2029Q4.pdf")).0);
+                assert!(report.to_markdown().contains(&proof.locator));
+                let cell = &outcome.sources[0];
+                assert_eq!(
+                    cell.key.ownership_basis,
+                    fmine_public::key::OwnershipBasis::Unprinted
+                );
+                cell.claim.check_id().unwrap();
+            }
+        }
+    }
+    assert_eq!(report.to_json().matches("\"operating_share\":").count(), 4);
+    assert_eq!(report.digest, run_at("2030-02-20").digest);
+    let args = ["track-record", "--issuer", ISSUER, "--as-of", "2030-02-20"].map(String::from);
+    let (cli, _) = fmine_cli::invoke(&args, &root);
+    assert_eq!(cli.exit_code, 0, "{}", cli.to_json());
+    assert_eq!(cli.payload_json.matches("\"operating_share\":").count(), 4);
+    assert!(
+        cli.payload_json
+            .contains(&format!("\"comparison_digest\":\"{}\"", report.digest))
+    );
+}
+
+#[test]
+fn unprinted_copper_requires_the_original_operating_summary_for_each_release() {
+    let root = workspace("operating", "", "c1");
+    let mut entries =
+        guidance_entries("Guidance.pdf", "100%") + &c1_entries("Guidance.pdf", "100%", false);
+    assert_eq!(run(&root).unwrap_err().code, "FMINE-REF-107");
+    for (release, date) in [
+        ("2029Q2", "2029-07-15"),
+        ("2029Q4", "2030-02-15"),
+        ("2030Q2", "2030-07-25"),
+        ("2029Q3", "2029-10-15"),
+    ] {
+        let file = format!("{release}.pdf");
+        register_document(&root, &file, date, "mda");
+        let reading = |reader| operating_reading(release, reader);
+        if release == "2030Q2" {
+            let pair = reading("first") + &reading("second");
+            for bad in [
+                reading("first"),
+                pair.replace("100%", "50%"),
+                pair.replace("Copper Mine", "Another Mine"),
+                pair.replace("operating_site_ownership", "reserves_interest"),
+                pair.replace("Ownership", "Production"),
+                pair.replace("Summary of Operating and Financial Data", "Reserves"),
+                pair.replace("period = \"2030Q2\"", "period = \"2029Q2\""),
+                pair.replace(&file, "Guidance.pdf").replace(
+                    &sha256(&document(&file)).to_hex(),
+                    &sha256(&document("Guidance.pdf")).to_hex(),
+                ),
+            ] {
+                write_entries(&root, &format!("{entries}{bad}"));
+                assert_eq!(run(&root).unwrap_err().code, "FMINE-REF-107", "{bad}");
+            }
+            let disagreement = reading("first") + &reading("second").replace("100%", "50%");
+            write_entries(&root, &format!("{entries}{disagreement}"));
+            assert_eq!(run(&root).unwrap_err().code, "FMINE-REF-202");
+        }
+        entries += &reading("first");
+        entries += &reading("second");
+        write_entries(&root, &entries);
+        if release == "2030Q2" {
+            let early = guidance::run_public(&root, ISSUER, "copper-mine", "2030Q2", "2030-07-24");
+            assert_eq!(early.unwrap_err().code, "FMINE-REF-107");
+            let report = run(&root).unwrap();
+            assert!(report.history_sources.is_empty());
+            assert!(
+                report
+                    .history_exclusions
+                    .iter()
+                    .any(|e| e.code == "FMINE-REF-107")
+            );
+        }
+    }
+    for report in [run(&root).unwrap(), run_c1(&root).unwrap()] {
+        let current = &report.inputs;
+        for claim in [&current.ytd_sold, &current.ytd_aisc] {
+            claim.check_id().unwrap();
+            assert_eq!(claim.anchors.len(), 2);
+            assert_eq!(
+                claim.anchors[1].artifact_sha256,
+                sha256(&document("2030Q2.pdf")).0
+            );
+            assert!(claim.anchors[1].locator.contains("Ownership"));
+        }
+        assert_eq!(current.remaining_sold.anchors.len(), 4);
+        assert_eq!(report.history_sources.len(), 1);
+        let history = &report.history_sources[0];
+        for q in &history.quarters {
+            assert_eq!(q.sold.anchors[1].artifact_path, format!("{}.pdf", q.id));
+            assert_eq!(q.sold.anchors[1], q.aisc.anchors[1]);
+        }
+        for raw in &history.source_claims {
+            raw.claim.check_id().unwrap();
+            assert_eq!(raw.claim.anchors.len(), 1);
+            if raw.key.line.label != "summary:cu_prod_100_kt" {
+                assert_eq!(
+                    raw.key.ownership_basis,
+                    fmine_public::key::OwnershipBasis::Unprinted
+                );
+            }
+        }
+    }
 }
 
 fn interval(lo: (i128, i128), hi: (i128, i128)) -> Interval {

@@ -111,6 +111,16 @@ the 2026-02-27 cut. Page 102 records the Lumwana ownership chain and page 153 in
 MD&A cost reconciliations. North Mara reaffirms earlier guidance. The annual form alone cannot
 supply a missing ownership label for the Lumwana workbook in `guidance completion`.
 
+FACT (bd-bi9f.15). Add `--include-lumwana` to the Python step to read 13 operating summaries and
+38 more guidance ranges from the same MD&As. The FY2023 Q3 filing contributes two rates only.
+Each later filing contributes production in kt, C1 and AISC. The original guidance row says
+“Lumwana”. The separate operating heading supplies the share. For example, Q3 2026 PDF pages
+10 and 27 give the ranges and the share respectively. Both options may be used together.
+
+```sh
+fmine guidance completion --workspace "$replay" --issuer barrick --site lumwana --through 2026Q3 --as-of 2026-12-13 --metric c1 --json
+```
+
 ### First-registered AISC counts
 
 To reproduce the first-registered AISC counts independently of Rust after fetching the workbooks:

@@ -10,6 +10,7 @@ use fmine_calib::guidance_scores::{
     self, Guidance, GuidanceScore, GuidanceSummary, PrintedOutcome, ScoringMember, Side,
 };
 use fmine_claim::{AdditivityClass, Representation, SpatialSupport};
+use fmine_core::anchor::SourceAnchor;
 use fmine_core::hash::{Digest32, blake3_hash};
 use fmine_evidence::{KnowledgeState, Refusal, RefusalCode};
 use fmine_metrics::guidance::Ownership;
@@ -67,6 +68,7 @@ pub struct OutcomeAssessment {
     pub status: &'static str,
     /// Includes unusable and ambiguous candidates, so a missing score never hides its source evidence.
     pub sources: Vec<KeyedCell>,
+    pub operating_share: Option<SourceAnchor>,
     pub score: Option<GuidanceScore>,
     pub printed: Option<PrintedOutcome>,
     pub refusal: Option<Refusal>,
@@ -182,11 +184,7 @@ fn basis(row: &Accepted, metric: &str) -> Result<Ownership> {
         row.basis.as_str()
     } else {
         let family = metric.split('_').next().unwrap_or("");
-        let denominator = if metric.ends_with("_per_lb") {
-            "lb"
-        } else {
-            "oz"
-        };
+        let denominator = if expected == "usd_per_lb" { "lb" } else { "oz" };
         row.basis.strip_suffix(&format!(";{family}=issuer-reported-per-sold-{denominator}"))
             .ok_or_else(|| refuse(RefusalCode::UndeclaredUnitBasisOrTz107,
                 format!("{}: cost guidance must explicitly name the issuer-reported metric per sold {denominator}", row.locator)))?
@@ -206,22 +204,12 @@ fn normalized_basis(row: &Accepted, metric: &str) -> String {
 }
 
 fn line(metric: &str, ownership: Ownership) -> String {
-    if let Some((_, line)) = capex_definition(metric) {
-        line.into()
-    } else if metric.starts_with("production_") {
-        let metal = if metric == "production_koz" {
-            "au"
-        } else {
-            "cu"
-        };
-        let share = if ownership == Ownership::Full {
-            "100"
-        } else {
-            "attr"
-        };
-        format!("summary:{metal}_prod_{share}_{}", unit(metric))
-    } else {
-        format!("summary:{metric}")
+    use super::{GuidanceFamily, production_line};
+    match metric {
+        "production_koz" => production_line(GuidanceFamily::Gold, ownership).into(),
+        "production_kt" => production_line(GuidanceFamily::Copper, ownership).into(),
+        _ => capex_definition(metric)
+            .map_or_else(|| format!("summary:{metric}"), |(_, line)| line.into()),
     }
 }
 
@@ -287,33 +275,33 @@ fn checked_source<'a>(
     row: &Accepted,
     metric: &str,
     source: &KeyedCell,
+    operating_share: Option<&SourceAnchor>,
 ) -> Result<&'a RegisteredSource> {
-    source.claim.check_id()?;
-    if source.claim.value_tag() != key::canonical_value_tag(&source.key, &source.claim.value) {
+    let claim = &source.claim;
+    claim.check_id()?;
+    if claim.value_tag() != key::canonical_value_tag(&source.key, &claim.value) {
         return Err(refuse(
             RefusalCode::FrozenRecordMutation507,
             "source key, token or typed interpretation differs from its Claim",
         ));
     }
-    if !source.claim.confidentiality().is_public() {
+    if !claim.confidentiality().is_public() {
         return Err(refuse(RefusalCode::MnpiWall301, "non-public outcome"));
     }
-    if source.claim.stale || source.claim.state == KnowledgeState::Stale {
+    if claim.stale || claim.state == KnowledgeState::Stale {
         return Err(refuse(RefusalCode::StaleAnchor502, "stale outcome"));
     }
-    if source.claim.calibration_failed {
+    if claim.calibration_failed {
         return Err(refuse(
             RefusalCode::CalibrationRequired205,
             "failed-calibration outcome",
         ));
     }
     if !matches!(
-        source.claim.state,
+        claim.state,
         KnowledgeState::Known | KnowledgeState::Estimated
-    ) || matches!(
-        source.claim.representation,
-        Representation::Placeholder { .. }
-    ) {
+    ) || matches!(claim.representation, Representation::Placeholder { .. })
+    {
         return Err(refuse(
             RefusalCode::NotObservable202,
             "outcome is unknown or a placeholder",
@@ -325,17 +313,20 @@ fn checked_source<'a>(
         } else {
             AdditivityClass::IntensiveWeighted
         };
-    if source.claim.support != SpatialSupport::PeriodAggregate
-        || source.claim.additivity != expected_additivity
-    {
+    if claim.support != SpatialSupport::PeriodAggregate || claim.additivity != expected_additivity {
         return Err(refuse(
             RefusalCode::SupportMismatch102,
             "outcome support or additivity differs from guidance",
         ));
     }
+    let ownership = if operating_share.is_some() {
+        Ownership::Full
+    } else {
+        super::cell_ownership(source.key.ownership_basis)?
+    };
     if source.key.issuer != profile.issuer
         || source.key.unit != row.unit
-        || super::cell_ownership(source.key.ownership_basis)? != basis(row, metric)?
+        || ownership != basis(row, metric)?
         || source.key.line.occurrence != 0
     {
         return Err(refuse(
@@ -350,17 +341,10 @@ fn checked_source<'a>(
             "outcome lacks its registered source binding",
         )
     };
-    let registered = profile
-        .sources
-        .iter()
-        .find(|s| {
-            s.kind == SourceKind::MineStats
-                && s.quarter == source.key.reporting_vintage.release
-                && s.sha256_hex == source.key.reporting_vintage.file_sha256
-                && source.locator.starts_with(&format!("{}:", s.file_name))
-        })
+    let registered = super::workbook(profile, &source.key.reporting_vintage)
+        .filter(|s| source.locator.starts_with(&format!("{}:", s.file_name)))
         .ok_or_else(unbound)?;
-    if !source.claim.anchors.iter().any(|a| {
+    if !claim.anchors.iter().any(|a| {
         a.artifact_sha256 == digest
             && Path::new(&a.artifact_path)
                 .file_name()
@@ -426,10 +410,12 @@ fn outcome(
     latest: bool,
     as_of: &str,
     availability: &PublicationCut,
+    shares: &super::OperatingShares,
 ) -> OutcomeAssessment {
     let failure = |status, sources, error| OutcomeAssessment {
         status,
         sources,
+        operating_share: None,
         score: None,
         printed: None,
         refusal: Some(error),
@@ -440,6 +426,17 @@ fn outcome(
     };
     let expected = line(metric, ownership);
     let original_release = format!("{year:04}Q4");
+    // DESIGN (bd-bi9f.16). The operating heading describes this original year alone.
+    let share = |c: &KeyedCell| {
+        if matches!(metric, "aisc_usd_per_lb" | "c1_usd_per_lb")
+            && c.key.reporting_vintage.release == original_release
+            && row.locator.row == c.key.subject
+        {
+            super::operating_share(c, shares)
+        } else {
+            None
+        }
+    };
     let candidates: Vec<_> = cells
         .iter()
         .filter(|c| {
@@ -451,52 +448,41 @@ fn outcome(
                 && c.key.reporting_vintage.release >= original_release
                 && release_end(&c.key.reporting_vintage.release)
                     .is_some_and(|end| end.as_str() <= as_of)
-                && checked_source(profile, row, metric, c)
+                && checked_source(profile, row, metric, c, share(c))
                     .map_or(true, |s| availability.includes(&s.file_name))
         })
         .collect();
     let selected = if latest {
         candidates
             .iter()
-            .map(|c| c.key.reporting_vintage.release.as_str())
+            .map(|c| &c.key.reporting_vintage.release)
             .max()
     } else {
-        Some(original_release.as_str())
+        Some(&original_release)
     };
     let mut sources: Vec<_> = candidates
         .iter()
-        .filter(|c| Some(c.key.reporting_vintage.release.as_str()) == selected)
+        .filter(|c| Some(&c.key.reporting_vintage.release) == selected)
         .map(|c| (*c).clone())
         .collect();
     sources.sort_by(|a, b| (&a.key, &a.locator).cmp(&(&b.key, &b.locator)));
     let [source] = sources.as_slice() else {
-        let status = if sources.is_empty() {
-            "not_published_or_not_registered"
+        use RefusalCode::{NoClaimInDomain201, NonIdentifiableAttribution104};
+        let (status, code) = if sources.is_empty() {
+            ("not_published_or_not_registered", NoClaimInDomain201)
         } else {
-            "ambiguous_outcome"
+            ("ambiguous_outcome", NonIdentifiableAttribution104)
         };
-        let code = if sources.is_empty() {
-            RefusalCode::NoClaimInDomain201
+        let which = if latest {
+            "latest registered"
         } else {
-            RefusalCode::NonIdentifiableAttribution104
+            "original-release"
         };
-        return failure(
-            status,
-            sources,
-            refuse(
-                code,
-                format!(
-                    "{site} {year}FY {metric}: expected one {} outcome",
-                    if latest {
-                        "latest registered"
-                    } else {
-                        "original-release"
-                    }
-                ),
-            ),
-        );
+        let why = format!("{site} {year}FY {metric}: expected one {which} outcome");
+        return failure(status, sources, refuse(code, why));
     };
-    if let Err(error) = checked_source(profile, row, metric, source) {
+    let operating_share = share(source);
+    if let Err(error) = checked_source(profile, row, metric, source, operating_share) {
         return failure("unusable_outcome", sources, error);
     }
     // DESIGN (INV-016). Status qualifies a visible annual observation. The current
@@ -518,6 +504,7 @@ fn outcome(
         Ok((score, printed)) => OutcomeAssessment {
             status,
             sources,
+            operating_share: operating_share.cloned(),
             score: Some(score),
             printed: Some(printed),
             refusal: None,
@@ -575,6 +562,19 @@ pub fn assess(
     site: Option<&str>,
     as_of: &str,
 ) -> Result<TrackRecordReport> {
+    assess_with_workspace(profile, transcripts, cells, site, as_of, None)
+}
+
+/// DESIGN. Both dated callers may supplement unprinted original annual rates with
+/// the same checked operating summary. In-memory projections retain printed bases only.
+pub fn assess_with_workspace(
+    profile: &IssuerProfile,
+    transcripts: &TranscriptionReport,
+    cells: &[KeyedCell],
+    site: Option<&str>,
+    as_of: &str,
+    workspace: Option<&Path>,
+) -> Result<TrackRecordReport> {
     let availability = profile.mine_stats_as_of(as_of)?;
     if !transcripts.agreement.is_complete_for_prefix("guidance_") {
         return Err(refuse(
@@ -583,6 +583,23 @@ pub fn assess(
         ));
     }
     let requested = site.map(super::site_key);
+    let shares = if let Some(root) = workspace {
+        super::operating_shares(root, profile, as_of, cells, |c, name| {
+            let period = &c.key.valid_period;
+            requested.as_deref().is_none_or(|s| s == name)
+                && period.kind == PeriodKind::FullYear
+                && c.key.reporting_vintage.release == format!("{:04}Q4", period.year)
+                && c.key.unit == "usd_per_lb"
+                && transcripts.agreement.accepted.iter().any(|a| {
+                    a.locator.row == c.key.subject
+                        && a.period == period.code()
+                        && metric_key(&a.quantity)
+                            .is_some_and(|(s, m)| s == name && m.ends_with("_per_lb"))
+                })
+        })?
+    } else {
+        BTreeMap::new()
+    };
     let mut rows = Vec::new();
     let mut unsupported = Vec::new();
     for a in &transcripts.agreement.accepted {
@@ -597,9 +614,6 @@ pub fn assess(
             continue;
         }
         let document = checked_document(profile, transcripts, a)?;
-        if document.published_at.as_str() > as_of {
-            continue;
-        }
         let Some((site, metric)) = metric_key(&a.quantity) else {
             unsupported.push(a.clone());
             continue;
@@ -627,6 +641,7 @@ pub fn assess(
                 latest,
                 as_of,
                 &availability,
+                &shares,
             )
         });
         if document.published_at >= format!("{:04}-12-31", period.year) {
@@ -658,36 +673,24 @@ pub fn assess(
             "no supported, agreed guidance rows at the requested cut and site",
         ));
     }
-    rows.sort_by(|a, b| {
+    fn order(r: &TrackRecordRow) -> (&str, u16, &str, &str, &str, &super::Locator) {
+        let g = &r.guidance;
         (
-            &a.site,
-            a.year,
-            &a.metric,
-            &a.guidance.basis,
-            &a.document.published_at,
-            &a.guidance.locator,
+            &r.site,
+            r.year,
+            &r.metric,
+            &g.basis,
+            &r.document.published_at,
+            &g.locator,
         )
-            .cmp(&(
-                &b.site,
-                b.year,
-                &b.metric,
-                &b.guidance.basis,
-                &b.document.published_at,
-                &b.guidance.locator,
-            ))
-    });
+    }
+    rows.sort_by(|a, b| order(a).cmp(&order(b)));
     unsupported.sort_by(|a, b| a.locator.cmp(&b.locator));
     let mut families = BTreeMap::<(String, u16, String, String), Vec<usize>>::new();
     for (i, r) in rows.iter().enumerate() {
-        families
-            .entry((
-                r.site.clone(),
-                r.year,
-                r.metric.clone(),
-                normalized_basis(&r.guidance, &r.metric),
-            ))
-            .or_default()
-            .push(i);
+        let basis = normalized_basis(&r.guidance, &r.metric);
+        let family = (r.site.clone(), r.year, r.metric.clone(), basis);
+        families.entry(family).or_default().push(i);
     }
     let mut groups = BTreeMap::<(u16, String, String), Vec<(ScoringMember, ScoringMember)>>::new();
     for ((site, year, metric, basis), indexes) in families {
@@ -706,27 +709,19 @@ pub fn assess(
             rows[*i].earliest_registered = true;
             rows[*i].ambiguous_earliest = initial.len() != 1;
         }
-        let (first, latest) = if let [i] = initial.as_slice() {
-            (
-                rows[*i].first_published.printed,
-                rows[*i].latest_registered.printed,
-            )
-        } else {
-            (None, None)
+        let row = &rows[initial[0]];
+        let guidance = stated_guidance(&row.guidance)?;
+        let member = |o: &OutcomeAssessment| ScoringMember {
+            id: site.clone(),
+            guidance,
+            outcome: if row.ambiguous_earliest {
+                None
+            } else {
+                o.printed
+            },
         };
-        let guidance = stated_guidance(&rows[initial[0]].guidance)?;
-        groups.entry((year, metric, basis)).or_default().push((
-            ScoringMember {
-                id: site.clone(),
-                guidance,
-                outcome: first,
-            },
-            ScoringMember {
-                id: site,
-                guidance,
-                outcome: latest,
-            },
-        ));
+        let pair = (member(&row.first_published), member(&row.latest_registered));
+        groups.entry((year, metric, basis)).or_default().push(pair);
     }
     let mut summaries = Vec::new();
     for ((year, metric, basis), members) in groups {
@@ -776,7 +771,14 @@ pub fn run(
     let (cells, _) = key::mine_stats::load_claims_as_of(&profile, workspace, as_of)?;
     let transcripts = load_transcription_prefixes(&profile, workspace, &["guidance_"], Some(as_of))?.ok_or_else(||
         refuse(RefusalCode::NoClaimInDomain201, format!("registries/transcriptions/{issuer}.toml is absent; register two independent readings of the guidance")))?;
-    assess(&profile, &transcripts, &cells.claims, site, as_of)
+    assess_with_workspace(
+        &profile,
+        &transcripts,
+        &cells.claims,
+        site,
+        as_of,
+        Some(workspace),
+    )
 }
 
 fn rat(value: Rat) -> String {
@@ -786,17 +788,13 @@ fn optional_rat(value: Option<Rat>) -> String {
     value.map_or_else(|| "null".into(), rat)
 }
 fn interval(value: Option<Interval>) -> String {
-    value.map_or_else(
-        || "null".into(),
-        |i| {
-            format!(
-                "{{\"lo\":{},\"hi\":{},\"lo_strict\":{},\"hi_strict\":{}}}",
-                rat(i.lo),
-                rat(i.hi),
-                i.lo_strict,
-                i.hi_strict,
-            )
-        },
+    let Some(i) = value else { return "null".into() };
+    format!(
+        "{{\"lo\":{},\"hi\":{},\"lo_strict\":{},\"hi_strict\":{}}}",
+        rat(i.lo),
+        rat(i.hi),
+        i.lo_strict,
+        i.hi_strict
     )
 }
 fn side(value: Side) -> &'static str {
@@ -826,23 +824,24 @@ fn accepted_json(a: &Accepted, d: &CheckedDocument) -> String {
     )
 }
 fn outcome_json(o: &OutcomeAssessment, a: &Accepted) -> String {
+    let share = o.operating_share.as_ref().map_or_else(String::new, |s| {
+        format!(",\"operating_share\":{}", super::anchor_json(s))
+    });
     let score = o.score.map_or_else(|| "null".into(), |s| format!(
         "{{\"rule\":\"guidance.stated-set.exact/1\",\"inputs\":[{},{}],\"midpoint\":{},\"half_width\":{},\"z\":{},\"z_rounding\":{},\"side\":{},\"boundary\":{},\"definitely_inside\":{},\"possibly_inside\":{},\"above_midpoint\":{}}}",
         js(&a.locator.to_string()),js(&o.sources[0].locator),optional_rat(s.midpoint),optional_rat(s.half_width),optional_rat(s.z),
         interval(s.z_interval),js(side(s.side)),s.boundary,s.definitely_inside,s.possibly_inside,s.above_midpoint.map_or_else(|| "null".into(), |b| b.to_string())));
-    let error = o.refusal.as_ref().map_or_else(
-        || "null".into(),
-        |e| {
-            format!(
-                "{{\"code\":{},\"what\":{},\"fix\":{}}}",
-                js(e.code),
-                js(&e.what),
-                js(e.fix)
-            )
-        },
-    );
+    let error = match &o.refusal {
+        Some(e) => format!(
+            "{{\"code\":{},\"what\":{},\"fix\":{}}}",
+            js(e.code),
+            js(&e.what),
+            js(e.fix)
+        ),
+        None => "null".into(),
+    };
     format!(
-        "{{\"status\":{},\"score\":{score},\"refusal\":{error},\"sources\":[{}]}}",
+        "{{\"status\":{},\"score\":{score},\"refusal\":{error},\"sources\":[{}]{share}}}",
         js(o.status),
         o.sources
             .iter()
@@ -905,34 +904,24 @@ impl TrackRecordReport {
         );
         for r in &self.rows {
             let value = |o: &OutcomeAssessment| {
-                o.score.map_or_else(
-                    || {
-                        format!(
-                            "unresolved: {}{}",
-                            o.status,
-                            o.refusal.as_ref().map_or_else(String::new, |e| format!(
-                                " ({}: {})",
-                                e.code,
-                                clean(&e.what)
-                            ),)
-                        )
-                    },
-                    |s| {
-                        format!(
-                            "{}; {}; z {}; {}{}",
-                            o.printed
-                                .map_or_else(|| "unavailable".into(), |p| rat_text(p.value)),
-                            side(s.side),
-                            s.z.map_or_else(|| "undefined".into(), rat_text),
-                            o.status,
-                            if s.boundary {
-                                "; rounding boundary"
-                            } else {
-                                ""
-                            },
-                        )
-                    },
-                )
+                let status = o.status;
+                let Some(score) = o.score else {
+                    let reason = o
+                        .refusal
+                        .as_ref()
+                        .map(|e| format!(" ({}: {})", e.code, clean(&e.what)));
+                    return format!("unresolved: {status}{}", reason.unwrap_or_default());
+                };
+                let printed = o
+                    .printed
+                    .map_or_else(|| "unavailable".into(), |p| rat_text(p.value));
+                let z = score.z.map_or_else(|| "undefined".into(), rat_text);
+                let boundary = if score.boundary {
+                    "; rounding boundary"
+                } else {
+                    ""
+                };
+                format!("{printed}; {}; z {z}; {status}{boundary}", side(score.side))
             };
             let _ = writeln!(
                 out,
@@ -963,23 +952,27 @@ impl TrackRecordReport {
                 r.guidance.doc_sha256,
                 clean(&r.document.published_at_basis)
             );
-            for source in &r.first_published.sources {
-                let _ = writeln!(
-                    out,
-                    "\nOriginal outcome source: `{}`; SHA-256 `{}`; Claim `{}`.",
-                    clean(&source.locator),
-                    source.key.reporting_vintage.file_sha256,
-                    source.claim.claim_id
-                );
-            }
-            for source in &r.latest_registered.sources {
-                let _ = writeln!(
-                    out,
-                    "\nLatest outcome source: `{}`; SHA-256 `{}`; Claim `{}`.",
-                    clean(&source.locator),
-                    source.key.reporting_vintage.file_sha256,
-                    source.claim.claim_id
-                );
+            for (label, outcome) in [
+                ("Original", &r.first_published),
+                ("Latest", &r.latest_registered),
+            ] {
+                for source in &outcome.sources {
+                    let _ = writeln!(
+                        out,
+                        "\n{label} outcome source: `{}`; SHA-256 `{}`; Claim `{}`.",
+                        clean(&source.locator),
+                        source.key.reporting_vintage.file_sha256,
+                        source.claim.claim_id
+                    );
+                }
+                if let Some(s) = &outcome.operating_share {
+                    let _ = writeln!(
+                        out,
+                        "\n{label} operating share `{}` (SHA-256 `{}`).",
+                        clean(&s.locator),
+                        Digest32(s.artifact_sha256)
+                    );
+                }
             }
         }
         out.push_str("\n## Earliest registered guidance summaries\n\n");

@@ -90,12 +90,51 @@ class OperatingOwnershipTest(unittest.TestCase):
         self.assertEqual(tomllib.loads(paired.decode())["entry"], [a, b])
         self.assertEqual(hemlo.merge(paired, [a, b]), paired)
         self.assertEqual(hemlo.merge(base, [a, a, b]), paired)
+        other = dict(a, row="Lumwana", quantity="workbook_ownership_lumwana_2024q3", page=29)
+        both = hemlo.merge(paired, [other])
+        self.assertEqual(hemlo.merge(both, [a, other]), both)
+        with self.assertRaises(ValueError):
+            hemlo.merge(both, [dict(other, quantity="other", page=30)])
         for change in (dict(page=2), dict(reader_kind="human"), dict(token="101%"), dict(quantity="other")):
             with self.assertRaises(ValueError):
                 hemlo.merge(paired, [dict(a, **change)])
 
 
 class OperatingGuidanceTest(unittest.TestCase):
+    def test_whole_share_requires_dated_operating_summary_and_exact_forecast_row(self):
+        text = ("Lumwana (100%), Zambia Summary of Operating and Financial Data For the three months ended "
+                "For the nine months ended 9/30/26 Copper produced (kt) Copper sold (kt) "
+                "C1 cash costs ($/lb) AISC ($/lb)")
+        self.assertEqual(guidance.lumwana_share("2026Q3", text), "100%")
+        for bad in (text * 2, text.replace("100%", "50%"), text.replace("9/30/26", "9/30/25"),
+                    text.replace("Copper sold", "Copper reserves"), text.replace("Lumwana", "Another"),
+                    text.replace("AISC", "COS"), text + " Lumwana (80%)"):
+            with self.assertRaises(ValueError):
+                guidance.lumwana_share("2026Q3", bad)
+        row = "Lumwana 130 - 150 2.85 - 3.15 2.05 - 2.30 3.40 - 3.75"
+        for layout in (True, False):
+            self.assertEqual(guidance.forecasts(row, "Lumwana", None, False, True, layout),
+                             ("Lumwana", ("130 - 150", "2.05 - 2.30", "3.40 - 3.75")))
+            for bad in (row + "\n" + row, row.replace("130", "(50%) 130"), row + " 3"):
+                with self.assertRaises(ValueError):
+                    guidance.forecasts(bad, "Lumwana", None, False, True, layout)
+
+    @unittest.skipUnless(os.environ.get("FMINE_REAL_FILES") == "1", "needs registered MD&As, Poppler and MuPDF")
+    def test_lumwana_ranges_have_an_independent_operating_locator_in_each_filing(self):
+        root = Path(__file__).resolve().parents[2]
+        profile = tomllib.loads((root / "registries/sources/barrick.toml").read_text())
+        rows = [r for r in guidance.readings(root, profile, include_lumwana=True) if r["row"] == "Lumwana"]
+        for quarter, page in guidance.LUMWANA_PAGES.items():
+            digest = guidance.filing(profile, quarter)["sha256"]
+            for reader in ("poppler_layout", "mupdf_text"):
+                share, *ranges = [r for r in rows if r["doc_sha256"] == digest and r["reader"] == reader]
+                self.assertEqual((share["page"], share["period"], share["token"]), (page, quarter, "100%"))
+                self.assertEqual(len(ranges), 2 if quarter == "2023Q3" else 3)
+                for r in ranges:
+                    self.assertEqual(r["page"], guidance.PAGES[quarter][1])
+                    self.assertEqual(r["basis"].split(";")[0], share["token"])
+        self.assertEqual(len(rows), 2 * (13 + 38))
+
     @unittest.skipUnless(os.environ.get("FMINE_REAL_FILES") == "1", "needs the FY2025 AIF and MD&A")
     def test_aif_minimum_sites_keep_dollar_ranges_and_original_page_numbers(self):
         root = Path(__file__).resolve().parents[2]

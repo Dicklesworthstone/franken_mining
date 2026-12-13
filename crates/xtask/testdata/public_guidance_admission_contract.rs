@@ -14,6 +14,7 @@ mod tests {
             },
             t,
             cells,
+            &OperatingShares::new(),
             Ok(None),
             true,
             CostMetric::Aisc,
@@ -63,6 +64,7 @@ mod tests {
     #[test]
     fn source_interpretation_and_metadata_must_match_the_frozen_claim() {
         let (_, cells) = synthetic_evidence().unwrap();
+        let actual = |c: &KeyedCell| actual_claim(c, QuantityKind::ProductionKoz, &OperatingShares::new());
         for mutation in 0..8 {
             let mut c = cells[0].clone();
             match mutation {
@@ -81,9 +83,7 @@ mod tests {
                 _ => c.key.reporting_vintage.file_sha256 = sha256(b"other source").to_hex(),
             }
             assert_eq!(
-                actual_claim(&c, QuantityKind::ProductionKoz)
-                    .unwrap_err()
-                    .code,
+                actual(&c).unwrap_err().code,
                 "FMINE-REF-507",
                 "mutation {mutation} cannot acquire new provenance"
             );
@@ -92,9 +92,7 @@ mod tests {
         c.key.reporting_vintage.file_sha256 = sha256(b"unanchored vintage").to_hex();
         reissue(&mut c);
         assert_eq!(
-            actual_claim(&c, QuantityKind::ProductionKoz)
-                .unwrap_err()
-                .code,
+            actual(&c).unwrap_err().code,
             "FMINE-REF-505"
         );
     }

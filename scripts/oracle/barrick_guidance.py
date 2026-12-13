@@ -1,9 +1,10 @@
 """Read dated Barrick MD&A guidance into a new local registry (bd-bi9f.7).
 
-python3 -I scripts/oracle/barrick_guidance.py NEW_REGISTRY [--workspace ROOT] [--include-aif]
+python3 -I scripts/oracle/barrick_guidance.py NEW_REGISTRY [--workspace ROOT] [--include-aif] [--include-lumwana]
 Two software extractions, no human sign-off or evidence of advance registration.
 The MD&A tables include NGM components and omit their aggregate, unlabelled
-Hemlo and Lumwana, and dashes. --include-aif also reads North Mara and Lumwana
+Hemlo and Lumwana, and dashes. --include-lumwana adds the latter only with
+its same-filing operating share. --include-aif also reads North Mara and Lumwana
 from FY2025 AIF PDF pages 31 and 32 with operating ownership checked separately.
 FY2023 copper production is in M lbs, outside the kt series. Copper costs
 require a reconciliation labelling the pounds sold as attributable.
@@ -45,6 +46,27 @@ GOLD = {"Carlin": "61.5", "Cortez": "61.5", "Turquoise Ridge": "61.5", "Phoenix"
 COPPER = {"Zaldívar": "50", "Jabal Sayid": "50"}
 TABLE = "Operating Division Guidance"
 CONSOLIDATED_COPPER_SALES = {"2022Q4", "2023Q1", "2023Q2"}
+OPERATING_TABLE = "Summary of Operating and Financial Data"
+LUMWANA_PAGES = {
+    "2023Q3": 37, "2023Q4": 46,
+    "2024Q1": 36, "2024Q2": 37, "2024Q3": 29, "2024Q4": 39,
+    "2025Q1": 23, "2025Q2": 28, "2025Q3": 29, "2025Q4": 40,
+    "2026Q1": 23, "2026Q2": 28, "2026Q3": 27,
+}
+
+
+def lumwana_share(quarter, text):
+    """FACT (bd-bi9f.15). The first column dates the mine's operating summary."""
+    date, span = {"1": ("3/31", ""), "2": ("6/30", "For the six months ended "),
+                  "3": ("9/30", "For the nine months ended "), "4": ("12/31", "For the years ended ")}[quarter[-1]]
+    flat = " ".join(text.split())
+    heading = f"Lumwana (100%), Zambia {OPERATING_TABLE} For the three months ended {span}{date}/{quarter[2:4]} "
+    _, found, rows = flat.partition(heading)
+    if (not found or len(re.findall(r"\bLumwana\s*\(", flat)) != 1 or flat.count(OPERATING_TABLE) != 1
+            or "Copper produced (" not in rows or "Copper sold (" not in rows or "C1 cash costs ($/lb)" not in rows
+            or not re.search(r"(?:All-in sustaining costs|AISC) \(\$/lb\)", rows)):
+        raise ValueError(f"{quarter}: missing or ambiguous Lumwana operating ownership")
+    return "100%"
 
 
 def check_header(text, year, copper):
@@ -72,6 +94,10 @@ def forecasts(text, site, share, annual, copper, layout, *, missing_actual=False
     # Poppler must have one complete physical line. MuPDF can break a single row
     # across many lines, so require a nonnumeric boundary after the fourth range.
     label = "(" + re.escape(f"{site} ({share}%)") + r"[a-z]?) "
+    if share is None:
+        if site != "Lumwana" or not copper:
+            raise ValueError(f"{site}: missing forecast ownership")
+        label = "(Lumwana) "
     if layout:
         lines = [" ".join(line.split()) for line in text.splitlines()]
         matches = [line for line in lines if line.startswith(site + " ")]
@@ -80,7 +106,7 @@ def forecasts(text, site, share, annual, copper, layout, *, missing_actual=False
         text = matches[0]
     else:
         text = " ".join(text.split())
-        if text.count(site + " (") != 1:
+        if text.count(site + (" (" if share else " ")) != 1:
             raise ValueError(f"{site}: expected one labelled row")
     integer = r"[0-9]{1,3}(?:,[0-9]{3})*"
     price = r"[0-9]+\.[0-9]{2}" if copper else integer
@@ -139,7 +165,7 @@ def filing(profile, quarter):
     return docs[0]
 
 
-def readings(root, profile):
+def readings(root, profile, *, include_lumwana=False):
     if profile["issuer"] != "barrick" or profile["schema"] != "fmine.sources.v1":
         raise ValueError("expected the Barrick source profile")
     for quarter, (_, page, gold_page, copper_page) in PAGES.items():
@@ -153,6 +179,18 @@ def readings(root, profile):
             gold_sites.update({"Long Canyon": "61.5", "Porgera": "47.5"})
         if quarter.startswith("2026"):
             del gold_sites["Tongon"]
+        copper_sites = COPPER.copy()
+        operating_basis = {}
+        if include_lumwana and quarter in LUMWANA_PAGES:
+            operating = LUMWANA_PAGES[quarter]
+            for reader, text in page_texts(root, profile, doc, operating):
+                operating_basis[reader] = lumwana_share(quarter, text)
+                yield {"doc": doc["file"], "doc_sha256": doc["sha256"], "page": operating, "table": OPERATING_TABLE,
+                       "row": "Lumwana", "col": "Ownership", "token": operating_basis[reader],
+                       "quantity": f"workbook_ownership_lumwana_{quarter.lower()}", "unit": "percent",
+                       "basis": "operating_site_ownership", "period": quarter, "reader": reader, "reader_kind": "agent"}
+            # DESIGN. Keep the literal forecast row. Only the operating summary prints the share.
+            copper_sites["Lumwana"] = None
         tables = dict(page_texts(root, profile, doc, page, include_raw=True))
         # Keep Poppler's physical row boundaries and check its multiline column
         # labels separately, without borrowing MuPDF's reading of a heading.
@@ -182,7 +220,7 @@ def readings(root, profile):
                 except ValueError as error:
                     raise ValueError(f"{quarter} p{reconciliation} {reader}: {error}") from error
             volume, unit, metric = ("kt", "lb", "c1") if copper else ("koz", "oz", "tcc")
-            for site, share in (COPPER if copper else gold_sites).items():
+            for site, share in (copper_sites if copper else gold_sites).items():
                 if (site, year) in {("Porgera", 2023), ("Loulo-Gounkoto", 2025), ("Tongon", 2026)}:
                     # Only omit a row where the complete forecast block is four printed dashes.
                     missing = re.escape(f"{site} ({share}%)") + r"[a-z]? "
@@ -193,8 +231,8 @@ def readings(root, profile):
                         raise ValueError(f"{quarter}: unexpected guidance for {site}")
                     continue
                 stem = re.sub("[^a-z]+", "_", site.lower().replace("í", "i"))
-                ownership = f"attributable:{Fraction(share) / 100}"
                 for reader, text in tables.items():
+                    ownership = operating_basis[reader] if share is None else f"attributable:{Fraction(share) / 100}"
                     label, tokens = forecasts(text, site, share, annual, copper, reader == "poppler_layout",
                                               missing_actual=quarter == "2023Q4" and site == "Porgera")
                     for kind, token, column in zip(("production", metric, "aisc"), tokens, columns, strict=True):
@@ -269,16 +307,18 @@ def aif_readings(root, profile):
                            unit=measure, basis=basis + definition, period="2026FY", reader=reader, reader_kind="agent")
 
 
-def with_aif(root, profile):
-    yield from readings(root, profile)
-    yield from aif_readings(root, profile)
-
-
 if __name__ == "__main__":
     try:
         parser = registry_parser(__doc__)
         parser.add_argument("--include-aif", action="store_true")
+        parser.add_argument("--include-lumwana", action="store_true")
         args = parser.parse_args()
-        write_registry(args, with_aif if args.include_aif else readings)
+
+        def selected(root, profile):
+            yield from readings(root, profile, include_lumwana=args.include_lumwana)
+            if args.include_aif:
+                yield from aif_readings(root, profile)
+
+        write_registry(args, selected)
     except (OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
         raise SystemExit(str(error)) from error

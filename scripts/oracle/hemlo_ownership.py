@@ -114,7 +114,7 @@ def merge(base, additions):
                 same_scope = old["doc"] == row["doc"] and old["quantity"] == row["quantity"]
             else:
                 same_scope = old["quantity"] == row["quantity"] or (
-                    old["quantity"].startswith("workbook_ownership_") and old["row"] == "Hemlo"
+                    old["quantity"].startswith("workbook_ownership_") and old["row"] == row["row"]
                     and old["period"] == row["period"])
             if not (same_cell or same_scope):
                 continue

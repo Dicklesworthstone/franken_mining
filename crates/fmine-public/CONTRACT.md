@@ -419,6 +419,10 @@ The public lane of M0 (`fmine assure public`).
   AISC in USD/lb. Copper requires exactly one declared site sales row: million lb directly, or kt converted
   by the exact factor 100000000/45359237, including its full displayed rounding interval. The original
   source key, token, unit interpretation and anchors remain cited beside the derived conversion rule.
+  DESIGN (bd-230t.1). For unlabelled copper sales and USD/lb rates only, an agreed 100% operating
+  share can supply the missing basis. Each original workbook needs its own linked MD&A, eligible by
+  the cut, with the exact site and quarter in the operating summary. The derived Claim adds the PDF
+  locator and hash. The workbook Claim stays unprinted. This also applies to every historical window.
   Registered stale-label corrections remain visible; production and summary rows cannot replace site sales.
   The latest guidance must identify one complete gold or copper pair, with no mixed-metal selection. A pending
   row in an equally recent or later eligible document prevents silent fallback to an older agreed pair.
@@ -466,6 +470,9 @@ The public lane of M0 (`fmine assure public`).
   The explicit information-cut mode emits `fmine.guidance.track-record.as-of.v1`, distinct from the CLI's
   retrospective `fmine.guidance.track-record.v1` payload and its workbook-release `--through` selection.
   Both entry paths select all `guidance_` quantities before checking document bytes and reader agreement.
+  DESIGN (bd-bi9f.16). The dated runner can also cite an agreed operating share for original full-year
+  copper AISC and C1, under the same rule as completion. A scored outcome using it includes
+  `operating_share` beside the unchanged source Claim. A later comparative cannot borrow this evidence.
   Unsupported guidance keys remain in scope; optional technical readings cannot block the guidance report.
   Every reader at a selected locator remains, including a conflicting quantity key. Registry syntax and
   document identity validation remain global.

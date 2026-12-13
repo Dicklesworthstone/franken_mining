@@ -69,7 +69,14 @@ pub(crate) fn execute_as_of(
                 RefusalCode::NoClaimInDomain201,
                 "register agreed guidance readings before requesting an evidence-cut track record",
             ))?;
-        let report = comparison::assess(&profile, &transcripts, &claims.claims, site, as_of)?;
+        let report = comparison::assess_with_workspace(
+            &profile,
+            &transcripts,
+            &claims.claims,
+            site,
+            as_of,
+            Some(root),
+        )?;
         Ok::<_, Refusal>((profile, claims, transcripts, report))
     })();
     let (profile, claims, transcripts, report) = match loaded {
@@ -85,24 +92,17 @@ pub(crate) fn execute_as_of(
         if !matches!(row.metric.as_str(), "aisc_usd_per_oz" | "aisc_usd_per_lb") {
             continue;
         }
-        let first = crate::track_record_price::assess_as_of(
-            &profile,
-            &transcripts,
-            &claims.claims,
-            row,
-            &row.first_published,
-            as_of,
-            price_subject,
-        );
-        let latest = crate::track_record_price::assess_as_of(
-            &profile,
-            &transcripts,
-            &claims.claims,
-            row,
-            &row.latest_registered,
-            as_of,
-            price_subject,
-        );
+        let [first, latest] = [&row.first_published, &row.latest_registered].map(|selection| {
+            crate::track_record_price::assess_as_of(
+                &profile,
+                &transcripts,
+                &claims.claims,
+                row,
+                selection,
+                as_of,
+                price_subject,
+            )
+        });
         price_rows.push(format!(
             "{{\"site\":{},\"year\":{},\"metric\":{},\"basis\":{},\"unit\":{},\"guidance_at\":{},\"guidance_sha256\":{},\"first_published\":{},\"latest_registered\":{}}}",
             js(&row.site), row.year, js(&row.metric), js(&row.guidance.basis),

@@ -19,7 +19,7 @@
 //! binds same-period technical-report limits or declared plan/nameplate scenarios. Its absence or failure
 //! remains T3/indeterminate and never substitutes for a joint production-cost witness.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use fmine_claim::{
@@ -40,8 +40,8 @@ use fmine_registry::transcriptions::{Accepted, Agreement, Decimal, Locator, Toke
 use fmine_units::UnitsError;
 
 use crate::js;
-use crate::key::{KeyedCell, OwnershipBasis, PublicValue, Scope};
-use crate::sources::load_issuer_profile;
+use crate::key::{KeyedCell, OwnershipBasis, PublicValue, Scope, Vintage};
+use crate::sources::{IssuerProfile, RegisteredSource, SourceKind, load_issuer_profile};
 use crate::transcribe::{
     CheckedDocument, TranscriptionReport, load_transcription_quantities_as_of,
 };
@@ -114,13 +114,8 @@ fn token_interval(token: Token, rounded: bool) -> Result<Interval> {
         Token::Range(lo, hi) if !rounded => Ok(bounds(decimal(lo)?, decimal(hi)?)),
         Token::Point(d) if !rounded => Ok(bounds(decimal(d)?, decimal(d)?)),
         Token::Point(d) => {
-            let half = exact(
-                decimal(Decimal {
-                    mantissa: 1,
-                    scale: d.scale,
-                })?
-                .checked_div(Rat::from_integer(2)),
-            )?;
+            let step = decimal(Decimal { mantissa: 1, ..d })?;
+            let half = exact(step.checked_div(Rat::from_integer(2)))?;
             Convention::Closed.interval(decimal(d)?, half).map_err(|e| {
                 refuse(
                     RefusalCode::NumericalCertificateFailed207,
@@ -143,20 +138,15 @@ fn ownership(text: &str) -> Result<Ownership> {
     if text == "100%" {
         return Ok(Ownership::Full);
     }
-    let value = text
-        .strip_prefix("attributable:")
-        .and_then(|s| s.split_once('/'));
-    if let Some((n, d)) = value {
-        let parsed = n.parse::<i128>().ok().zip(d.parse::<i128>().ok());
-        if let Some((n, d)) = parsed
-            && n > 0
-            && d > 0
-            && n <= d
-        {
-            return Ok(Ownership::Attributable {
-                share: exact(Rat::new(n, d))?,
-            });
-        }
+    if let Some(share) = text.strip_prefix("attributable:")
+        && let Some((n, d)) = share.split_once('/')
+        && let (Ok(n), Ok(d)) = (n.parse::<i128>(), d.parse::<i128>())
+        && n > 0
+        && n <= d
+    {
+        return Ok(Ownership::Attributable {
+            share: exact(Rat::new(n, d))?,
+        });
     }
     Err(refuse(
         RefusalCode::UndeclaredUnitBasisOrTz107,
@@ -234,19 +224,15 @@ fn families(metric: CostMetric) -> &'static [GuidanceFamily] {
 fn family_quantities(site: &str, family: GuidanceFamily, metric: CostMetric) -> [String; 2] {
     let stem = format!("guidance_{}", site.replace('-', "_"));
     // The caller enumerates only `families(metric)`; admission also checks `metric.rate_kind(family)`.
-    let production = match family {
-        GuidanceFamily::Gold => "production_koz",
-        GuidanceFamily::Copper => "production_kt",
+    let (volume, rate) = match family {
+        GuidanceFamily::Gold => ("koz", "oz"),
+        GuidanceFamily::Copper => ("kt", "lb"),
     };
-    let rate = match metric {
-        CostMetric::Aisc => match family {
-            GuidanceFamily::Gold => "aisc_usd_per_oz",
-            GuidanceFamily::Copper => "aisc_usd_per_lb",
-        },
-        CostMetric::C1 => "c1_usd_per_lb",
-        CostMetric::Tcc => "tcc_usd_per_oz",
-    };
-    [production, rate].map(|suffix| format!("{stem}_{suffix}"))
+    let cost = cost_key(metric);
+    [
+        format!("{stem}_production_{volume}"),
+        format!("{stem}_{cost}_usd_per_{rate}"),
+    ]
 }
 
 fn guidance_quantities(site: &str, metric: CostMetric) -> Vec<String> {
@@ -279,39 +265,28 @@ fn quantity_unit(kind: QuantityKind) -> &'static str {
     }
 }
 
+fn production_line(family: GuidanceFamily, ownership: Ownership) -> &'static str {
+    match (family, ownership) {
+        (GuidanceFamily::Gold, Ownership::Full) => "summary:au_prod_100_koz",
+        (GuidanceFamily::Gold, _) => "summary:au_prod_attr_koz",
+        (GuidanceFamily::Copper, Ownership::Full) => "summary:cu_prod_100_kt",
+        (GuidanceFamily::Copper, _) => "summary:cu_prod_attr_kt",
+    }
+}
+
 fn source_lines(
     family: GuidanceFamily,
     ownership: Ownership,
     metric: CostMetric,
 ) -> Result<[&'static str; 2]> {
     metric.rate_kind(family)?;
-    let lines = match family {
-        GuidanceFamily::Gold => [
-            if ownership == Ownership::Full {
-                "summary:au_prod_100_koz"
-            } else {
-                "summary:au_prod_attr_koz"
-            },
-            if metric == CostMetric::Tcc {
-                "summary:tcc_usd_per_oz"
-            } else {
-                "summary:aisc_usd_per_oz"
-            },
-        ],
-        GuidanceFamily::Copper => [
-            if ownership == Ownership::Full {
-                "summary:cu_prod_100_kt"
-            } else {
-                "summary:cu_prod_attr_kt"
-            },
-            if metric == CostMetric::C1 {
-                "summary:c1_usd_per_lb"
-            } else {
-                "summary:aisc_usd_per_lb"
-            },
-        ],
+    let rate = match metric {
+        CostMetric::Tcc => "summary:tcc_usd_per_oz",
+        CostMetric::C1 => "summary:c1_usd_per_lb",
+        CostMetric::Aisc if family == GuidanceFamily::Gold => "summary:aisc_usd_per_oz",
+        CostMetric::Aisc => "summary:aisc_usd_per_lb",
     };
-    Ok(lines)
+    Ok([production_line(family, ownership), rate])
 }
 
 fn sales_lines(family: GuidanceFamily) -> &'static [&'static str] {
@@ -328,105 +303,74 @@ fn guidance_rows<'a>(
     as_of: &str,
     metric: CostMetric,
 ) -> Result<([&'a Accepted; 2], &'a CheckedDocument, GuidanceFamily)> {
+    use RefusalCode::{NoClaimInDomain201, NonIdentifiableAttribution104, NotObservable202};
     let keys = guidance_quantities(site, metric);
     let period = format!("{year}FY");
-    if !report.agreement.is_consistent() {
-        return Err(refuse(
-            RefusalCode::NotObservable202,
-            "guidance readers disagree",
-        ));
+    let agreement = &report.agreement;
+    if !agreement.is_consistent() {
+        return Err(refuse(NotObservable202, "guidance readers disagree"));
     }
-    let candidates: Vec<_> = report
+    let rows = agreement.accepted.iter().filter(|a| a.period == period);
+    let eligible = report
         .documents
         .iter()
-        .filter(|d| {
-            is_date(&d.published_at)
-                && d.published_at.as_str() <= as_of
-                && report.agreement.accepted.iter().any(|a| {
-                    a.locator.doc == d.file && a.period == period && keys.contains(&a.quantity)
-                })
-        })
-        .collect();
-    let latest = candidates
-        .iter()
-        .map(|d| d.published_at.as_str())
-        .max()
-        .ok_or_else(|| {
-            refuse(
-                RefusalCode::NoClaimInDomain201,
-                format!("no two-reader {period} guidance for {site} published by {as_of}"),
-            )
-        })?;
-    if report.agreement.single_reader.iter().any(|(at, _)| {
-        report.documents.iter().any(|d| {
-            d.file == at.doc
-                && is_date(&d.published_at)
-                && d.published_at.as_str() >= latest
-                && d.published_at.as_str() <= as_of
-        })
+        .filter(|d| is_date(&d.published_at) && d.published_at.as_str() <= as_of);
+    let candidates = eligible.clone().filter(|d| {
+        rows.clone()
+            .any(|a| a.locator.doc == d.file && keys.contains(&a.quantity))
+    });
+    let Some(doc) = candidates.clone().max_by_key(|d| &d.published_at) else {
+        let why = format!("no two-reader {period} guidance for {site} published by {as_of}");
+        return Err(refuse(NoClaimInDomain201, why));
+    };
+    if agreement.single_reader.iter().any(|(at, _)| {
+        eligible
+            .clone()
+            .any(|d| d.file == at.doc && d.published_at >= doc.published_at)
     }) {
         return Err(refuse(
-            RefusalCode::NotObservable202,
+            NotObservable202,
             "a document at or after the selected guidance vintage has pending single-reader rows; complete agreement before selecting older guidance",
         ));
     }
-    let docs: Vec<_> = candidates
-        .into_iter()
-        .filter(|d| d.published_at == latest)
-        .collect();
-    let [doc] = docs.as_slice() else {
+    if candidates
+        .filter(|d| d.published_at == doc.published_at)
+        .count()
+        != 1
+    {
         return Err(refuse(
-            RefusalCode::NonIdentifiableAttribution104,
+            NonIdentifiableAttribution104,
             "more than one guidance document has the latest publication date",
         ));
-    };
-    let doc = *doc;
-    let families: Vec<_> = families(metric)
-        .iter()
-        .copied()
-        .filter(|family| {
-            let keys = family_quantities(site, *family, metric);
-            report.agreement.accepted.iter().any(|a| {
-                a.locator.doc == doc.file && a.period == period && keys.contains(&a.quantity)
-            })
-        })
-        .collect();
-    let [family] = families.as_slice() else {
+    }
+    let rows = rows.filter(|a| a.locator.doc == doc.file);
+    let mut matches = families(metric).iter().copied().filter(|family| {
+        let keys = family_quantities(site, *family, metric);
+        rows.clone().any(|a| keys.contains(&a.quantity))
+    });
+    let (Some(family), None) = (matches.next(), matches.next()) else {
         return Err(refuse(
-            RefusalCode::NonIdentifiableAttribution104,
+            NonIdentifiableAttribution104,
             "latest guidance must identify one production family for the selected cost metric",
         ));
     };
-    let family = *family;
-    let keys = family_quantities(site, family, metric);
-    let row = |key: &str| -> Result<&Accepted> {
-        let rows: Vec<_> = report
-            .agreement
-            .accepted
-            .iter()
-            .filter(|a| a.locator.doc == doc.file && a.period == period && a.quantity == key)
-            .collect();
-        let [a] = rows.as_slice() else {
-            return Err(refuse(
-                RefusalCode::NotObservable202,
-                format!(
-                    "latest guidance document {} needs exactly one agreed {key} row",
-                    doc.file
-                ),
-            ));
+    let [production, cost] = family_quantities(site, family, metric);
+    let row = |key: &str| {
+        let mut found = rows.clone().filter(|a| a.quantity == key);
+        let (Some(a), None) = (found.next(), found.next()) else {
+            let why = format!("{} needs exactly one agreed {key} row", doc.file);
+            return Err(refuse(NotObservable202, why));
         };
         if a.doc_sha256 != doc.sha256 || a.readers.iter().collect::<BTreeSet<_>>().len() < 2 {
-            return Err(refuse(
-                RefusalCode::NotObservable202,
-                format!(
-                    "{} lacks two distinct readers of the checked bytes",
-                    a.locator
-                ),
-            ));
+            let why = format!(
+                "{} lacks two distinct readers of the checked bytes",
+                a.locator
+            );
+            return Err(refuse(NotObservable202, why));
         }
-        Ok(*a)
+        Ok(a)
     };
-    Ok(([row(&keys[0])?, row(&keys[1])?], doc, family))
+    Ok(([row(&production)?, row(&cost)?], doc, family))
 }
 
 fn sha_bytes(hex: &str) -> Result<[u8; 32]> {
@@ -550,16 +494,6 @@ fn guidance_claim(
     ))
 }
 
-fn select_cell<'a>(
-    cells: &'a [KeyedCell],
-    subject: &str,
-    release: &str,
-    period: &str,
-    line: &str,
-) -> Result<&'a KeyedCell> {
-    select_lines(cells, subject, release, period, &[line])
-}
-
 fn select_lines<'a>(
     cells: &'a [KeyedCell],
     subject: &str,
@@ -591,46 +525,129 @@ fn select_lines<'a>(
     }
 }
 
-fn actual_claim(c: &KeyedCell, kind: QuantityKind) -> Result<Claim<Quantity>> {
+// DESIGN (bd-230t.1). Only an operating summary linked to the original workbook can
+// complete a missing copper basis. The raw Claim and its value tag stay untouched.
+type OperatingShares = BTreeMap<Vintage, BTreeMap<String, SourceAnchor>>;
+
+fn workbook<'a>(profile: &'a IssuerProfile, v: &Vintage) -> Option<&'a RegisteredSource> {
+    profile.sources.iter().find(|s| {
+        s.kind == SourceKind::MineStats && s.quarter == v.release && s.sha256_hex == v.file_sha256
+    })
+}
+
+fn operating_share<'a>(c: &KeyedCell, shares: &'a OperatingShares) -> Option<&'a SourceAnchor> {
+    if c.key.ownership_basis != OwnershipBasis::Unprinted {
+        return None;
+    }
+    shares.get(&c.key.reporting_vintage)?.get(&c.key.subject)
+}
+
+fn operating_shares(
+    root: &Path,
+    profile: &IssuerProfile,
+    as_of: &str,
+    cells: &[KeyedCell],
+    selected: impl Fn(&KeyedCell, &str) -> bool,
+) -> Result<OperatingShares> {
+    let mut needed = BTreeMap::new();
+    for c in cells {
+        let key = &c.key;
+        let line = key.line.label.as_str();
+        let vintage = &key.reporting_vintage;
+        if key.ownership_basis == OwnershipBasis::Unprinted
+            && key.scope == Scope::Site
+            && (COPPER_SALES.contains(&line)
+                || matches!(line, "summary:aisc_usd_per_lb" | "summary:c1_usd_per_lb"))
+        {
+            let site = site_key(&key.subject);
+            if !selected(c, &site) {
+                continue;
+            }
+            let stem = site.replace('-', "_");
+            let release = vintage.release.to_ascii_lowercase();
+            needed.insert(
+                format!("workbook_ownership_{stem}_{release}"),
+                (vintage, &key.subject),
+            );
+        }
+    }
+    let mut shares = OperatingShares::new();
+    if needed.is_empty() {
+        return Ok(shares);
+    }
+    let keys: Vec<_> = needed.keys().cloned().collect();
+    let Some(report) = load_transcription_quantities_as_of(profile, root, as_of, &keys, None)?
+    else {
+        return Ok(shares);
+    };
+    let agreed = &report.agreement;
+    for (key, (vintage, subject)) in needed {
+        let mut rows = agreed.accepted.iter().filter(|a| a.quantity == key);
+        let Some(a) = rows.next() else { continue };
+        let filing =
+            workbook(profile, vintage).and_then(|s| profile.workbook_filings.get(&s.file_name));
+        if rows.next().is_none()
+            && agreed.is_complete_for_prefix(&key)
+            && a.period == vintage.release
+            && a.locator.row == *subject
+            && a.token == "100%"
+            && a.unit == "percent"
+            && a.basis == "operating_site_ownership"
+            && a.locator.col == "Ownership"
+            && a.locator.table == "Summary of Operating and Financial Data"
+            && let Some(link) = filing
+            && link.pdf_sha256 == a.doc_sha256
+            && profile.documents.iter().any(|d| {
+                d.file == a.locator.doc
+                    && d.kind == "mda"
+                    && d.url == link.pdf_url
+                    && d.sha256 == a.doc_sha256
+            })
+        {
+            let at = format!("{} = {}", a.locator, a.token);
+            let anchor = SourceAnchor::new(&a.locator.doc, sha_bytes(&a.doc_sha256)?, at);
+            shares
+                .entry(vintage.clone())
+                .or_default()
+                .insert(a.locator.row.clone(), anchor);
+        }
+    }
+    Ok(shares)
+}
+
+fn actual_claim(
+    c: &KeyedCell,
+    kind: QuantityKind,
+    shares: &OperatingShares,
+) -> Result<Claim<Quantity>> {
+    use RefusalCode::{
+        BasisMismatch105, CalibrationRequired205, DigestMismatch505, FrozenRecordMutation507,
+        MnpiWall301, NonAdditiveAverage103, NotObservable202, SourceCellUnusable208,
+        StaleAnchor502, SupportMismatch102,
+    };
+    let reject = |code, detail: &str| Err(refuse(code, format!("{}: {detail}", c.locator)));
     if matches!(c.claim.representation, Representation::Placeholder { .. }) {
-        return Err(refuse(
-            RefusalCode::SourceCellUnusable208,
-            format!("{}: a placeholder cannot supply an actual", c.locator),
-        ));
+        return reject(SourceCellUnusable208, "placeholder actual");
     }
     if !c.claim.confidentiality().is_public() {
-        return Err(refuse(
-            RefusalCode::MnpiWall301,
-            format!(
-                "{}: non-public actual cannot enter public guidance",
-                c.locator
-            ),
-        ));
+        return reject(MnpiWall301, "non-public actual");
     }
     if c.claim.stale || c.claim.calibration_failed {
-        return Err(refuse(
-            if c.claim.stale {
-                RefusalCode::StaleAnchor502
-            } else {
-                RefusalCode::CalibrationRequired205
-            },
-            format!("{}: stale or failed-calibration source Claim", c.locator),
-        ));
+        let code = if c.claim.stale {
+            StaleAnchor502
+        } else {
+            CalibrationRequired205
+        };
+        return reject(code, "stale or failed-calibration source Claim");
     }
     if !matches!(
         c.claim.state,
         KnowledgeState::Known | KnowledgeState::Estimated
     ) {
-        return Err(refuse(
-            RefusalCode::NotObservable202,
-            format!("{}: source Claim is not usable", c.locator),
-        ));
+        return reject(NotObservable202, "source Claim is not usable");
     }
     if c.claim.support != SpatialSupport::PeriodAggregate {
-        return Err(refuse(
-            RefusalCode::SupportMismatch102,
-            "actual needs period-aggregate support",
-        ));
+        return reject(SupportMismatch102, "expected period aggregate");
     }
     let additivity = if rate_definition(kind).is_some() {
         AdditivityClass::IntensiveWeighted
@@ -638,34 +655,19 @@ fn actual_claim(c: &KeyedCell, kind: QuantityKind) -> Result<Claim<Quantity>> {
         AdditivityClass::ExtensiveAdditive
     };
     if c.claim.additivity != additivity {
-        return Err(refuse(
-            RefusalCode::NonAdditiveAverage103,
-            "actual additivity does not match its quantity",
-        ));
+        return reject(NonAdditiveAverage103, "wrong additivity");
     }
     // DESIGN (BD-342): conversion must not mint fresh provenance for an edited public assertion.
     c.claim.check_id()?;
     if c.claim.metric_key != c.key.line.label
         || c.claim.value_tag() != crate::key::canonical_value_tag(&c.key, &c.claim.value)
     {
-        return Err(refuse(
-            RefusalCode::FrozenRecordMutation507,
-            format!(
-                "{}: source key or value differs from its frozen Claim",
-                c.locator
-            ),
-        ));
+        return reject(FrozenRecordMutation507, "source key or value changed");
     }
     if !c.claim.anchors.iter().any(|anchor| {
         Digest32(anchor.artifact_sha256).to_hex() == c.key.reporting_vintage.file_sha256
     }) {
-        return Err(refuse(
-            RefusalCode::DigestMismatch505,
-            format!(
-                "{}: source vintage has no matching document anchor",
-                c.locator
-            ),
-        ));
+        return reject(DigestMismatch505, "missing source vintage anchor");
     }
     let PublicValue::Number {
         displayed: Ok(text),
@@ -673,13 +675,7 @@ fn actual_claim(c: &KeyedCell, kind: QuantityKind) -> Result<Claim<Quantity>> {
         ..
     } = &c.claim.value
     else {
-        return Err(refuse(
-            RefusalCode::SourceCellUnusable208,
-            format!(
-                "{}: missing, unreadable or under a subject-status restriction",
-                c.locator
-            ),
-        ));
+        return reject(SourceCellUnusable208, "missing, unreadable or restricted");
     };
     let unit = quantity_unit(kind);
     let convert_copper_sales = kind == QuantityKind::SoldMillionLb
@@ -690,17 +686,13 @@ fn actual_claim(c: &KeyedCell, kind: QuantityKind) -> Result<Claim<Quantity>> {
             && !convert_copper_sales
             && c.key.line.label != COPPER_SALES[0])
     {
-        return Err(refuse(
-            RefusalCode::BasisMismatch105,
-            format!("{}: expected {unit}, found {}", c.locator, c.key.unit),
-        ));
+        let detail = format!("expected {unit}, found {}", c.key.unit);
+        return reject(BasisMismatch105, &detail);
     }
-    let token = parse_token(text).map_err(|e| {
-        refuse(
-            RefusalCode::SourceCellUnusable208,
-            format!("{}: {e}", c.locator),
-        )
-    })?;
+    let token = match parse_token(text) {
+        Ok(token) => token,
+        Err(e) => return reject(SourceCellUnusable208, &e),
+    };
     let mut interval = token_interval(token, true)?;
     if convert_copper_sales {
         // One kt is 10^9 grams; divide by the statutory grams/lb and by 10^6 for million lb.
@@ -713,6 +705,24 @@ fn actual_claim(c: &KeyedCell, kind: QuantityKind) -> Result<Claim<Quantity>> {
         interval.hi = exact(interval.hi.checked_mul(factor))?;
     }
     let ((year, first_month), (_, last_month)) = c.key.valid_period.months();
+    let mut anchors = c.claim.anchors.clone();
+    let mut evidence = c.claim.evidence;
+    if convert_copper_sales {
+        evidence = evidence.meet(EvidenceClass::Derived);
+    }
+    let ownership = if matches!(
+        kind,
+        QuantityKind::SoldMillionLb | QuantityKind::AiscUsdPerSoldLb | QuantityKind::C1UsdPerSoldLb
+    ) && let Some(anchor) = operating_share(c, shares)
+    {
+        anchors.push(anchor.clone());
+        evidence = evidence
+            .meet(EvidenceClass::ISSUER)
+            .meet(EvidenceClass::Derived);
+        Ownership::Full
+    } else {
+        cell_ownership(c.key.ownership_basis)?
+    };
     Ok(quantity_claim(
         if convert_copper_sales {
             COPPER_SALES_RULE
@@ -726,7 +736,7 @@ fn actual_claim(c: &KeyedCell, kind: QuantityKind) -> Result<Claim<Quantity>> {
                 first_month,
                 last_month,
             },
-            ownership: cell_ownership(c.key.ownership_basis)?,
+            ownership,
             kind,
             definition: if convert_copper_sales {
                 COPPER_SALES_DEFINITION
@@ -736,16 +746,12 @@ fn actual_claim(c: &KeyedCell, kind: QuantityKind) -> Result<Claim<Quantity>> {
             .into(),
             interval,
         },
-        if convert_copper_sales {
-            c.claim.evidence.meet(EvidenceClass::Derived)
-        } else {
-            c.claim.evidence
-        },
+        evidence,
         c.claim.epistemic,
         c.claim.state,
         c.claim.uu_terms.clone(),
         vec![c.claim.claim_id],
-        c.claim.anchors.clone(),
+        anchors,
     ))
 }
 
@@ -773,6 +779,7 @@ fn assemble(
     availability: &crate::sources::PublicationCut,
     transcripts: &TranscriptionReport,
     cells: &[KeyedCell],
+    shares: &OperatingShares,
     technical_source: Result<Option<&TranscriptionReport>>,
     synthetic: bool,
     metric: CostMetric,
@@ -783,49 +790,34 @@ fn assemble(
         .filter(|c| site_key(&c.key.subject) == site)
         .map(|c| c.key.subject.as_str())
         .collect();
-    let subject = match subjects.iter().copied().collect::<Vec<_>>().as_slice() {
-        [one] => *one,
-        _ => {
-            return Err(refuse(
-                RefusalCode::NoClaimInDomain201,
-                format!("site key {site:?} does not identify one source subject"),
-            ));
-        }
+    let mut subjects = subjects.into_iter();
+    let (Some(subject), None) = (subjects.next(), subjects.next()) else {
+        let why = format!("site key {site:?} does not identify one source subject");
+        return Err(refuse(RefusalCode::NoClaimInDomain201, why));
     };
     let (guidance, doc, family) = guidance_rows(transcripts, site, year, as_of, metric)?;
     let rate_kind = metric.rate_kind(family)?;
-    let production_guidance = guidance_claim(
-        guidance[0],
-        subject,
-        year,
-        family.production_kind(),
-        synthetic,
-    )?;
-    let aisc_guidance = guidance_claim(guidance[1], subject, year, rate_kind, synthetic)?;
+    let annual = |row, kind| guidance_claim(row, subject, year, kind, synthetic);
+    let production_guidance = annual(guidance[0], family.production_kind())?;
+    let aisc_guidance = annual(guidance[1], rate_kind)?;
     let [prod_line, rate_line] = source_lines(family, production_guidance.value.ownership, metric)?;
     let sold_lines = sales_lines(family);
     let ytd = period_code(year, months);
-    let production = select_cell(cells, subject, through, &ytd, prod_line)?;
-    let sold = select_lines(cells, subject, through, &ytd, sold_lines)?;
-    let aisc = select_cell(cells, subject, through, &ytd, rate_line)?;
+    let current = |lines: &[&str]| select_lines(cells, subject, through, &ytd, lines);
+    let production = current(&[prod_line])?;
+    let sold = current(sold_lines)?;
+    let aisc = current(&[rate_line])?;
     let prior = year - 1;
-    let historic_ytd = select_lines(
-        cells,
-        subject,
-        &format!("{prior}Q{}", months / 3),
-        &period_code(prior, months),
-        sold_lines,
-    )?;
-    let historic_fy = select_lines(
-        cells,
-        subject,
-        &format!("{prior}Q4"),
-        &format!("{prior}FY"),
-        sold_lines,
-    )?;
+    let sales = |months| {
+        let release = format!("{prior}Q{}", months / 3);
+        let period = period_code(prior, months);
+        select_lines(cells, subject, &release, &period, sold_lines)
+    };
+    let historic_ytd = sales(months)?;
+    let historic_fy = sales(12)?;
     let (fy, hytd) = (
-        actual_claim(historic_fy, family.sold_kind())?,
-        actual_claim(historic_ytd, family.sold_kind())?,
+        actual_claim(historic_fy, family.sold_kind(), shares)?,
+        actual_claim(historic_ytd, family.sold_kind(), shares)?,
     );
     if fy.value.ownership != hytd.value.ownership
         || fy.value.ownership != production_guidance.value.ownership
@@ -872,13 +864,13 @@ fn assemble(
     let inputs = CompletionInputs {
         production_guidance,
         aisc_guidance,
-        ytd_production: actual_claim(production, family.production_kind())?,
-        ytd_sold: actual_claim(sold, family.sold_kind())?,
-        ytd_aisc: actual_claim(aisc, rate_kind)?,
+        ytd_production: actual_claim(production, family.production_kind(), shares)?,
+        ytd_sold: actual_claim(sold, family.sold_kind(), shares)?,
+        ytd_aisc: actual_claim(aisc, rate_kind, shares)?,
         remaining_sold,
     };
     let completion = kernel::complete(&inputs)?;
-    let historical = history::compare(&inputs, cells)?;
+    let historical = history::compare_with_shares(&inputs, cells, shares)?;
     let technical = capacity::assess(
         &completion.remaining_production,
         technical_source,
@@ -974,18 +966,20 @@ fn assemble(
     })
 }
 
+fn anchor_json(a: &SourceAnchor) -> String {
+    format!(
+        "{{\"file\":{},\"sha256\":{},\"locator\":{}}}",
+        js(&a.artifact_path),
+        js(&Digest32(a.artifact_sha256).to_hex()),
+        js(&a.locator)
+    )
+}
+
 fn claim_fields<T>(c: &Claim<T>) -> String {
     let anchors = c
         .anchors
         .iter()
-        .map(|a| {
-            format!(
-                "{{\"file\":{},\"sha256\":{},\"locator\":{}}}",
-                js(&a.artifact_path),
-                js(&Digest32(a.artifact_sha256).to_hex()),
-                js(&a.locator)
-            )
-        })
+        .map(anchor_json)
         .collect::<Vec<_>>()
         .join(",");
     let parents = c
@@ -1099,6 +1093,9 @@ pub fn run_public_with_metric(
         &availability,
         &transcripts,
         &claims.claims,
+        &operating_shares(root, &profile, as_of, &claims.claims, |_, name| {
+            name == site
+        })?,
         technical.as_ref().map(Option::as_ref).map_err(Clone::clone),
         false,
         metric,
@@ -1120,6 +1117,7 @@ pub fn run_synthetic() -> Result<GuidanceCompletionReport> {
         },
         &transcripts,
         &cells,
+        &OperatingShares::new(),
         Ok(Some(&technical)),
         true,
         CostMetric::Aisc,
