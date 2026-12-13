@@ -195,6 +195,8 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   locator, and per reader, document and quantity. `parse_token` reads "(708)" as −708, "6.7" as 67 at scale 1
   (step 0.1), "1,423" as 1423, and "200 - 230" or "200–230" as a range. Price entries with `usd_per_oz` or
   `usd_per_lb` also admit dollar-prefixed points and ranges such as "$3.40 to $3.75" with both signs.
+  DESIGN (bd-bi9f.20). Only `usd_per_lb` admits the compact separator in "4.80 -5.10". Both endpoints
+  must be unsigned with exactly two decimal digits. The registry preserves the printed spacing and scale.
   `Accepted::reparse` applies these same unit rules to the exact printed token. Inclusive one-sided tokens
   `<=`, `≤`, `at most`, `>=`, `≥` and `at least` retain the exact decimal and their direction as
   `AtMost` or `AtLeast`; they never become a point or a finite interval. Strict inequalities and qualified

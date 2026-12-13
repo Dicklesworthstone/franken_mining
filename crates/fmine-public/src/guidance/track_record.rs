@@ -134,17 +134,18 @@ pub fn metric_key(quantity: &str) -> Option<(String, &'static str)> {
 /// DESIGN. A printed ownership annotation is evidence even before the first
 /// Mine Stats release. Preserve the full locator, including its MD&A footnote.
 pub fn row_subject<'a>(row: &'a Accepted, site: &str, metric: &str) -> Result<&'a str> {
-    let label = row.locator.row.trim();
-    if !label.contains('%') {
-        return Ok(label);
-    }
     let at = &row.locator;
+    let label = at.row.trim();
     let invalid = || {
-        refuse(
-            RefusalCode::SupportMismatch102,
-            format!("{at}: conflicting site or share"),
-        )
+        let detail = format!("{at}: conflicting site or share");
+        refuse(RefusalCode::SupportMismatch102, detail)
     };
+    if !label.contains('%') {
+        return (at.table.trim() != "Operating Division Guidance"
+            || (super::site_key(label) == site && basis(row, metric)? == Ownership::Full))
+            .then_some(label)
+            .ok_or_else(invalid);
+    }
     let (name, _) = label.rsplit_once(" (").ok_or_else(invalid)?;
     let printed = label
         .strip_suffix(|c: char| c.is_ascii_lowercase())
@@ -507,12 +508,11 @@ fn outcome(
 }
 
 fn release_end(release: &str) -> Option<String> {
-    if !fmine_registry::sources::is_quarter(release) {
-        return None;
-    }
-    let quarter = usize::from(release.as_bytes()[5] - b'1');
-    let end = ["03-31", "06-30", "09-30", "12-31"][quarter];
-    Some(format!("{}-{end}", &release[..4]))
+    fmine_registry::sources::is_quarter(release).then(|| {
+        let quarter = usize::from(release.as_bytes()[5] - b'1');
+        let end = ["03-31", "06-30", "09-30", "12-31"][quarter];
+        format!("{}-{end}", &release[..4])
+    })
 }
 
 fn target_status(

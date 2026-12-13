@@ -854,12 +854,16 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
 
 - DESIGN (BD-341): `track_record_binding` composes agreed, dated guidance transcriptions with annual
   Mine Stats Claims loaded by `fmine-public`. Supported quantity suffixes are `production_koz`,
-  `production_kt`, `aisc_usd_per_oz`, `aisc_usd_per_lb`, `tcc_usd_per_oz` and `c1_usd_per_lb`, under
+  `production_kt`, `production_mlb`, `cos_usd_per_oz`, `cos_usd_per_lb`, `aisc_usd_per_oz`, `aisc_usd_per_lb`,
+  `tcc_usd_per_oz` and `c1_usd_per_lb`, under
   `guidance_<site_key_with_underscores>_<suffix>` and period `YYYYFY`. The unit must match the suffix.
   Ownership is explicit `100%` or `attributable:n/d`; cost bases additionally name
+  `;cos=issuer-reported-per-sold-oz`, `;cos=issuer-reported-per-sold-lb`,
   `;aisc=issuer-reported-per-sold-oz`, `;aisc=issuer-reported-per-sold-lb`,
   `;tcc=issuer-reported-per-sold-oz` or `;c1=issuer-reported-per-sold-lb`. No ownership, unit or metric
   conversion is implicit. Annual rates are read directly, never summed or averaged.
+  DESIGN (bd-bi9f.20). Retrospective and `--cohort-as-of` reports require ownership on the outcome itself.
+  Only `--as-of` can attach a separate operating share to the original annual cost of sales.
   The original outcome is the corresponding year's Q4 release. Later appearances keep their own Claims
   and scores; they do not fill a missing original. Guidance must precede the annual close, and supplied
   workbook availability must precede the requested cohort date. Each metric, year, canonical basis and guidance

@@ -179,11 +179,11 @@ pub fn parse_token_for_unit(token: &str, unit: &str) -> Result<Token, String> {
         return parse_number(value.trim_end()).map(Token::Point);
     }
     // FACT (bd-bi9f.20). Zaldívar prints "4.80 -5.10". Keep this form specific to unsigned cents.
-    if unit == "usd_per_lb"
-        && let Some((lo, hi)) = token.split_once(" -")
+    if let ("usd_per_lb", Some((lo, hi))) = (unit, token.split_once(" -"))
         && [lo, hi].iter().all(|s| {
             s.starts_with(|c: char| c.is_ascii_digit())
-                && s.split_once('.').is_some_and(|(_, f)| f.len() == 2)
+                && s.split_once('.')
+                    .is_some_and(|(_, f)| f.len() == 2 && f.bytes().all(|b| b.is_ascii_digit()))
         })
     {
         return parse_range(lo, hi);

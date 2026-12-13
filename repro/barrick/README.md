@@ -145,7 +145,7 @@ DESIGN. Count one earliest registered range per site. Lumwana's displayed 260 si
 bound and its rounding interval crosses that bound. Its Q4 2022 forecast lacks an admitted
 operating share, so the series starts with Q1 2023. The dated run cites the Q4 2023 MD&A
 on PDF page 46 for the annual outcome's 100% interest. The undated run leaves that outcome
-unresolved. Early consolidated copper sales cannot supply the attributable cost denominator.
+unresolved. Early consolidated copper sales cannot supply the attributable C1 or AISC denominator.
 Keep these production scores separate from the later kt series.
 
 ### Replaying 2024 completion on the release date
@@ -199,6 +199,41 @@ checks the ownership separately. The Q4 2023 MD&A and Q4 2024 results release gi
 share on PDF pages 24 and 12 respectively. The FY2025 workbook footnote at `YTD!A32` limits
 the results to the November 26 closing date. The 12 guidance rows for that year remain unscored.
 The Q4 2025 MD&A lists Hemlo under divested sites and supplies no FY2026 ranges.
+
+### Comparing operating cost of sales per ounce or pound sold
+
+DESIGN (bd-bi9f.20). Start a fresh FY2023 replay as above. After fetching the workbooks, link
+the Q4 2024 results release for Hemlo and use these commands in place of the transcription and
+report steps. The default reader leaves cost of sales out.
+
+```sh
+ln -s "$PWD/$corpus/Barrick_Q4_2024_Results.pdf" "$replay/$corpus/"
+python3 -I scripts/oracle/barrick_guidance.py --workspace "$replay" --include-hemlo --include-lumwana --include-cos "$replay/registries/transcriptions/barrick.toml"
+fmine track-record --workspace "$replay" --issuer barrick --as-of 2026-12-13 --json
+fmine track-record --workspace "$replay" --issuer barrick --site jabal-sayid --as-of 2024-02-14 --format markdown
+```
+
+FACT. Footnote a in each Operating Division Guidance table defines cost of sales on an
+attributable sold basis. Compare the Q4 2022 MD&A on PDF page 12 with the Q4 2023 Mine Stats
+workbook. Jabal Sayid's $1.60/lb at `YTD!E29` fell below $1.80–2.10/lb. Carlin's $1,254/oz at
+`YTD!E5` exceeded $1,030–1,110/oz. The report includes each file's SHA-256 and the printed range.
+
+FACT (16 registered MD&As, 2022Q4–2026Q3). Count each `cos_usd_per_oz` or `cos_usd_per_lb`
+disclosure once after reader agreement. The last column counts only the earliest registered
+disclosure for each site and year.
+
+| Fiscal year | Gold ranges | Copper ranges | Ranges scored against original | Site-years scored / covered |
+|---|---:|---:|---:|---:|
+| 2023 | 51 | 11 | 62 | 16 / 16 |
+| 2024 | 52 | 12 | 64 | 16 / 16 |
+| 2025 | 48 | 12 | 52 | 13 / 15 |
+| 2026 | 40 | 12 | 0 | 0 / 13 |
+
+DESIGN. The eight FY2025 Hemlo and Tongon disclosures lack full-year outcomes after disposal.
+FY2026 remains open. Four FY2026 Loulo-Gounkoto ranges exclude purchase price allocation and
+stay outside this comparison. Only the dated run uses separate operating-share citations.
+Leaving out the original FY2023 workbook keeps all 62 original scores unresolved, even though
+56 later comparisons are available. These are descriptive comparisons of issuer reports.
 
 ### Checking the price explanation for an AISC miss
 

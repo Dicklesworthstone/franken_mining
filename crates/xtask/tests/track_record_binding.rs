@@ -424,6 +424,7 @@ fn printed_shares_bind_before_workbooks_and_cannot_be_overridden_by_them() {
     let (mut t, cells) = track_record::synthetic_evidence().unwrap();
     t.agreement.accepted.truncate(1);
     let label = "Example Mine (80.0%)c";
+    t.agreement.accepted[0].locator.table = "Operating Division Guidance".into();
     t.agreement.accepted[0].locator.row = label.into();
     let early = assess(&t, &[], &[]).unwrap();
     let row = &early.rows[0];
@@ -436,6 +437,8 @@ fn printed_shares_bind_before_workbooks_and_cannot_be_overridden_by_them() {
     assert_eq!(row.guidance.claim_id, later.rows[0].guidance.claim_id);
     assert!(later.rows[0].original.score.is_some());
     for bad in [
+        "Other Mine",
+        "Example Mine",
         "Example Mine (8%)c",
         "Other Mine (80%)",
         "Example Mine (80%)cx",
@@ -708,6 +711,7 @@ fn compact_copper_cost_of_sales_keeps_the_printed_scale_and_sold_basis() {
     for bad in [
         "4.80 -5.1",
         "4.8 -5.10",
+        "4.8  -5.10",
         "-4.80 -5.10",
         "4.80 --5.10",
         "5.10 -4.80",

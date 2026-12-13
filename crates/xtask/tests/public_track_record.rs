@@ -99,11 +99,14 @@ fn printed_guidance_site_and_share_are_checked_even_without_an_outcome() {
         .iter()
         .position(|a| a.locator.row == "Example Mine")
         .unwrap();
+    t.agreement.accepted[i].locator.table = "Operating Division Guidance".into();
     t.agreement.accepted[i].locator.row = "Example Mine (80%)c".into();
     assert_eq!(run(&profile, &t, &[]).rows.len(), 2);
     let report = run(&profile, &t, &cells);
     assert!(report.rows[0].first_published.score.is_some());
     for label in [
+        "Another Mine",
+        "Example Mine",
         "Another Mine (80%)",
         "Example Mine (81%)",
         "Example Mine (80%)cd",
@@ -116,6 +119,12 @@ fn printed_guidance_site_and_share_are_checked_even_without_an_outcome() {
             );
         }
     }
+    t.agreement.accepted[i].basis = "100%".into();
+    t.agreement.accepted[i].locator.table = " Operating Division Guidance ".into();
+    t.agreement.accepted[i].locator.row = "Example Mine".into();
+    assert_eq!(run(&profile, &t, &[]).rows.len(), 2);
+    t.agreement.accepted[i].locator.row = "Another Mine".into();
+    assert!(track_record::assess(&profile, &t, &[], None, CUT).is_err());
 }
 
 #[test]
