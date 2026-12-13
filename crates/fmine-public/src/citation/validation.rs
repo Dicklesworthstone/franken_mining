@@ -341,97 +341,66 @@ fn workbook_findings(
     sources: &Sources<'_>,
     add: &mut impl FnMut(String, &'static str, &str),
 ) {
-    for (index, row) in report.workbook_comparisons.rows.iter().enumerate() {
+    use SourceKind::{AiscReconciliation, MineStats};
+    let Some(expected) = report.workbook_comparisons.replay(report) else {
+        return add("$.sources".into(), "workbook_filing_mismatch", "");
+    };
+    let rows = &report.workbook_comparisons.rows;
+    let population = "workbook_population_mismatch";
+    if rows.len() != expected.rows.len() {
+        add("$.workbook_comparisons.rows".into(), population, "");
+    }
+    for (index, (row, want)) in rows.iter().zip(&expected.rows).enumerate() {
         let path = format!("$.workbook_comparisons.rows[{index}]");
-        if row.reconciliation.is_empty() && row.mine_stats.is_empty() {
-            add(path.clone(), "empty_workbook_comparison", "");
-        }
-        for (reconciliation, member, claims, kind) in [
+        let mut fail = |field: &str, kind, at: &str| add(format!("{path}.{field}"), kind, at);
+        for (member, claims, canonical, kind) in [
             (
-                true,
                 "reconciliation",
                 &row.reconciliation,
-                SourceKind::AiscReconciliation,
+                &want.reconciliation,
+                AiscReconciliation,
             ),
-            (false, "mine_stats", &row.mine_stats, SourceKind::MineStats),
+            ("mine_stats", &row.mine_stats, &want.mine_stats, MineStats),
         ] {
+            if claims.len() != canonical.len() {
+                fail(member, population, "");
+            }
             for (i, claim) in claims.iter().enumerate() {
                 if report.public_claims.cells.get(&claim.locator) != Some(claim)
-                    || !row.matches_input(claim, reconciliation)
+                    || canonical.get(i) != Some(claim)
                     || !resolve(sources, &claim.locator, false)
                         .is_ok_and(|(source, _, _, _)| source.kind == kind)
                 {
-                    add(
-                        format!("{path}.{member}[{i}]"),
-                        "noncanonical_workbook_input",
-                        &claim.locator,
-                    );
+                    let field = format!("{member}[{i}]");
+                    fail(&field, "noncanonical_workbook_input", &claim.locator);
                 }
             }
         }
-        let expected_citations = if row.confirmed_share.is_none() {
-            0
-        } else if row.metric == "cos_usd_per_oz" {
-            4
-        } else {
-            3
-        };
-        if !row.confirmed_share_matches() {
-            add(
-                format!("{path}.confirmed_share"),
-                "workbook_confirmed_share_mismatch",
-                "",
-            );
-        }
         let mut seen = BTreeSet::new();
-        if row.basis_citations.len() != expected_citations {
-            add(
-                format!("{path}.basis_citations"),
-                "workbook_basis_evidence_count",
-                "",
-            );
+        if row.basis_citations.len() != want.basis_citations.len() {
+            fail("basis_citations", "workbook_basis_evidence_count", "");
         }
-        let filed = report
-            .transcriptions
-            .as_ref()
-            .filter(|_| row.filed_basis)
-            .and_then(|readings| row.filed_citation(&report.workbook_filings, readings));
         for (i, note) in row.basis_citations.iter().enumerate() {
-            let valid = if row.filed_basis && i == 2 {
-                filed.as_ref() == Some(note)
-            } else {
-                resolve(sources, &note.at, false).is_ok_and(|(source, sheet, r, c)| {
-                    source.quarter == row.release
-                        && note.sha256 == Digest32(source.workbook.sha256).to_hex()
-                        && aisc::cell_text(sheet, r, c).as_deref() == Some(note.text.as_str())
-                        && row
-                            .reconciliation
-                            .iter()
-                            .chain(&row.mine_stats)
-                            .any(|claim| {
-                                resolve(sources, &claim.locator, false).is_ok_and(
-                                    |(input, _, _, _)| input.file_name == source.file_name,
-                                )
-                            })
-                })
-            };
-            if !valid || !seen.insert(&note.at) {
-                add(
-                    format!("{path}.basis_citations[{i}]"),
-                    "workbook_basis_source_mismatch",
-                    &note.at,
-                );
+            if want.basis_citations.get(i) != Some(note) || !seen.insert(&note.at) {
+                let field = format!("basis_citations[{i}]");
+                fail(&field, "workbook_basis_source_mismatch", &note.at);
             }
         }
-        let (state, reason, difference) = row.expected_finding();
         for (field, matches) in [
-            ("state", state == row.state),
-            ("reason", reason == row.reason),
-            ("difference", difference == row.difference),
+            ("issuer", row.issuer == want.issuer),
+            ("subject", row.subject == want.subject),
+            ("release", row.release == want.release),
+            ("metric", row.metric == want.metric),
+            ("state", row.state == want.state),
+            ("reason", row.reason == want.reason),
+            ("difference", row.difference == want.difference),
         ] {
             if !matches {
-                add(format!("{path}.{field}"), "workbook_finding_mismatch", "");
+                fail(field, "workbook_finding_mismatch", "");
             }
+        }
+        if row.confirmed_share != want.confirmed_share {
+            fail("confirmed_share", "workbook_confirmed_share_mismatch", "");
         }
     }
 }

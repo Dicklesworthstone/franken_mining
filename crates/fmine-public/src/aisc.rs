@@ -1477,15 +1477,12 @@ pub struct BridgeBasisEvidence {
 
 /// DESIGN (bd-504e): the current gold reconciliation must state its attributable denominator.
 pub(crate) fn attributable_bridge_anchors(
-    profile: &IssuerProfile,
     source: &LoadedSource,
     sheet: &Sheet,
     table: &AiscTable,
-    subject: &str,
 ) -> Result<Vec<String>, String> {
-    if source.kind != SourceKind::AiscReconciliation || profile.regions.iter().any(|s| s == subject)
-    {
-        return Err("the bridge requires a gold-site AISC reconciliation".to_string());
+    if source.kind != SourceKind::AiscReconciliation {
+        return Err("the bridge requires a gold AISC reconciliation".to_string());
     }
     let title = cell_text(sheet, 1, 1).unwrap_or_default().to_lowercase();
     let ounces = cell_text(sheet, table.ounces_row, 1)
@@ -1519,7 +1516,10 @@ pub fn bridge_basis(
     subject: &str,
     physical_basis: OwnershipBasis,
 ) -> Result<BridgeBasisEvidence, String> {
-    let mut evidence = attributable_bridge_anchors(profile, source, sheet, table, subject)?;
+    if profile.regions.iter().any(|s| s == subject) {
+        return Err("the bridge requires a gold-site AISC reconciliation".to_string());
+    }
+    let mut evidence = attributable_bridge_anchors(source, sheet, table)?;
     let (num, den, share_source) = match physical_basis {
         OwnershipBasis::Attributable { num, den, source } if num > 0 && num <= den => {
             (num, den, source)

@@ -1241,8 +1241,14 @@ Every retained numeric issuer assertion is `Assertion { source: Issuer }` (`Know
   Two unprinted site labels may use a two-reader 100% operating ownership statement from the MD&A or its
   same-release results PDF. The reconciliation registry pins each eligible PDF by SHA-256. Its site, quarter
   and operating context must match. The comparison verifies the PDF bytes and cites the admitted page and token.
-  Sold-ounce comparisons also require the
-  Mine Stats header to state attributable share. Cost-of-sales rates require the explicit attributable
+  DESIGN (bd-504e.5, original-quarter-gold-workbooks/2). Regional comparisons require the same registered
+  membership for the release, the reconciliation's gold title and attributable sales denominator, and a
+  unique attributable gold sales column for the same Mine Stats subject, row and original quarter.
+  The sales header is cited. Neither source Claim receives a scalar regional ownership fraction.
+  The emission check rebuilds the comparison population and exact citations from the original policy,
+  canonical Claims and source workbooks. Dropped rows and substituted labels fail validation.
+  Sold-ounce comparisons require the Mine Stats header to state attributable share.
+  Cost-of-sales rates require the explicit attributable
   numerator footnote, cited with its workbook hash. Unproven bases stay unavailable. Before emitting either
   report format, the assurance gate matches comparison inputs to canonical Claims and original-quarter keys,
   verifies the ownership evidence against the loaded workbook cells or the accepted filed statement, and

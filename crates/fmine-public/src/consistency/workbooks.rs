@@ -10,14 +10,15 @@ use fmine_numerics::exact_feas::Rat;
 use fmine_registry::sources::FiledReconciliation;
 use fmine_registry::transcriptions::Token;
 
-use crate::citation::split_workbook_locator;
+use crate::citation::{Sources, resolve, split_workbook_locator};
+use crate::figures::workbook::summary_cell_labels;
 use crate::js;
 use crate::key::{KeyedCell, OwnershipBasis, PublicValue, Scope};
-use crate::sources::IssuerProfile;
+use crate::sources::{IssuerProfile, SourceKind};
 use crate::transcribe::TranscriptionReport;
 use crate::{LoadedSource, aisc};
 
-pub const LIMITATION: &str = "Original-quarter gold cost-of-sales, total-cash-cost and AISC rates per ounce sold, and attributable ounces sold, compared between the AISC reconciliation and Mine Stats summary. No comparative substitution, ownership conversion, true-source selection or causal claim. Closed half-displayed-step overlap is only a possible rounding explanation; touching endpoints do not establish a rounding convention. Missing and ambiguous counterparts stay in the population. This separately digested projection does not change identity-ledger counts or its certificate.";
+pub const LIMITATION: &str = "Original-quarter gold cost-of-sales, total-cash-cost and AISC rates per ounce sold, and attributable ounces sold, compared between the AISC reconciliation and Mine Stats summary. Regional comparisons use the registered membership for that release and both attributable sales headings. No single regional percentage is implied. No comparative substitution, ownership conversion, true-source selection or causal claim. Closed half-displayed-step overlap is only a possible rounding explanation. Touching endpoints do not establish a rounding convention. Missing and ambiguous counterparts stay in the population. This separately digested projection does not change identity-ledger counts or its certificate.";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WorkbookState {
@@ -70,13 +71,13 @@ pub struct WorkbookComparison {
     /// Ownership supplied by the gold-table bridge or the corresponding filed operating disclosure.
     pub confirmed_share: Option<Rat>,
     pub basis_citations: Vec<BasisCitation>,
-    /// A filed whole-ownership statement supplies the basis of both unprinted labels.
-    pub(crate) filed_basis: bool,
 }
 
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone)]
 pub struct WorkbookComparisons {
     pub rows: Vec<WorkbookComparison>,
+    /// Keep the original map and bridge policy for citation replay before emission.
+    profile: Box<IssuerProfile>,
 }
 
 fn metric(label: &str, reconciliation: bool) -> Option<&'static str> {
@@ -116,12 +117,8 @@ fn number(cell: &KeyedCell) -> Result<(Rat, Rat), &'static str> {
     };
     let digits = text.strip_prefix('-').unwrap_or(text);
     let (whole, fractional) = digits.split_once('.').unwrap_or((digits, ""));
-    if whole.is_empty()
-        || !whole
-            .bytes()
-            .chain(fractional.bytes())
-            .all(|b| b.is_ascii_digit())
-    {
+    let decimal = |s: &str| s.bytes().all(|b| b.is_ascii_digit());
+    if whole.is_empty() || !decimal(whole) || !decimal(fractional) {
         return Err("display_not_decimal");
     }
     let places = u32::try_from(fractional.len()).map_err(|_| "rounding_overflow")?;
@@ -132,9 +129,44 @@ fn number(cell: &KeyedCell) -> Result<(Rat, Rat), &'static str> {
     Ok((point, half_step))
 }
 
+// DESIGN (bd-504e.5). A regional rate uses its own row's original attributable gold
+// sales column. A comparative, shorthand label or unregistered map supplies no basis.
+fn regional_header(index: &Sources<'_>, stats: &[KeyedCell], b: &KeyedCell) -> Option<String> {
+    let key = &b.key;
+    let mut sold = stats.iter().filter(|s| {
+        s.key.line.label == "summary:au_sold_attr_koz"
+            && s.key.subject == key.subject
+            && s.key.issuer == key.issuer
+            && s.key.valid_period == key.valid_period
+            && s.key.reporting_vintage.release == key.reporting_vintage.release
+    });
+    let s = sold.next().filter(|_| sold.next().is_none())?;
+    let (source, sheet, row, _) = resolve(index, &b.locator, false).ok()?;
+    let (other, panel, r, _) = resolve(index, &s.locator, false).ok()?;
+    if source.kind != SourceKind::MineStats
+        || source.quarter != key.reporting_vintage.release
+        || (source.file_name.as_str(), &sheet.name, row)
+            != (other.file_name.as_str(), &panel.name, r)
+        || key.reporting_vintage != s.key.reporting_vintage
+        || s.key.scope != key.scope
+        || s.key.ownership_basis != OwnershipBasis::Unprinted
+        || s.key.unit != "koz"
+        || Digest32(source.workbook.sha256).to_hex() != key.reporting_vintage.file_sha256
+    {
+        return None;
+    }
+    let (_, _, cell) = split_workbook_locator(&s.locator)?;
+    let (_, period, labels) =
+        summary_cell_labels(source, &sheet.name, cell, "au_sold_attr_koz").ok()?;
+    let header = labels.get(1)?;
+    (period == key.valid_period && s.label_as_printed.as_ref() == Some(&header.text))
+        .then(|| header.at.clone())
+}
+
 fn confirm_basis(
     profile: &IssuerProfile,
     sources: &[LoadedSource],
+    stats: &[KeyedCell],
     row: &mut WorkbookComparison,
     filed: Option<BasisCitation>,
 ) {
@@ -154,25 +186,33 @@ fn confirm_basis(
     {
         return;
     }
-    let is_filed = filed.is_some();
-    let mut source_index = crate::citation::Sources::new();
-    for source in sources {
-        if source_index.insert(&source.file_name, source).is_some() {
-            return;
-        }
+    let source_index: Sources<'_> = sources.iter().map(|s| (s.file_name.as_str(), s)).collect();
+    if source_index.len() != sources.len() {
+        return;
     }
     let confirmed = (|| {
-        let (source, sheet, _, _) =
-            crate::citation::resolve(&source_index, &a.locator, false).ok()?;
-        if Digest32(source.workbook.sha256).to_hex() != a.key.reporting_vintage.file_sha256 {
+        let (source, sheet, _, _) = resolve(&source_index, &a.locator, false).ok()?;
+        if source.quarter != row.release
+            || Digest32(source.workbook.sha256).to_hex() != a.key.reporting_vintage.file_sha256
+        {
             return None;
         }
         let table = aisc::locate_table(sheet, &profile.subjects).ok()??;
-        let (fraction, mut anchors) = if is_filed {
+        let (fraction, mut anchors) = if let Scope::Region { map_version } = &a.key.scope {
+            if map_version.starts_with("unregistered:")
+                || a.key.scope != b.key.scope
+                || b.key.ownership_basis != OwnershipBasis::Unprinted
+                || a.key.scope != crate::key::scope_for(profile, &row.subject, &row.release)
+            {
+                return None;
+            }
+            let mut evidence = aisc::attributable_bridge_anchors(source, sheet, &table).ok()?;
+            evidence.push(regional_header(&source_index, stats, b)?);
+            (None, evidence)
+        } else if filed.is_some() {
             (
-                Rat::from_integer(1),
-                aisc::attributable_bridge_anchors(profile, source, sheet, &table, &row.subject)
-                    .ok()?,
+                Some(Rat::from_integer(1)),
+                aisc::attributable_bridge_anchors(source, sheet, &table).ok()?,
             )
         } else {
             let basis = aisc::bridge_basis(
@@ -185,7 +225,7 @@ fn confirm_basis(
                 b.key.ownership_basis,
             )
             .ok()?;
-            (share(basis.basis)?, basis.evidence)
+            (Some(share(basis.basis)?), basis.evidence)
         };
         // The sold-ounce row proves the denominator. CoS also needs an explicit statement that
         // the numerator is attributable. The TCC/AISC bridges already cover the net numerators.
@@ -196,8 +236,7 @@ fn confirm_basis(
         let mut citations = anchors
             .iter()
             .map(|at| {
-                let (source, sheet, r, c) =
-                    crate::citation::resolve(&source_index, at, false).ok()?;
+                let (source, sheet, r, c) = resolve(&source_index, at, false).ok()?;
                 Some(BasisCitation {
                     at: at.clone(),
                     sha256: Digest32(source.workbook.sha256).to_hex(),
@@ -211,26 +250,18 @@ fn confirm_basis(
         Some((fraction, citations))
     })();
     if let Some((share, citations)) = confirmed {
-        row.confirmed_share = Some(share);
+        row.confirmed_share = share;
         row.basis_citations = citations;
-        row.filed_basis = is_filed;
     }
 }
 
 fn classify(row: &WorkbookComparison) -> Result<(WorkbookState, Option<Difference>), &'static str> {
-    let [a] = row.reconciliation.as_slice() else {
-        return Err(if row.reconciliation.is_empty() {
-            "reconciliation_counterpart_missing"
-        } else {
-            "ambiguous_reconciliation"
-        });
-    };
-    let [b] = row.mine_stats.as_slice() else {
-        return Err(if row.mine_stats.is_empty() {
-            "mine_stats_counterpart_missing"
-        } else {
-            "ambiguous_mine_stats"
-        });
+    let (a, b) = match (&row.reconciliation[..], &row.mine_stats[..]) {
+        ([a], [b]) => (a, b),
+        ([], _) => return Err("reconciliation_counterpart_missing"),
+        ([_], []) => return Err("mine_stats_counterpart_missing"),
+        ([_], _) => return Err("ambiguous_mine_stats"),
+        _ => return Err("ambiguous_reconciliation"),
     };
     for cell in [a, b] {
         if cell.claim.check_id().is_err()
@@ -253,28 +284,20 @@ fn classify(row: &WorkbookComparison) -> Result<(WorkbookState, Option<Differenc
         return Err("unit_mismatch");
     }
     // Two absent observations are not numeric agreement, even where the ownership label is unprinted.
+    use PublicValue::{Nil, NotApplicable};
     if matches!(
         (&a.claim.value, &b.claim.value),
-        (PublicValue::Nil { .. }, PublicValue::Nil { .. })
-            | (
-                PublicValue::NotApplicable { .. },
-                PublicValue::NotApplicable { .. }
-            )
+        (Nil { .. }, Nil { .. }) | (NotApplicable { .. }, NotApplicable { .. })
     ) {
         return Ok((WorkbookState::NotPublished, None));
     }
-    let (Some(a_share), Some(b_share)) = (
-        share(a.key.ownership_basis).or(row.confirmed_share),
-        share(b.key.ownership_basis).or(if row.filed_basis {
-            row.confirmed_share
-        } else {
-            None
-        }),
-    ) else {
-        return Err("ownership_unprinted");
-    };
-    if a_share != b_share {
-        return Err("ownership_mismatch");
+    let ownership = |cell: &KeyedCell| share(cell.key.ownership_basis).or(row.confirmed_share);
+    match (&a.key.scope, ownership(a), ownership(b)) {
+        (Scope::Region { .. }, None, None) if !row.basis_citations.is_empty() => {}
+        (Scope::Region { .. }, _, _) => return Err("ownership_unprinted"),
+        (_, Some(x), Some(y)) if x == y => {}
+        (_, Some(_), Some(_)) => return Err("ownership_mismatch"),
+        _ => return Err("ownership_unprinted"),
     }
     let (a, ah) = number(a)?;
     let (b, bh) = number(b)?;
@@ -290,47 +313,20 @@ fn classify(row: &WorkbookComparison) -> Result<(WorkbookState, Option<Differenc
     } else {
         WorkbookState::Different
     };
-    Ok((
-        state,
-        Some(Difference {
-            point,
-            lower,
-            upper,
-        }),
-    ))
+    let difference = Difference {
+        point,
+        lower,
+        upper,
+    };
+    Ok((state, Some(difference)))
 }
 
 impl WorkbookComparison {
-    pub(crate) fn matches_input(&self, cell: &KeyedCell, reconciliation: bool) -> bool {
-        cell.key.issuer == self.issuer
-            && cell.key.subject == self.subject
-            && cell.key.reporting_vintage.release == self.release
-            && cell.key.valid_period.code() == self.release
-            && metric(&cell.key.line.label, reconciliation) == Some(self.metric)
-    }
-
-    pub(crate) fn expected_finding(
-        &self,
-    ) -> (WorkbookState, Option<&'static str>, Option<Difference>) {
-        match classify(self) {
+    fn classify(&mut self) {
+        (self.state, self.reason, self.difference) = match classify(self) {
             Ok((state, difference)) => (state, None, difference),
             Err(reason) => (WorkbookState::Unavailable, Some(reason), None),
-        }
-    }
-
-    pub(crate) fn confirmed_share_matches(&self) -> bool {
-        self.confirmed_share.is_none_or(|confirmed| {
-            matches!(
-                (&self.reconciliation[..], &self.mine_stats[..]),
-                ([a], [b]) if a.key.ownership_basis == OwnershipBasis::Unprinted
-                    && if self.filed_basis {
-                        b.key.ownership_basis == OwnershipBasis::Unprinted
-                            && confirmed == Rat::from_integer(1)
-                    } else {
-                        share(b.key.ownership_basis) == Some(confirmed)
-                    }
-            )
-        })
+        };
     }
 
     /// DESIGN (bd-504e): adjudicate a whole share from byte-checked operating evidence linked to
@@ -426,7 +422,6 @@ pub fn compare(
                 difference: None,
                 confirmed_share: None,
                 basis_citations: Vec::new(),
-                filed_basis: false,
             });
             if is_reconciliation {
                 row.reconciliation.push(cell.clone())
@@ -444,13 +439,44 @@ pub fn compare(
                     .then_with(|| a.to_json().cmp(&b.to_json()))
             });
         }
-        confirm_basis(profile, sources, row, None);
-        (row.state, row.reason, row.difference) = row.expected_finding();
+        confirm_basis(profile, sources, mine_stats, row, None);
+        row.classify();
     }
-    WorkbookComparisons { rows }
+    WorkbookComparisons {
+        rows,
+        profile: Box::new(profile.clone()),
+    }
 }
 
 impl WorkbookComparisons {
+    pub(crate) fn replay(&self, report: &crate::PublicAssuranceReport) -> Option<Self> {
+        let filings = &self.profile.workbook_filings;
+        if report
+            .sources
+            .iter()
+            .any(|s| filings.get(&s.file_name) != report.workbook_filings.get(&s.file_name))
+        {
+            return None;
+        }
+        let aisc: Vec<_> = report
+            .public_claims
+            .cells
+            .values()
+            .filter(|c| metric(&c.key.line.label, true).is_some())
+            .cloned()
+            .collect();
+        let mut expected = compare(
+            &self.profile,
+            &report.sources,
+            &aisc,
+            &report.mine_stats_claims.claims,
+        );
+        if let Some(readings) = &report.transcriptions {
+            expected.apply_filed_ownership(&self.profile, &report.sources, readings);
+        }
+        Some(expected)
+    }
+
     pub(crate) fn apply_filed_ownership(
         &mut self,
         profile: &IssuerProfile,
@@ -463,8 +489,8 @@ impl WorkbookComparisons {
             .filter(|row| row.reason == Some("ownership_unprinted"))
         {
             if let Some(note) = row.filed_citation(&profile.workbook_filings, transcriptions) {
-                confirm_basis(profile, sources, row, Some(note));
-                (row.state, row.reason, row.difference) = row.expected_finding();
+                confirm_basis(profile, sources, &[], row, Some(note));
+                row.classify();
             }
         }
     }
@@ -483,7 +509,7 @@ impl WorkbookComparisons {
                 row.reason.map_or_else(|| "null".into(), js), claims(&row.reconciliation), claims(&row.mine_stats))
         }).collect::<Vec<_>>().join(",");
         format!(
-            "{{\"schema\":\"fmine.workbook-comparisons.v1\",\"rules_version\":\"original-quarter-gold-workbooks/1\",\"limitations\":{},\"rows\":[{rows}]}}",
+            "{{\"schema\":\"fmine.workbook-comparisons.v1\",\"rules_version\":\"original-quarter-gold-workbooks/2\",\"limitations\":{},\"rows\":[{rows}]}}",
             js(LIMITATION)
         )
     }

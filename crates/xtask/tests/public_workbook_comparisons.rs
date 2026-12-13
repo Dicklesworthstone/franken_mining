@@ -286,6 +286,9 @@ fn filed_operating_share_qualifies_unprinted_same_release_workbooks() {
         OwnershipBasis::Unprinted
     );
 
+    let mut unlinked = report.clone();
+    unlinked.workbook_filings.clear();
+    assert!(fmine_public::citation::validate_report(&unlinked).is_err());
     let mut tampered = report;
     let row = tampered
         .workbook_comparisons
@@ -574,6 +577,73 @@ fn missing_duplicate_and_incompatible_counterparts_cannot_supply_agreement() {
     let basis = assess(&profile, Lane::Synthetic, sources);
     assert_eq!(cost(&basis).reason, Some("ownership_unprinted"));
     assert!(cost(&basis).difference.is_none());
+}
+
+#[test]
+fn regional_comparisons_need_a_current_map_and_both_attributable_denominators() {
+    let regional = |header: &str, first: &str| {
+        let (mut profile, sources) = fixture_with_sold_header("2000", "", false, header, &[]);
+        profile.regions.push("Site H".into());
+        profile.shares.clear();
+        profile.region_members = vec![fmine_registry::sources::RegionMemberRow {
+            region: "Site H".into(),
+            member: "Site A".into(),
+            first: first.into(),
+            last: None,
+        }];
+        assess(&profile, Lane::Synthetic, sources)
+    };
+    let sold = "Gold sold (000s ozs attributable share)";
+    let mut report = regional(sold, "2030Q1");
+    fmine_public::citation::validate_report(&report).unwrap();
+    let mut missing = report.clone();
+    missing.workbook_comparisons.rows.pop();
+    assert!(
+        fmine_public::citation::report_findings(&missing)
+            .iter()
+            .any(|v| v.kind == "workbook_population_mismatch")
+    );
+    let rows = &mut report.workbook_comparisons.rows;
+    assert_eq!(rows.len(), 4);
+    for row in rows.iter() {
+        assert_eq!(row.state, WorkbookState::Equal, "{row:?}");
+        assert_eq!(row.confirmed_share, None);
+        assert_eq!(
+            row.reconciliation[0].key.ownership_basis,
+            OwnershipBasis::Unprinted
+        );
+        assert_eq!(
+            row.mine_stats[0].key.ownership_basis,
+            OwnershipBasis::Unprinted
+        );
+        assert_eq!(row.basis_citations[1].at, "aisc.xlsx:Q1 2030!A13");
+        assert_eq!(row.basis_citations[2].at, "stats.xlsx:QTD!D4");
+        assert_eq!(row.basis_citations[2].text, sold);
+        assert_eq!(
+            row.basis_citations.len(),
+            if row.metric == "cos_usd_per_oz" { 4 } else { 3 }
+        );
+    }
+    // An authentic label from the same file and quarter is insufficient if it denotes production.
+    let note = &mut rows[0].basis_citations[2];
+    note.at = "stats.xlsx:QTD!C4".into();
+    note.text = "Gold produced (000s ozs attributable share)".into();
+    assert!(
+        fmine_public::citation::validate_report(&report)
+            .unwrap_err()
+            .what
+            .contains("basis_citations[2]")
+    );
+    for unavailable in [
+        regional(sold, "2030Q2"),
+        regional("Gold sold (000s ozs)", "2030Q1"),
+    ] {
+        fmine_public::citation::validate_report(&unavailable).unwrap();
+        for row in &unavailable.workbook_comparisons.rows {
+            assert_eq!(row.reason, Some("ownership_unprinted"));
+            assert!(row.basis_citations.is_empty());
+        }
+    }
 }
 
 #[test]
