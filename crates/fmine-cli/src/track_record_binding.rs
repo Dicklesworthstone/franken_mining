@@ -30,6 +30,7 @@ use fmine_public::key::{
 use fmine_public::transcribe::{TranscriptionReport, load_guidance_transcription_report};
 
 use crate::json_string as js;
+use crate::track_record_data::site_key as slug;
 
 pub const NO_CLAIM: &str = "Descriptive comparison of stated guidance with separately identified published outcomes; no forecast, calibration verdict, site ranking or external time proof. From public filings; no affiliation implied. Capital comparisons use the declared issuer-reported line only; cash/accrual, lease treatment and cross-definition reconciliation are not established.";
 const VERSION: &str = "guidance.track_record/2";
@@ -242,15 +243,6 @@ fn digest(hex: &str) -> Result<[u8; 32]> {
     Ok(out)
 }
 
-fn slug(s: &str) -> String {
-    s.replace(['í', 'Í'], "i")
-        .to_ascii_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("-")
-}
-
 fn definition(metric: &str) -> Option<&'static str> {
     if let Some((suffix, _)) = capex_definition(metric) {
         return Some(suffix);
@@ -314,6 +306,7 @@ fn field(metric: &str, full: bool) -> (&'static str, String) {
     match metric {
         "production_koz" => ("koz", format!("summary:au_prod_{share}_koz")),
         "production_kt" => ("kt", format!("summary:cu_prod_{share}_kt")),
+        "production_mlb" => ("Mlb", fmine_public::guidance::COPPER_PRODUCTION_MLB.into()),
         "aisc_usd_per_oz" | "tcc_usd_per_oz" => ("usd_per_oz", format!("summary:{metric}")),
         _ => ("usd_per_lb", format!("summary:{metric}")),
     }
@@ -1275,6 +1268,7 @@ pub fn synthetic_evidence() -> Result<(TranscriptionReport, Vec<KeyedCell>)> {
     use fmine_registry::transcriptions::{Agreement, Locator};
     let document = "synthetic-guidance.txt";
     let hash = sha256(b"Invented guidance: three mines, each 100 - 120 koz, attributable 4/5");
+    let printed_range = "100 - 120";
     let mut accepted = Vec::new();
     for site in ["Example Mine", "Boundary Mine", "Missing Mine"] {
         accepted.push(Accepted {
@@ -1286,8 +1280,8 @@ pub fn synthetic_evidence() -> Result<(TranscriptionReport, Vec<KeyedCell>)> {
                 col: "Production".into(),
             },
             doc_sha256: hash.to_hex(),
-            token: "100 - 120".into(),
-            value: parse_token("100 - 120")
+            token: printed_range.into(),
+            value: parse_token(printed_range)
                 .map_err(|e| refusal(RefusalCode::SourceCellUnusable208, e))?,
             quantity: format!("guidance_{}_production_koz", slug(site).replace('-', "_")),
             unit: "koz".into(),

@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use fmine_calib::guidance_scores::{
-    self, Guidance, GuidanceScore, GuidanceSummary, PrintedOutcome, ScoringMember, Side,
+    self, Guidance, GuidanceScore, GuidanceSummary, PrintedOutcome, ScoringMember,
 };
 use fmine_claim::{AdditivityClass, Representation, SpatialSupport};
 use fmine_core::anchor::SourceAnchor;
@@ -29,9 +29,10 @@ use crate::{js, mine_ledger::rat_text};
 pub mod clusters;
 
 pub const NO_CLAIM: &str = "Descriptive comparison of registered issuer guidance and reported outcomes; no forecast, calibration verdict, site ranking or proof of historical forecast registration. From public filings; no affiliation implied. Capital comparisons use the declared issuer-reported line only; cash/accrual, lease treatment and cross-definition reconciliation are not established.";
-const METRICS: [&str; 9] = [
+const METRICS: [&str; 10] = [
     "production_koz",
     "production_kt",
+    "production_mlb",
     "aisc_usd_per_oz",
     "aisc_usd_per_lb",
     "tcc_usd_per_oz",
@@ -158,6 +159,7 @@ fn unit(metric: &str) -> &'static str {
     match metric {
         "production_koz" => "koz",
         "production_kt" => "kt",
+        "production_mlb" => "Mlb",
         _ if capex_definition(metric).is_some() => "usd_m",
         _ if metric.ends_with("_per_lb") => "usd_per_lb",
         _ => "usd_per_oz",
@@ -208,6 +210,7 @@ fn line(metric: &str, ownership: Ownership) -> String {
     match metric {
         "production_koz" => production_line(GuidanceFamily::Gold, ownership).into(),
         "production_kt" => production_line(GuidanceFamily::Copper, ownership).into(),
+        "production_mlb" => super::COPPER_PRODUCTION_MLB.into(),
         _ => capex_definition(metric)
             .map_or_else(|| format!("summary:{metric}"), |(_, line)| line.into()),
     }
@@ -271,7 +274,8 @@ fn checked_source<'a>(
 ) -> Result<&'a RegisteredSource> {
     let claim = &source.claim;
     claim.check_id()?;
-    if claim.value_tag() != key::canonical_value_tag(&source.key, &claim.value) {
+    let tag = key::canonical_value_tag(&source.key, &claim.value);
+    if claim.metric_key != source.key.line.label || claim.value_tag() != tag {
         return Err(refuse(
             RefusalCode::FrozenRecordMutation507,
             "source key, token or typed interpretation differs from its Claim",
@@ -552,7 +556,7 @@ pub fn assess(
     assess_with_workspace(profile, transcripts, cells, site, as_of, None)
 }
 
-/// DESIGN. Both dated callers may supplement unprinted original annual rates with
+/// DESIGN. Both dated callers may supplement unprinted original annual ownership with
 /// the same checked operating summary. In-memory projections retain printed bases only.
 pub fn assess_with_workspace(
     profile: &IssuerProfile,
@@ -576,7 +580,8 @@ pub fn assess_with_workspace(
             requested.as_deref().is_none_or(|s| s == name)
                 && period.kind == PeriodKind::FullYear
                 && c.key.reporting_vintage.release == format!("{:04}Q4", period.year)
-                && matches!(c.key.unit.as_str(), "usd_per_lb" | "usd_per_oz")
+                && (matches!(c.key.unit.as_str(), "usd_per_lb" | "usd_per_oz")
+                    || c.key.line.label == super::COPPER_PRODUCTION_MLB)
                 && transcripts.agreement.accepted.iter().any(|a| {
                     a.locator.row == c.key.subject
                         && a.period == period.code()
@@ -779,13 +784,6 @@ fn interval(value: Option<Interval>) -> String {
         i.hi_strict
     )
 }
-fn side(value: Side) -> &'static str {
-    match value {
-        Side::Below => "below",
-        Side::Inside => "inside",
-        Side::Above => "above",
-    }
-}
 fn accepted_json(a: &Accepted, d: &CheckedDocument) -> String {
     format!(
         "{{\"at\":{},\"sha256\":{},\"token\":{},\"quantity\":{},\"unit\":{},\"basis\":{},\"period\":{},\"published_at\":{},\"published_at_basis\":{},\"readers\":[{}]}}",
@@ -812,7 +810,7 @@ fn outcome_json(o: &OutcomeAssessment, a: &Accepted) -> String {
     let score = o.score.map_or_else(|| "null".into(), |s| format!(
         "{{\"rule\":\"guidance.stated-set.exact/1\",\"inputs\":[{},{}],\"midpoint\":{},\"half_width\":{},\"z\":{},\"z_rounding\":{},\"side\":{},\"boundary\":{},\"definitely_inside\":{},\"possibly_inside\":{},\"above_midpoint\":{}}}",
         js(&a.locator.to_string()),js(&o.sources[0].locator),optional_rat(s.midpoint),optional_rat(s.half_width),optional_rat(s.z),
-        interval(s.z_interval),js(side(s.side)),s.boundary,s.definitely_inside,s.possibly_inside,s.above_midpoint.map_or_else(|| "null".into(), |b| b.to_string())));
+        interval(s.z_interval),js(s.side.as_str()),s.boundary,s.definitely_inside,s.possibly_inside,s.above_midpoint.map_or_else(|| "null".into(), |b| b.to_string())));
     let error = match &o.refusal {
         Some(e) => format!(
             "{{\"code\":{},\"what\":{},\"fix\":{}}}",
@@ -903,7 +901,8 @@ impl TrackRecordReport {
                 } else {
                     ""
                 };
-                format!("{printed}; {}; z {z}; {status}{boundary}", side(score.side))
+                let side = score.side.as_str();
+                format!("{printed}; {side}; z {z}; {status}{boundary}")
             };
             let _ = writeln!(
                 out,

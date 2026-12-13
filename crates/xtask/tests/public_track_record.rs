@@ -351,9 +351,14 @@ fn stale_original_and_wrong_basis_stay_unresolved_without_changing_denominator()
 }
 
 fn refresh_claim(c: &mut KeyedCell) {
+    let metric = c.key.line.label.clone();
+    refresh_claim_as(c, &metric);
+}
+
+fn refresh_claim_as(c: &mut KeyedCell, metric: &str) {
     let old = &c.claim;
     c.claim = Claim::new(
-        &c.key.line.label,
+        metric,
         old.value.clone(),
         &canonical_value_tag(&c.key, &old.value),
         old.representation.clone(),
@@ -950,6 +955,58 @@ fn production_and_cost_metrics_require_their_own_units_and_sold_definitions() {
             assert_eq!(r.rows[0].first_published.status, "basis_unresolved");
             assert_eq!(r.summaries[0].scores.n_unresolved, 2);
         }
+    }
+}
+
+#[test]
+fn copper_mlb_uses_native_site_production_and_keeps_the_original_missing() {
+    let (p, mut t, mut cells) = fixture();
+    for a in &mut t.agreement.accepted {
+        a.quantity = a.quantity.replace("production_koz", "production_mlb");
+        a.unit = "Mlb".into();
+    }
+    for cell in &mut cells {
+        cell.key.line.label = "site::production (millions of pounds)".into();
+        cell.key.unit = "Mlb".into();
+        refresh_claim(cell);
+    }
+    let r = run(&p, &t, &cells);
+    assert_eq!(r.rows.len(), 2);
+    assert_eq!(
+        r.rows[0].first_published.score.unwrap().z,
+        Some(Rat::new(3, 2).unwrap())
+    );
+    let original = &r.rows[0].first_published.sources[0];
+    let later = &r.rows[0].latest_registered.sources[0];
+    let mut mislabeled = original.clone();
+    refresh_claim_as(&mut mislabeled, "site::sales (millions of pounds)");
+    mislabeled.claim.check_id().unwrap();
+    let disputed = run(&p, &t, &[mislabeled, later.clone()]);
+    let first = &disputed.rows[0].first_published;
+    assert!(first.score.is_none());
+    assert_eq!(
+        first.refusal.as_ref().unwrap().code,
+        RefusalCode::FrozenRecordMutation507.as_str()
+    );
+    assert!(disputed.rows[0].latest_registered.score.is_some());
+    let absent = run(&p, &t, std::slice::from_ref(later));
+    assert!(absent.rows[0].first_published.score.is_none());
+    assert_eq!(
+        absent.rows[0].latest_registered.status,
+        "comparative_only_original_missing"
+    );
+    for (unit, line) in [
+        ("kt", "site::production (millions of pounds)"),
+        ("kt", "summary:cu_prod_attr_kt"),
+        ("Mlb", "site::sales (millions of pounds)"),
+    ] {
+        let mut wrong = original.clone();
+        wrong.key.unit = unit.into();
+        wrong.key.line.label = line.into();
+        refresh_claim(&mut wrong);
+        let r = run(&p, &t, &[wrong]);
+        assert!(r.rows[0].first_published.score.is_none());
+        assert_eq!(r.summaries[0].scores.n_unresolved, 2);
     }
 }
 

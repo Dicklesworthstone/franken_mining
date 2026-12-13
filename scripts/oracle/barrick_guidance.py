@@ -1,6 +1,6 @@
 """Read dated Barrick MD&A guidance into a new local registry (bd-bi9f.7).
 
-python3 -I scripts/oracle/barrick_guidance.py NEW_REGISTRY [--workspace ROOT] [--include-aif] [--include-lumwana] [--include-hemlo] [--include-prices]
+python3 -I scripts/oracle/barrick_guidance.py NEW_REGISTRY [--workspace ROOT] [--include-aif] [--include-lumwana] [--include-hemlo] [--include-prices] [--include-mlb]
 Two software extractions, no human sign-off or evidence of advance registration.
 The MD&A tables include NGM components and omit their aggregate, unlabelled
 Hemlo and Lumwana, and dashes. --include-lumwana adds the latter only with
@@ -8,7 +8,7 @@ its same-filing operating share. --include-hemlo requires the operating evidence
 from 2023Q1 through the 2025Q4 disposal, including the linked 2024Q4 results release.
 --include-aif also reads North Mara and Lumwana
 from FY2025 AIF PDF pages 31 and 32 with operating ownership checked separately.
-FY2023 copper production is in M lbs, outside the kt series. Copper costs
+--include-mlb keeps FY2023 copper production in M lbs, outside the kt series. Copper costs
 require a reconciliation labelling the pounds sold as attributable.
 --include-prices pairs each MD&A's guidance assumptions with the original
 company price series. The CLI requires explicit --price-subject company.
@@ -200,7 +200,7 @@ def filing(profile, quarter):
     return docs[0]
 
 
-def readings(root, profile, *, include_lumwana=False, include_hemlo=False):
+def readings(root, profile, *, include_lumwana=False, include_hemlo=False, include_mlb=False):
     if profile["issuer"] != "barrick" or profile["schema"] != "fmine.sources.v1":
         raise ValueError("expected the Barrick source profile")
     for quarter, (_, page, gold_page, copper_page) in PAGES.items():
@@ -217,9 +217,9 @@ def readings(root, profile, *, include_lumwana=False, include_hemlo=False):
         copper_sites = COPPER.copy()
         operating_basis = {}
         operating = LUMWANA_PAGES.get(quarter)
-        # DESIGN (bd-230t.4). Historical production and sales require the original workbook.
-        if quarter in {"2023Q1", "2023Q2"} and any(
-                s["kind"] == "mine_stats" and s["quarter"] == quarter for s in profile["source"]):
+        # DESIGN. The filing supplies the forecast basis even before an outcome workbook is available.
+        if quarter in {"2023Q1", "2023Q2"} and (include_mlb or any(
+                s["kind"] == "mine_stats" and s["quarter"] == quarter for s in profile["source"])):
             operating = 68 if quarter == "2023Q1" else 37
         if include_lumwana and operating is not None:
             table = ATTRIBUTABLE_NOTE if quarter == "2023Q1" else OPERATING_TABLE
@@ -230,7 +230,7 @@ def readings(root, profile, *, include_lumwana=False, include_hemlo=False):
                        "quantity": f"workbook_ownership_lumwana_{quarter.lower()}", "unit": "percent",
                        "basis": "operating_site_ownership", "period": quarter, "reader": reader, "reader_kind": "agent"}
             # DESIGN. Keep the literal forecast row. Only the operating summary prints the share.
-            if quarter not in CONSOLIDATED_COPPER_SALES:
+            if include_mlb or quarter not in CONSOLIDATED_COPPER_SALES:
                 copper_sites["Lumwana"] = None
         if include_hemlo and quarter in HEMLO_PAGES:
             proof = doc
@@ -280,6 +280,8 @@ def readings(root, profile, *, include_lumwana=False, include_hemlo=False):
                 except ValueError as error:
                     raise ValueError(f"{quarter} p{reconciliation} {reader}: {error}") from error
             volume, unit, metric = ("kt", "lb", "c1") if copper else ("koz", "oz", "tcc")
+            if copper and year == 2023:
+                volume = "Mlb"
             for site, share in (copper_sites if copper else gold_sites).items():
                 if (site, year) in {("Porgera", 2023), ("Loulo-Gounkoto", 2025), ("Tongon", 2026)}:
                     # Only omit a row where the complete forecast block is four printed dashes.
@@ -296,13 +298,15 @@ def readings(root, profile, *, include_lumwana=False, include_hemlo=False):
                     label, tokens = forecasts(text, site, share, annual, copper, reader == "poppler_layout",
                                               missing_actual=quarter == "2023Q4" and site == "Porgera")
                     for kind, token, column in zip(("production", metric, "aisc"), tokens, columns, strict=True):
-                        if copper and (quarter in CONSOLIDATED_COPPER_SALES or (year == 2023 and kind == "production")):
+                        if kind == "production" and volume == "Mlb" and not include_mlb:
+                            continue
+                        if kind != "production" and copper and quarter in CONSOLIDATED_COPPER_SALES:
                             continue
                         measure = volume if kind == "production" else f"usd_per_{unit}"
                         definition = "" if kind == "production" else f";{kind}=issuer-reported-per-sold-{unit}"
                         yield dict(doc=doc["file"], doc_sha256=doc["sha256"], page=page, table=TABLE,
                                    row=label, col=column,
-                                   token=token, quantity=f"guidance_{stem}_{kind}_{measure}", unit=measure,
+                                   token=token, quantity=f"guidance_{stem}_{kind}_{measure.lower()}", unit=measure,
                                    basis=ownership + definition, period=f"{year}FY", reader=reader, reader_kind="agent")
 
 
@@ -473,10 +477,12 @@ if __name__ == "__main__":
         parser.add_argument("--include-lumwana", action="store_true")
         parser.add_argument("--include-hemlo", action="store_true")
         parser.add_argument("--include-prices", action="store_true")
+        parser.add_argument("--include-mlb", action="store_true", help="include FY2023 copper production in million lb")
         args = parser.parse_args()
 
         def selected(root, profile):
-            yield from readings(root, profile, include_lumwana=args.include_lumwana, include_hemlo=args.include_hemlo)
+            yield from readings(root, profile, include_lumwana=args.include_lumwana, include_hemlo=args.include_hemlo,
+                                include_mlb=args.include_mlb)
             if args.include_aif:
                 yield from aif_readings(root, profile)
             if args.include_prices:

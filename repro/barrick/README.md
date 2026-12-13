@@ -121,6 +121,33 @@ Each later filing contributes production in kt, C1 and AISC. The original guidan
 fmine guidance completion --workspace "$replay" --issuer barrick --site lumwana --through 2026Q3 --as-of 2026-12-13 --metric c1 --json
 ```
 
+### Comparing FY2023 copper production in millions of pounds
+
+DESIGN (bd-bi9f.19). In a fresh FY2023 replay directory, replace the transcription step with
+the first command below. The second command selects the original workbook's inferred availability
+date. Try `2024-02-13` to see the same forecasts before the original outcomes are available.
+
+```sh
+python3 -I scripts/oracle/barrick_guidance.py --workspace "$replay" --include-mlb --include-lumwana "$replay/registries/transcriptions/barrick.toml"
+fmine track-record --workspace "$replay" --issuer barrick --as-of 2024-02-14 --json
+```
+
+FACT. The Q4 2022 and Q1–Q3 2023 MD&As give attributable production in M lbs on PDF pages
+12, 13, 14 and 14. Compare `production_mlb` against the Q4 2023 Mine Stats workbook.
+
+| Site | Disclosures | Range (Mlb) | Original (Mlb) | Annual site cell | Attributable cross-check |
+|---|---:|---:|---:|---|---|
+| Jabal Sayid | 4 | 65–75 | 71 | `Minestats4!H49` | `YTD!C29` |
+| Lumwana | 3 | 260–290 | 260 | `Minestats4!D49` | `YTD!C28` |
+| Zaldívar | 4 | 100–110 | 89 | `Minestats4!F49` | `YTD!C27` |
+
+DESIGN. Count one earliest registered range per site. Lumwana's displayed 260 sits at the lower
+bound and its rounding interval crosses that bound. Its Q4 2022 forecast lacks an admitted
+operating share, so the series starts with Q1 2023. The dated run cites the Q4 2023 MD&A
+on PDF page 46 for the annual outcome's 100% interest. The undated run leaves that outcome
+unresolved. Early consolidated copper sales cannot supply the attributable cost denominator.
+Keep these production scores separate from the later kt series.
+
 ### Replaying 2024 completion on the release date
 
 DESIGN (bd-230t.2). Use the FY2023 recipe above in a fresh replay directory. Before running

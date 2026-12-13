@@ -401,6 +401,32 @@ class OperatingGuidanceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             guidance.check_sales(copper, True, "2023Q3")
 
+    @unittest.skipUnless(os.environ.get("FMINE_REAL_FILES") == "1", "needs registered MD&As and both readers")
+    def test_attributable_mlb_is_separate_from_consolidated_copper_costs(self):
+        root = Path(__file__).resolve().parents[2]
+        profile = tomllib.loads((root / "registries/sources/barrick.toml").read_text())
+        rows = list(guidance.readings(root, profile, include_lumwana=True, include_mlb=True))
+        volumes = [r for r in rows if r["quantity"].endswith("_production_mlb")]
+        self.assertEqual(len(volumes), 22)
+        # FACT. Operating Division Guidance, PDF pages 12, 13, 14 and 14 respectively.
+        for q, page in (("2022Q4", 12), ("2023Q1", 13), ("2023Q2", 14), ("2023Q3", 14)):
+            doc = guidance.filing(profile, q)
+            items = [r for r in rows if r["doc"] == doc["file"]]
+            if q != "2023Q3":
+                self.assertFalse(any(r["unit"] == "usd_per_lb" for r in items))
+            for site, token in (("Zaldívar (50%)", "100 - 110"), ("Jabal Sayid (50%)", "65 - 75"),
+                                ("Lumwana", "260 - 290")):
+                pair = [r for r in items if r["row"] == site and r["unit"] == "Mlb"]
+                if site == "Lumwana" and q == "2022Q4":
+                    self.assertEqual(pair, [])
+                    continue
+                a, b = pair
+                self.assertEqual(dict(a, reader=b["reader"]), b)
+                self.assertEqual({a["reader"], b["reader"]}, {"poppler_layout", "mupdf_text"})
+                self.assertEqual((a["token"], a["page"], a["doc_sha256"]), (token, page, doc["sha256"]))
+                self.assertEqual((a["period"], a["col"]), ("2023FY", "2023 forecast attributable production (M lbs)"))
+                self.assertEqual(a["basis"], "100%" if site == "Lumwana" else "attributable:1/2")
+
     def test_q4_actuals_are_never_forecasts_or_cost_denominators(self):
         row = "Alpha (84%)c 194 1,111 901 1,213 210 - 220 1,200 - 1,300 990 - 999 1,400 - 1,500"
         for layout in (True, False):

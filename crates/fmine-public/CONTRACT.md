@@ -482,17 +482,20 @@ The public lane of M0 (`fmine assure public`).
   retrospective `fmine.guidance.track-record.v1` payload and its workbook-release `--through` selection.
   Both entry paths select all `guidance_` quantities before checking document bytes and reader agreement.
   DESIGN (bd-bi9f.16, bd-bi9f.17). The dated runner can cite an agreed operating share for original
-  full-year copper AISC and C1 or Hemlo AISC and TCC under the completion rule. A scored outcome includes
+  full-year copper AISC, C1 and Mlb production or Hemlo AISC and TCC under the completion rule. A scored outcome includes
   `operating_share` beside the unchanged source Claim. A later comparative cannot borrow this evidence.
   Unsupported guidance keys remain in scope; optional technical readings cannot block the guidance report.
   Every reader at a selected locator remains, including a conflicting quantity key. Registry syntax and
   document identity validation remain global.
-  - Supported transcription quantities are `guidance_<site>_production_koz`, `production_kt`,
+  - Supported transcription quantities are `guidance_<site>_production_koz`, `production_kt`, `production_mlb`,
     `aisc_usd_per_oz`, `aisc_usd_per_lb`, `tcc_usd_per_oz`, `c1_usd_per_lb`, `capex_usd_m`,
     `capex_sustaining_usd_m` and `capex_projects_usd_m`. Each requires an explicit
     full calendar year and matching unit/ownership basis. Cost bases additionally name
     `;<aisc|tcc|c1>=issuer-reported-per-sold-<oz|lb>`. The supported, agreed registered population is
     explicit; unsupported quantities are named, and absent historical guidance is not invented.
+    DESIGN (bd-bi9f.19). The `production_mlb` series requires the native site production line with
+    interpreted unit `Mlb`. A corrected kt line, a sales row or a 100% summary cannot fill it.
+    Annual scores retain both the printed outcome and the half-step rounding bounds in million lb.
     Capital rows require `usd_m` and the matching `;capex=issuer-reported-total`,
     `;capex=issuer-reported-minesite-sustaining` or `;capex=issuer-reported-projects` suffix. The shared
     `capex_definition` mapping selects original annual site rows for either metal, keeping the printed
