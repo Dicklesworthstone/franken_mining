@@ -691,6 +691,59 @@ fn draft_replay_requires_exact_filenames_and_regular_files() {
 }
 
 #[test]
+fn salted_workspace_blocks_previews_replay_and_outbound_copies_before_io() {
+    let head = "a".repeat(64);
+    let time = "--now 2030-01-01T00:00:00Z --uncertainty-ns 1";
+    let paths = "--journal ledger --output copy";
+    let auth = format!(
+        "--head {head} --release-key key --trust-host-clock --recipient-role sponsor --purpose review"
+    );
+    for marker in ["salted", "invalid"] {
+        let root = workspace();
+        std::fs::write(
+            root.join("review-packet.toml"),
+            format!("packet = \"{marker}\"\n"),
+        )
+        .unwrap();
+        for line in [
+            "assure public --synthetic".into(),
+            "assure public --synthetic --packets json".into(),
+            "assure public --issuer synthetic --packets md".into(),
+            "report public --synthetic".into(),
+            "assure challenges --synthetic".into(),
+            "assure replay missing.json --synthetic --challenges --packets json".into(),
+            format!(
+                "assure issue --synthetic {paths} {time} --expected-head {head} --key key --role sponsor --purpose review"
+            ),
+            format!(
+                "assure public --synthetic {paths} {auth} --code-revision {}",
+                "a".repeat(40)
+            ),
+            format!("reliance export source {paths} {time} --head {head}"),
+            format!("reliance reuse --artifact source {paths} --head {head} --trust-host-clock"),
+            format!("reliance reissue --artifact source {paths} {auth} --source-issuance {head}"),
+        ] {
+            let result = command(&root, &line.split_whitespace().collect::<Vec<_>>());
+            assert_eq!(result.exit_code, 7, "{line}: {}", result.to_json());
+            assert_eq!(result.refusal.unwrap().code, "FMINE-REF-301");
+            assert_eq!(result.payload_json, "null");
+            assert!(result.anchor_id.is_none() && result.certificate.is_none());
+        }
+        for name in ["target", "copy", "ledger"] {
+            assert!(!root.join(name).exists());
+        }
+    }
+    let root = workspace();
+    std::fs::write(root.join("review-packet.toml"), "packet = \"unsalted\"\n").unwrap();
+    let ok = command(
+        &root,
+        &["assure", "public", "--synthetic", "--packets", "md"],
+    );
+    assert_eq!(ok.exit_code, 0);
+    assert!(root.join("target/packets").is_dir());
+}
+
+#[test]
 fn packet_files_require_an_explicit_compatible_public_run() {
     let root = workspace();
     for line in [

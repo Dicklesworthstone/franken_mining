@@ -163,6 +163,9 @@ fn execute_selected(
         ),
         _ => return Envelope::usage_error(VERB, "unsupported assurance replay selection"),
     };
+    if let Err(refusal) = fmine_public::refuse_if_salted(root) {
+        return Envelope::refused(VERB, refusal, to_doctor());
+    }
     let saved_bytes = match read_report(&root.join(input)) {
         Ok(bytes) => bytes,
         Err(refusal) => return Envelope::refused(VERB, refusal, to_doctor()),

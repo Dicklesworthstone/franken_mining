@@ -1422,6 +1422,10 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     linked destination refuses (507). A write failure (506) may leave an incomplete set. Preserve it
     and retry in a fresh workspace. Packet drafts confer no authorization and cannot accompany
     `--output`, table or HTML appendix selection.
+    DESIGN (BD-357.S2, bd-j2a1). A salted or invalid workspace review marker refuses
+    public assurance and summary reports, challenge exports, replay, issuance, reissue and
+    artifact reuse (301), including explicit synthetic runs. Historical inspection and
+    withdrawal remain available. This check covers the selected workspace.
   - either assurance selector with `--output <new-path>` and the host-clock issuance options below: save and
     register the exact report artifact, returning a separate issuance receipt;
   - `assure issue`: owner-authorized issuance of a freshly verified public or explicitly synthetic assurance

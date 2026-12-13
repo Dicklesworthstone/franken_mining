@@ -273,6 +273,7 @@ fn executing_image_digest() -> Result<Digest32, Refusal> {
 }
 
 fn execute_payload(command: &Command, workspace: &Path) -> Result<String, Refusal> {
+    fmine_public::refuse_if_salted(workspace)?;
     match command {
         Command::Issue {
             issuer,

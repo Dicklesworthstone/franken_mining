@@ -3025,10 +3025,10 @@ fn load_public_summary(
     ),
     Refusal,
 > {
+    fmine_public::refuse_if_salted(root)?;
     let Some(name) = issuer else {
         return run_synthetic_assurance(&[]).map(|r| (r, None));
     };
-    fmine_public::refuse_if_salted(root)?;
     let mut profile = load_issuer_profile(root, name)?;
     if let Some(bound) = through {
         profile = profile.through(bound)?;
@@ -3369,8 +3369,8 @@ fn execute_command_with_counts(
             count_format,
         ),
         CliCommand::AssureSynthetic | CliCommand::AssurePacketFiles { issuer: None, .. } => {
-            match run_synthetic_assurance(&[]) {
-                Ok(mut report) => report_envelope_with_counts(
+            match load_public_summary(None, None, workspace_root) {
+                Ok((mut report, _)) => report_envelope_with_counts(
                     &mut report,
                     None,
                     None,

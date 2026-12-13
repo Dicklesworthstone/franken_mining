@@ -661,6 +661,14 @@ fn execute_with(
     clock: &dyn Fn() -> Result<i64, Refusal>,
     image: &Path,
 ) -> Result<String, Refusal> {
+    // DESIGN (BD-357.S2). Guard every outbound copy. Inspection and
+    // withdrawal must remain available even in an internal review workspace.
+    if matches!(
+        command.operation,
+        Operation::Issue { .. } | Operation::Reissue { .. } | Operation::Reuse { .. }
+    ) {
+        fmine_public::refuse_if_salted(root)?;
+    }
     let access = &command.access;
     let path = absolute(root, &access.journal);
     match &command.operation {
