@@ -10,10 +10,15 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use fmine_core::det::{exp, ln, sqrt};
+use fmine_core::rand::RngKey;
 use fmine_crs::CrsId;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_explore::model::CoverageConfidence;
 use fmine_explore::posterior_grid::SearchMode as GridSearchMode;
+use fmine_explore::three_part::{
+    GradeTonnageDeposit, ThreePartEndowmentSummary, UndiscoveredCountPmf, ks_two_sample_exact,
+    simulate_three_part_endowment,
+};
 use fmine_infer::ad::{LogDensity, Real};
 use fmine_infer::cox::{
     LaplaceConfig, MineralSystemsPrior, NodeObservation, ThinnedCoxModel,
@@ -36,6 +41,7 @@ use fmine_prospect::portfolio::{
 };
 use fmine_prospect::{UsdM, UsdPerOz};
 use fmine_registry::toml_subset::TomlDoc;
+use fmine_units::ExactQty;
 
 use crate::geotech::{
     SliceInput, default_next_actions, fmt_f64, invalid_input, load_worksheet, top_opt_f64,
@@ -45,16 +51,17 @@ use crate::{Envelope, json_string as js};
 
 pub(super) const VERB: &str = "explore portfolio";
 pub(super) const USAGE: &str =
-    "explore portfolio (--synthetic | --input <worksheet.toml>) [--sequential-voi]";
+    "explore portfolio (--synthetic [--sequential-voi] [--three-part] | --input <worksheet.toml>)";
 pub(super) const SCHEMA: &str = "fmine.explore-portfolio.v1";
 
-const NO_CLAIM: &str = "Evaluates public-basis Fourmile drill-portfolio tree-matroid optimization, thinned-Cox / MCMC diagnostic kernels, and optional adaptive sequential POMDP VOI only (no unreleased MNPI). Supplies no resource/reserve classification or execution authorization (INV-002).";
+const NO_CLAIM: &str = "Evaluates public-basis Fourmile drill-portfolio tree-matroid optimization, thinned-Cox / MCMC diagnostic kernels, optional adaptive sequential POMDP VOI, and optional USGS three-part N0 endowment simulations only (no unreleased MNPI). Supplies no resource/reserve classification or execution authorization (INV-002).";
 
-/// Parsed CLI options for `fmine explore portfolio` (`BD-9VSU`, `NB-23.4`).
+/// Parsed CLI options for `fmine explore portfolio` (`BD-9VSU`, `NB-23.4`, `BD-235`).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ExploreOptions {
     pub input: SliceInput,
     pub sequential_voi: bool,
+    pub three_part: bool,
 }
 
 pub(super) fn parse(words: &[String]) -> Result<ExploreOptions, String> {
@@ -66,6 +73,7 @@ pub(super) fn parse(words: &[String]) -> Result<ExploreOptions, String> {
     }
     let mut input: Option<SliceInput> = None;
     let mut sequential_voi = false;
+    let mut three_part = false;
     let mut i = 2usize;
     while i < words.len() {
         match words[i].as_str() {
@@ -94,6 +102,13 @@ pub(super) fn parse(words: &[String]) -> Result<ExploreOptions, String> {
                 sequential_voi = true;
                 i += 1;
             }
+            "--three-part" => {
+                if three_part {
+                    return Err(err());
+                }
+                three_part = true;
+                i += 1;
+            }
             _ => return Err(err()),
         }
     }
@@ -101,6 +116,7 @@ pub(super) fn parse(words: &[String]) -> Result<ExploreOptions, String> {
     Ok(ExploreOptions {
         input,
         sequential_voi,
+        three_part,
     })
 }
 
@@ -424,17 +440,101 @@ fn format_sequential_voi_json(cert: &SequentialVoiCertificate) -> String {
     )
 }
 
+fn run_synthetic_three_part(
+    seed_root: u64,
+) -> Result<(ThreePartEndowmentSummary, ExactQty), Refusal> {
+    let err = |e: fmine_explore::ExploreError| {
+        Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            format!("explore three-part: {e}"),
+        )
+    };
+    let q = |n: i128, d: i128| -> Result<ExactQty, Refusal> {
+        ExactQty::new(n, d).map_err(|e| {
+            Refusal::new(
+                RefusalCode::OutsidePhysicalDomain109,
+                format!("explore three-part exact ratio: {e}"),
+            )
+        })
+    };
+    let pmf = UndiscoveredCountPmf::from_usgs_mark3b_quantiles(1, 3, 6).map_err(err)?;
+    let gt_model = vec![
+        GradeTonnageDeposit {
+            deposit_id: "SYN-PORPH-01".to_string(),
+            tonnage_kt: ExactQty::from_integer(120_000),
+            grade_fraction: q(5, 1000)?,
+        },
+        GradeTonnageDeposit {
+            deposit_id: "SYN-PORPH-02".to_string(),
+            tonnage_kt: ExactQty::from_integer(250_000),
+            grade_fraction: q(6, 1000)?,
+        },
+        GradeTonnageDeposit {
+            deposit_id: "SYN-PORPH-03".to_string(),
+            tonnage_kt: ExactQty::from_integer(400_000),
+            grade_fraction: q(4, 1000)?,
+        },
+        GradeTonnageDeposit {
+            deposit_id: "SYN-PORPH-04".to_string(),
+            tonnage_kt: ExactQty::from_integer(180_000),
+            grade_fraction: q(7, 1000)?,
+        },
+    ];
+    let key1 = RngKey {
+        seed_root,
+        partition: 235,
+        domain: 1,
+        var_group: 1,
+        realization: 0,
+        brick: 0,
+    };
+    let key2 = RngKey {
+        realization: 1,
+        ..key1
+    };
+    let s1 = simulate_three_part_endowment("SYN-TRACT-N0-01", &pmf, &gt_model, 4_000, key1)
+        .map_err(err)?;
+    let s2 = simulate_three_part_endowment("SYN-TRACT-N0-01", &pmf, &gt_model, 4_000, key2)
+        .map_err(err)?;
+    let ks =
+        ks_two_sample_exact(&s1.sorted_metal_draws_kt, &s2.sorted_metal_draws_kt).map_err(err)?;
+    Ok((s1, ks))
+}
+
+fn format_three_part_json(s: &ThreePartEndowmentSummary, ks: ExactQty) -> String {
+    let ratio = |v: ExactQty| format!("{}/{}", v.num(), v.den());
+    format!(
+        "{{\"tract_id\":{},\"synthetic_fixture\":true,\"evidence_class\":\"modelled_uncalibrated\",\"calibrated\":false,\"n_draws\":{},\"p10_metal_kt\":{},\"p50_metal_kt\":{},\"p90_metal_kt\":{},\"empirical_mean_metal_kt\":{},\"analytical_mean_metal_kt\":{},\"empirical_zero_fraction\":{},\"replicate_ks_distance\":{},\"p50_metal_kt_exact\":{},\"analytical_mean_metal_kt_exact\":{},\"replicate_ks_exact\":{},\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
+        js(&s.tract_id),
+        s.n_draws,
+        fmt_f64(s.p10_metal_kt.to_f64()),
+        fmt_f64(s.p50_metal_kt.to_f64()),
+        fmt_f64(s.p90_metal_kt.to_f64()),
+        fmt_f64(s.empirical_mean_metal_kt.to_f64()),
+        fmt_f64(s.analytical_mean_metal_kt.to_f64()),
+        fmt_f64(s.empirical_zero_fraction.to_f64()),
+        fmt_f64(ks.to_f64()),
+        js(&ratio(s.p50_metal_kt)),
+        js(&ratio(s.analytical_mean_metal_kt)),
+        js(&ratio(ks)),
+    )
+}
+
 pub(super) fn execute(opts: &ExploreOptions, root: &Path) -> Envelope {
     match execute_inner(opts, root) {
         Ok(env) => env,
-        Err(r) => Envelope::refused(VERB, r, default_next_actions()),
+        Err(r) => {
+            let mut env = Envelope::refused(VERB, r, default_next_actions());
+            env.no_claim = Some(NO_CLAIM);
+            env
+        }
     }
 }
 
 fn execute_inner(opts: &ExploreOptions, root: &Path) -> Result<Envelope, Refusal> {
-    if matches!(opts.input, SliceInput::Worksheet(_)) && opts.sequential_voi {
+    if matches!(opts.input, SliceInput::Worksheet(_)) && (opts.sequential_voi || opts.three_part) {
         return Err(invalid_input(
-            "explore portfolio --sequential-voi requires --synthetic (never silently substitute synthetic 2D Cox grids into a worksheet run)",
+            "explore portfolio --sequential-voi and --three-part require --synthetic (never silently substitute synthetic grids or tracts into a worksheet run)",
         ));
     }
     let (mode, source_json, params) = match &opts.input {
@@ -568,9 +668,18 @@ fn execute_inner(opts: &ExploreOptions, root: &Path) -> Result<Envelope, Refusal
     let seq_voi_json = seq_voi_cert
         .as_ref()
         .map_or_else(|| "null".to_string(), format_sequential_voi_json);
+    let three_part_res = if opts.three_part {
+        Some(run_synthetic_three_part(params.seed_root)?)
+    } else {
+        None
+    };
+    let three_part_json = three_part_res.as_ref().map_or_else(
+        || "null".to_string(),
+        |(s, ks)| format_three_part_json(s, *ks),
+    );
 
     let payload = format!(
-        "{{\"schema\":{},\"mode\":{},\"evaluation_basis\":\"public\",\"source\":{source_json},\"infer_kernel\":{{\"sampler\":\"hmc_nuts_poisson_gamma\",\"hazard_intensity\":{},\"analytic_mean_hazard\":{},\"posterior_mean_hazard\":{},\"posterior_sd_hazard\":{},\"detection_probability\":{},\"posterior_detection_probability\":{},\"num_chains\":{},\"draws_per_chain\":{},\"total_divergences\":{},\"verdict\":{},\"split_rhat\":{split_rhat},\"bulk_ess\":{bulk_ess},\"tail_ess\":{tail_ess}}},\"portfolio\":{{\"budget_usd_m\":{},\"total_cost_usd_m\":{},\"expected_value_usd_m\":{},\"upper_bound_usd_m\":{},\"optimality_gap_usd_m\":{},\"optimality_gap_ratio\":{},\"lagrangian_dual_lambda\":{},\"submodularity_checks_run\":{},\"submodularity_verified\":{},\"activated_pad_count\":{},\"expected_value_by_feed\":{{{by_feed_json}}},\"certificate_digest\":{}}},\"refractory_split\":{{\"unconstrained_single_refractory_share\":{},\"binding_single_refractory_share\":{},\"portfolio_flipped_under_roaster_constraint\":{}}},\"sequential_voi\":{seq_voi_json},\"public_intercept_anchors\":[{anchors_json}]}}",
+        "{{\"schema\":{},\"mode\":{},\"evaluation_basis\":\"public\",\"source\":{source_json},\"infer_kernel\":{{\"sampler\":\"hmc_nuts_poisson_gamma\",\"hazard_intensity\":{},\"analytic_mean_hazard\":{},\"posterior_mean_hazard\":{},\"posterior_sd_hazard\":{},\"detection_probability\":{},\"posterior_detection_probability\":{},\"num_chains\":{},\"draws_per_chain\":{},\"total_divergences\":{},\"verdict\":{},\"split_rhat\":{split_rhat},\"bulk_ess\":{bulk_ess},\"tail_ess\":{tail_ess}}},\"portfolio\":{{\"budget_usd_m\":{},\"total_cost_usd_m\":{},\"expected_value_usd_m\":{},\"upper_bound_usd_m\":{},\"optimality_gap_usd_m\":{},\"optimality_gap_ratio\":{},\"lagrangian_dual_lambda\":{},\"submodularity_checks_run\":{},\"submodularity_verified\":{},\"activated_pad_count\":{},\"expected_value_by_feed\":{{{by_feed_json}}},\"certificate_digest\":{}}},\"refractory_split\":{{\"unconstrained_single_refractory_share\":{},\"binding_single_refractory_share\":{},\"portfolio_flipped_under_roaster_constraint\":{}}},\"sequential_voi\":{seq_voi_json},\"three_part\":{three_part_json},\"public_intercept_anchors\":[{anchors_json}]}}",
         js(SCHEMA),
         js(mode),
         fmt_f64(params.hazard_intensity),
@@ -610,8 +719,21 @@ fn execute_inner(opts: &ExploreOptions, root: &Path) -> Result<Envelope, Refusal
             fmt_f64(sv.uu_flip_margin_usd_m.value()),
         )
     });
+    let tp_md = three_part_res.as_ref().map_or_else(String::new, |(s, ks)| {
+        format!(
+            "- USGS Three-Part N0 (`{}`): `n = {}` draws | p10/p50/p90 `{}` / `{}` / `{}` kt | mean `{}` vs Wald `{}` kt | replicate KS `{}`\n",
+            s.tract_id,
+            s.n_draws,
+            fmt_f64(s.p10_metal_kt.to_f64()),
+            fmt_f64(s.p50_metal_kt.to_f64()),
+            fmt_f64(s.p90_metal_kt.to_f64()),
+            fmt_f64(s.empirical_mean_metal_kt.to_f64()),
+            fmt_f64(s.analytical_mean_metal_kt.to_f64()),
+            fmt_f64(ks.to_f64()),
+        )
+    });
     let md = format!(
-        "# Lodestar Exploration Portfolio (Public Basis)\n\n- Mode: `{mode}` | Budget: `${}M` | Total cost: `${}M`\n- Expected value: `${}M` (dual upper bound `${}M`, gap `{}`)\n- Submodularity verified: `{}` (`{}` checks)\n- Cox detection probability (`h = {}`): `{}` | MCMC verdict: `{diag_verdict}`\n- Roaster split flipped portfolio: `{}`\n{seq_md}- Certificate digest: `{cert_hex}`\n\n{NO_CLAIM}\n",
+        "# Lodestar Exploration Portfolio (Public Basis)\n\n- Mode: `{mode}` | Budget: `${}M` | Total cost: `${}M`\n- Expected value: `${}M` (dual upper bound `${}M`, gap `{}`)\n- Submodularity verified: `{}` (`{}` checks)\n- Cox detection probability (`h = {}`): `{}` | MCMC verdict: `{diag_verdict}`\n- Roaster split flipped portfolio: `{}`\n{seq_md}{tp_md}- Certificate digest: `{cert_hex}`\n\n{NO_CLAIM}\n",
         fmt_f64(cert.budget_usd_m.value()),
         fmt_f64(cert.total_cost_usd_m.value()),
         fmt_f64(cert.expected_value_usd_m.value()),
@@ -672,23 +794,45 @@ mod tests {
         assert!(base_env.payload_json.contains("\"sequential_voi\":null"));
         assert!(env.payload_json.contains("\"synthetic_fixture\":true"));
 
-        // Worksheet + --sequential-voi must refuse fail-closed rather than silently substituting synthetic 3x2 grid.
-        let ws_words: Vec<String> = [
-            "explore",
-            "portfolio",
-            "--input",
-            "site_exp.toml",
-            "--sequential-voi",
-        ]
-        .into_iter()
-        .map(String::from)
-        .collect();
-        let ws_opts = parse(&ws_words).expect("parse worksheet + sequential-voi");
-        let ws_env = execute(&ws_opts, Path::new("."));
-        assert_eq!(ws_env.status, "refused");
-        assert_eq!(
-            ws_env.refusal.as_ref().map(|r| r.code),
-            Some("FMINE-REF-105")
+        // Worksheet + --sequential-voi / --three-part must refuse fail-closed rather than substituting synthetic inputs.
+        for flag in ["--sequential-voi", "--three-part"] {
+            let ws_words: Vec<String> = ["explore", "portfolio", "--input", "site_exp.toml", flag]
+                .into_iter()
+                .map(String::from)
+                .collect();
+            let ws_opts = parse(&ws_words).expect("parse worksheet + synthetic-only flag");
+            let ws_env = execute(&ws_opts, Path::new("."));
+            assert_eq!(ws_env.status, "refused");
+            assert_eq!(
+                ws_env.refusal.as_ref().map(|r| r.code),
+                Some("FMINE-REF-105")
+            );
+            assert_eq!(ws_env.no_claim, Some(NO_CLAIM));
+        }
+
+        // Synthetic --three-part replays deterministically with exact rational ratios and INV-002 false.
+        let tp_words: Vec<String> = ["explore", "portfolio", "--synthetic", "--three-part"]
+            .into_iter()
+            .map(String::from)
+            .collect();
+        let tp_opts = parse(&tp_words).expect("parse --three-part");
+        assert!(tp_opts.three_part && !tp_opts.sequential_voi);
+        let tp1 = execute(&tp_opts, Path::new("."));
+        let tp2 = execute(&tp_opts, Path::new("."));
+        assert_eq!(tp1.status, "ok");
+        assert_eq!(tp1.payload_json, tp2.payload_json);
+        assert!(
+            tp1.payload_json
+                .contains("\"tract_id\":\"SYN-TRACT-N0-01\"")
+        );
+        assert!(
+            tp1.payload_json
+                .contains("\"analytical_mean_metal_kt_exact\":")
+        );
+        assert!(tp1.payload_json.contains("\"replicate_ks_distance\":"));
+        assert!(
+            tp1.payload_json
+                .contains("\"reserve_disclosure_claim\":false")
         );
     }
 }

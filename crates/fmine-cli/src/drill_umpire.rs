@@ -125,7 +125,7 @@ fn parse_finite_number(token: &str, key: &str) -> Result<f64, Refusal> {
     if val == 0.0 && nonzero_mantissa {
         return Err(invalid(format!("{key} underflowed to zero from '{token}'")));
     }
-    Ok(val)
+    Ok(if val == 0.0 { 0.0 } else { val })
 }
 
 fn parse_assay_value(token: &str, key: &str) -> Result<AssayValue, Refusal> {
@@ -150,6 +150,11 @@ fn parse_assay_value(token: &str, key: &str) -> Result<AssayValue, Refusal> {
             limit: Qty::new(lim),
         })
     } else {
+        if token.starts_with('-') {
+            return Err(invalid(format!(
+                "{key} mass fraction cannot be negative, got '{token}'"
+            )));
+        }
         let mf = parse_finite_number(token, key)?;
         if !(0.0..=1.0).contains(&mf) {
             return Err(invalid(format!(
@@ -409,12 +414,22 @@ fn synthetic_declaration() -> UmpireDeclaration {
     }
 }
 
-fn digest_report(rep: &UmpireBiasReport, source_sha: Option<&str>) -> String {
+fn digest_report(
+    rep: &UmpireBiasReport,
+    decl: &UmpireDeclaration,
+    source_sha: Option<&str>,
+) -> String {
     let mut enc = Encoder::new_frame(*b"UMPR", 1);
     enc.put_str(&rep.primary_lab);
     enc.put_str(&rep.umpire_lab);
     enc.put_str(&rep.analyte);
     enc.put_str(&rep.grade_band);
+    enc.put_str(&decl.evidence_lane);
+    enc.put_str(&decl.omitted_uncertainty);
+    if let Some(first) = decl.pairs.first() {
+        enc.put_str(first.primary_method.code());
+        enc.put_str(first.umpire_method.code());
+    }
     enc.put_str(source_sha.unwrap_or("synthetic"));
     enc.put_u64(rep.input_pairs as u64);
     enc.put_u64(rep.valid_pairs as u64);
@@ -423,22 +438,28 @@ fn digest_report(rep: &UmpireBiasReport, source_sha: Option<&str>) -> String {
     enc.put_u64(canon_bits(rep.rma.rma_slope.value()));
     enc.put_u64(canon_bits(rep.rma.rma_slope_ci_low.value()));
     enc.put_u64(canon_bits(rep.rma.rma_slope_ci_high.value()));
+    enc.put_u8(u8::from(rep.rma.rma_slope_excludes_unity));
     enc.put_u64(canon_bits(rep.rma.rma_intercept.value()));
     enc.put_u64(canon_bits(rep.rma.rma_intercept_ci_low.value()));
     enc.put_u64(canon_bits(rep.rma.rma_intercept_ci_high.value()));
+    enc.put_u8(u8::from(rep.rma.rma_intercept_excludes_zero));
     enc.put_u64(canon_bits(rep.rma.ols_slope.value()));
     enc.put_u64(canon_bits(rep.rma.ols_intercept.value()));
     enc.put_u64(canon_bits(rep.hierarchical.pooled_bias_re.value()));
     enc.put_u64(canon_bits(rep.hierarchical.bias_ci_low.value()));
     enc.put_u64(canon_bits(rep.hierarchical.bias_ci_high.value()));
+    enc.put_u8(u8::from(rep.hierarchical.bias_excludes_zero));
     enc.put_u64(canon_bits(rep.hierarchical.between_batch_tau_sq.value()));
     enc.put_u64(canon_bits(
         rep.hierarchical.heterogeneity_i_squared_pct.value(),
     ));
+    enc.put_u8(u8::from(rep.hierarchical.within_variance_pooled));
     enc.put_u64(rep.hierarchical.batches.len() as u64);
     for b in &rep.hierarchical.batches {
         enc.put_str(&b.batch_id);
         enc.put_u64(b.n_pairs as u64);
+        enc.put_u64(canon_bits(b.raw_mean_diff.value()));
+        enc.put_u64(canon_bits(b.shrinkage_weight.value()));
         enc.put_u64(canon_bits(b.posterior_mean_diff.value()));
         enc.put_u64(canon_bits(b.posterior_sd.value()));
     }
@@ -480,7 +501,7 @@ pub fn execute(input: &SliceInput, root: &Path) -> Envelope {
         Ok(r) => r,
         Err(e) => return refused(e.to_refusal()),
     };
-    let digest_hex = digest_report(&rep, source_sha.as_deref());
+    let digest_hex = digest_report(&rep, &decl, source_sha.as_deref());
 
     let batches_json = rep
         .hierarchical
@@ -655,10 +676,14 @@ mod tests {
             .to_refusal();
         assert_eq!(err.code, RefusalCode::BasisMismatch105.as_str());
 
-        // Duplicate sample_id in worksheet must refuse FMINE-REF-208.
+        // Duplicate sample_id and negative-zero assay tokens must refuse FMINE-REF-208.
         let dup_sid = bad_methods.replace("sample_id = \"S2\"", "sample_id = \"S1\"");
         let err_dup = parse_worksheet(&dup_sid).expect_err("duplicate sample_id must refuse");
         assert_eq!(err_dup.code, RefusalCode::SourceCellUnusable208.as_str());
+
+        let neg_zero = bad_methods.replace("primary = \"0.000001\"", "primary = \"-0.0\"");
+        let err_nz = parse_worksheet(&neg_zero).expect_err("-0.0 mass fraction must refuse");
+        assert_eq!(err_nz.code, RefusalCode::SourceCellUnusable208.as_str());
 
         // Checked-in source-bound worksheet replay & missing-file refusal with NO_CLAIM.
         let ws_root = Path::new(env!("CARGO_MANIFEST_DIR"))

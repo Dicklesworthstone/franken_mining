@@ -254,13 +254,13 @@ pub enum CliCommand {
     /// Highwall TARP stream, LEM/GLE, and 3D S2 stereographic kinematic evaluation (`BD-9VSU`, `NB-23.1`).
     GeotechTarp(geotech::GeotechOptions),
     /// Freeboard GISTM evidence matrix & B-bar rate-of-rise TARP (`BD-9VSU`).
-    TailingsGistm(geotech::SliceInput),
+    TailingsGistm(tailings::TailingsOptions),
     /// Muster pseudonymous shift-roster feasibility, MUE CCV & optional DiD/EB productivity (`BD-9VSU`, `NB-23.3`).
     WorkforceRoster(workforce::WorkforceOptions),
     /// Headframe GMG time usage, queue bounds, load-and-haul DES & optional ventilation/depletion (`BD-9VSU`, `NB-23.2`).
     OpsHaul(ops::OpsHaulOptions),
     /// Headframe Kuz-Ram/Swebrec fragmentation and PPV charge-limit model (`BD-9VSU`).
-    OpsBlast(geotech::SliceInput),
+    OpsBlast(ops::OpsBlastOptions),
     /// Pushback Four Corners roaster, PV Float+POX cost, and stochastic LOM (`BD-9VSU`).
     PlanRefractory(geotech::SliceInput),
     /// Strata ordinary kriging & sealed geomaterial corpus (`BD-9VSU`, `NB-21.1`).

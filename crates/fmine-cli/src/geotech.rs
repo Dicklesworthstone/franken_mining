@@ -29,7 +29,7 @@ use fmine_units::Qty;
 use crate::{Envelope, NextAction, ROBOT_DOCS_WHY, json_string as js, worksheet_input};
 
 pub(super) const VERB: &str = "geotech tarp";
-pub(super) const USAGE: &str = "geotech tarp (--synthetic | --input <worksheet.toml>) [--gle-method spencer|morgenstern-price] [--stereonet-samples <n>]";
+pub(super) const USAGE: &str = "geotech tarp (--synthetic [--stereonet-samples <n>] | --input <worksheet.toml>) [--gle-method spencer|morgenstern-price]";
 pub(super) const SCHEMA: &str = "fmine.geotech-tarp.v1";
 pub(super) const MAX_WORKSHEET_BYTES: u64 = 131_072;
 
@@ -734,13 +734,15 @@ fn parse_worksheet(
 
 pub(super) fn execute(opts: &GeotechOptions, root: &Path) -> Envelope {
     if matches!(opts.input, SliceInput::Worksheet(_)) && opts.stereonet_samples.is_some() {
-        return Envelope::refused(
+        let mut env = Envelope::refused(
             VERB,
             invalid_input(
                 "geotech tarp --stereonet-samples requires --synthetic (never silently substitute synthetic joint sets into a worksheet run)",
             ),
             default_next_actions(),
         );
+        env.no_claim = Some(NO_CLAIM);
+        return env;
     }
     let (mode, source_json, tarp_in, lem_in) = match &opts.input {
         SliceInput::Synthetic => {

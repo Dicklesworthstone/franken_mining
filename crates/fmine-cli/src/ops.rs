@@ -10,6 +10,11 @@ use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use fmine_blast::fragmentation::{KuzRamInput, SwebrecInput, evaluate_kuz_ram, evaluate_swebrec};
+use fmine_blast::movement::{BlastMovementValueInput, evaluate_gb18_blast_movement_value};
+use fmine_blast::mwd::{
+    DevelopmentRoundInput, MwdHardnessInput, evaluate_development_round,
+    evaluate_mwd_hardness_proxy,
+};
 use fmine_blast::vibration::{
     ChargeLimitInput, PpvObservation, PpvSiteLawInput, evaluate_charge_delay_limit,
     fit_ppv_site_law,
@@ -42,18 +47,19 @@ use crate::{Envelope, json_string as js};
 
 pub(super) const HAUL_VERB: &str = "ops haul";
 pub(super) const HAUL_USAGE: &str =
-    "ops haul (--synthetic | --input <worksheet.toml>) [--ventilation] [--depletion]";
+    "ops haul (--synthetic [--ventilation] [--depletion] | --input <worksheet.toml>)";
 pub(super) const HAUL_SCHEMA: &str = "fmine.ops-haul.v1";
 
 pub(super) const BLAST_VERB: &str = "ops blast";
-pub(super) const BLAST_USAGE: &str = "ops blast (--synthetic | --input <worksheet.toml>)";
+pub(super) const BLAST_USAGE: &str =
+    "ops blast (--synthetic [--movement] [--mwd] | --input <worksheet.toml>)";
 pub(super) const BLAST_SCHEMA: &str = "fmine.ops-blast.v1";
 
 pub(super) const PLAN_VERB: &str = "plan refractory";
 pub(super) const PLAN_USAGE: &str = "plan refractory (--synthetic | --input <worksheet.toml>)";
 pub(super) const PLAN_SCHEMA: &str = "fmine.plan-refractory.v1";
 
-const NO_CLAIM_OPS: &str = "Evaluates declared synthetic or worksheet Headframe operational, Atkinson ventilation, and 3D LiDAR/CMS volcert solid-depletion models only. Supplies no dispatch or OT fan/regulator command, zone clearance, reserve disclosure, geotechnical signoff, execution authorization, or regulatory compliance claim (INV-002, INV-011).";
+const NO_CLAIM_OPS: &str = "Evaluates declared synthetic or worksheet Headframe operational, Atkinson ventilation, 3D LiDAR/CMS volcert solid-depletion, and drill-and-blast fragmentation/movement/MWD models only. Supplies no dispatch or OT fan/regulator command, zone clearance, reserve disclosure, geotechnical signoff, execution authorization, or regulatory compliance claim (INV-002, INV-011).";
 const NO_CLAIM_PLAN: &str = "Evaluates declared synthetic or worksheet refractory recovery, flotation/POX cost, and stochastic LOM comparisons only. Supplies no mineral reserve disclosure, execution authorization, or regulatory compliance claim (INV-002).";
 
 /// Parsed options for `fmine ops haul` (`BD-9VSU`, `NB-23.2`).
@@ -120,8 +126,68 @@ pub(super) fn parse_haul(words: &[String]) -> Result<OpsHaulOptions, String> {
     })
 }
 
-pub(super) fn parse_blast(words: &[String]) -> Result<SliceInput, String> {
-    parse_slice_args(words, "ops", "blast", BLAST_USAGE)
+/// Parsed options for `fmine ops blast` (`BD-9VSU`, `GB-18`, plan §16.3).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpsBlastOptions {
+    pub input: SliceInput,
+    pub include_movement: bool,
+    pub include_mwd: bool,
+}
+
+pub(super) fn parse_blast(words: &[String]) -> Result<OpsBlastOptions, String> {
+    let err = || format!("expected 'fmine {BLAST_USAGE}'");
+    if words.first().map(String::as_str) != Some("ops")
+        || words.get(1).map(String::as_str) != Some("blast")
+    {
+        return Err(err());
+    }
+    let mut input: Option<SliceInput> = None;
+    let mut include_movement = false;
+    let mut include_mwd = false;
+    let mut i = 2usize;
+    while i < words.len() {
+        match words[i].as_str() {
+            "--synthetic" => {
+                if input.is_some() {
+                    return Err(err());
+                }
+                input = Some(SliceInput::Synthetic);
+                i += 1;
+            }
+            "--input" => {
+                if input.is_some() {
+                    return Err(err());
+                }
+                let path = words.get(i + 1).ok_or_else(err)?;
+                if path.trim().is_empty() || path.starts_with("--") {
+                    return Err(err());
+                }
+                input = Some(SliceInput::Worksheet(PathBuf::from(path)));
+                i += 2;
+            }
+            "--movement" => {
+                if include_movement {
+                    return Err(err());
+                }
+                include_movement = true;
+                i += 1;
+            }
+            "--mwd" => {
+                if include_mwd {
+                    return Err(err());
+                }
+                include_mwd = true;
+                i += 1;
+            }
+            _ => return Err(err()),
+        }
+    }
+    let input = input.ok_or_else(err)?;
+    Ok(OpsBlastOptions {
+        input,
+        include_movement,
+        include_mwd,
+    })
 }
 
 pub(super) fn parse_plan(words: &[String]) -> Result<SliceInput, String> {
@@ -392,13 +458,15 @@ pub(super) fn execute_haul(opts: &OpsHaulOptions, root: &Path) -> Envelope {
     if matches!(opts.input, SliceInput::Worksheet(_))
         && (opts.include_ventilation || opts.include_depletion)
     {
-        return Envelope::refused(
+        let mut env = Envelope::refused(
             HAUL_VERB,
             invalid_input(
                 "ops haul --ventilation and --depletion require --synthetic (never silently substitute synthetic fixtures into a worksheet run)",
             ),
             default_next_actions(),
         );
+        env.no_claim = Some(NO_CLAIM_OPS);
+        return env;
     }
     let (mode, source_json, gmg_in, fleet_in) = match &opts.input {
         SliceInput::Synthetic => {
@@ -639,8 +707,64 @@ fn parse_blast_worksheet(doc: &TomlDoc) -> Result<BlastInputs, Refusal> {
     })
 }
 
-pub(super) fn execute_blast(input: &SliceInput, root: &Path) -> Envelope {
-    let (mode, source_json, bi) = match input {
+fn synthetic_blast_movement(domain_id: &str) -> BlastMovementValueInput {
+    BlastMovementValueInput {
+        blast_id: format!("{domain_id}-BMM-01"),
+        ore_width_m: Qty::new(15.0),
+        strike_length_m: Qty::new(60.0),
+        bench_height_m: Qty::new(12.0),
+        dry_density_t_per_m3: Qty::new(2.70),
+        horizontal_movement_m: Qty::new(3.0),
+        ore_grade_gpt: Qty::new(2.8),
+        waste_grade_gpt: Qty::new(0.15),
+        metallurgical_recovery: Qty::new(0.88),
+        metal_price_usd_per_oz: Qty::new(2400.0),
+        processing_cost_usd_per_t: Qty::new(28.0),
+        shift_recoverable_fraction: Qty::new(0.70),
+        monitoring_cost_usd: Qty::new(6_500.0),
+    }
+}
+
+fn synthetic_blast_mwd(domain_id: &str) -> (MwdHardnessInput, DevelopmentRoundInput) {
+    let hardness = MwdHardnessInput {
+        blasthole_id: format!("{domain_id}-BH-014"),
+        rig_id: "RIG-PV271-02".to_string(),
+        bit_type: "TRICONE-229MM".to_string(),
+        bit_diameter_mm: Qty::new(229.0),
+        pulldown_force_kn: Qty::new(240.0),
+        rotary_rpm: Qty::new(85.0),
+        rotary_torque_knm: Qty::new(12.5),
+        penetration_rate_m_per_min: Qty::new(0.55),
+        sed_to_ucs_slope: Qty::new(0.35),
+        rig_bit_bias_mpa: Qty::new(-4.5),
+        card_calibrated: false,
+    };
+    let round = DevelopmentRoundInput {
+        heading_id: format!("{domain_id}-HDG-420"),
+        round_id: "RND-2026-108".to_string(),
+        drilled_hole_depth_m: Qty::new(4.2),
+        surveyed_advance_m: Qty::new(3.95),
+        design_profile_area_m2: Qty::new(25.0),
+        scanned_profile_area_m2: Qty::new(27.0),
+        max_allowed_overbreak_fraction: Qty::new(0.10),
+    };
+    (hardness, round)
+}
+
+pub(super) fn execute_blast(opts: &OpsBlastOptions, root: &Path) -> Envelope {
+    if matches!(opts.input, SliceInput::Worksheet(_)) && (opts.include_movement || opts.include_mwd)
+    {
+        let mut env = Envelope::refused(
+            BLAST_VERB,
+            invalid_input(
+                "ops blast --movement and --mwd require --synthetic (never silently substitute synthetic fixtures into a worksheet run)",
+            ),
+            default_next_actions(),
+        );
+        env.no_claim = Some(NO_CLAIM_OPS);
+        return env;
+    }
+    let (mode, source_json, bi) = match &opts.input {
         SliceInput::Synthetic => ("synthetic", "null".to_string(), synthetic_blast()),
         SliceInput::Worksheet(path) => {
             match load_worksheet(root, path, "ops blast worksheet", BLAST_SCHEMA)
@@ -682,6 +806,28 @@ pub(super) fn execute_blast(input: &SliceInput, root: &Path) -> Envelope {
         Ok(r) => r,
         Err(r) => return Envelope::refused(BLAST_VERB, r, default_next_actions()),
     };
+    let mov = if opts.include_movement {
+        match evaluate_gb18_blast_movement_value(&synthetic_blast_movement(&kr.domain_id)) {
+            Ok(r) => Some(r),
+            Err(r) => return Envelope::refused(BLAST_VERB, r, default_next_actions()),
+        }
+    } else {
+        None
+    };
+    let mwd = if opts.include_mwd {
+        let (h_in, r_in) = synthetic_blast_mwd(&kr.domain_id);
+        let h = match evaluate_mwd_hardness_proxy(&h_in) {
+            Ok(v) => v,
+            Err(r) => return Envelope::refused(BLAST_VERB, r, default_next_actions()),
+        };
+        let d = match evaluate_development_round(&r_in) {
+            Ok(v) => v,
+            Err(r) => return Envelope::refused(BLAST_VERB, r, default_next_actions()),
+        };
+        Some((h, d))
+    } else {
+        None
+    };
 
     let curve_json = sw
         .passing_curve
@@ -695,8 +841,53 @@ pub(super) fn execute_blast(input: &SliceInput, root: &Path) -> Envelope {
         })
         .collect::<Vec<_>>()
         .join(",");
+    let mov_json = match &mov {
+        Some(m) => format!(
+            "{{\"blast_id\":{},\"synthetic_fixture\":true,\"evidence_class\":\"modelled_uncalibrated\",\"ore_zone_tonnes\":{},\"misallocated_tonnes_per_side\":{},\"movement_to_width_ratio\":{},\"lost_ore_contained_oz\":{},\"ore_loss_net_usd\":{},\"waste_dilution_net_usd\":{},\"total_unshifted_leak_usd\":{},\"shift_recoverable_value_usd\":{},\"irrecoverable_mixing_loss_usd\":{},\"net_bmm_value_usd\":{},\"bmm_roi_multiple\":{},\"reserve_disclosure_claim\":false,\"execution_authorized\":{},\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":{},\"digest_hex\":{}}}",
+            js(&m.blast_id),
+            fmt_f64(m.ore_zone_tonnes.value()),
+            fmt_f64(m.misallocated_tonnes_per_side.value()),
+            fmt_f64(m.movement_to_width_ratio.value()),
+            fmt_f64(m.lost_ore_contained_oz.value()),
+            fmt_f64(m.ore_loss_net_usd.value()),
+            fmt_f64(m.waste_dilution_net_usd.value()),
+            fmt_f64(m.total_unshifted_leak_usd.value()),
+            fmt_f64(m.shift_recoverable_value_usd.value()),
+            fmt_f64(m.irrecoverable_mixing_loss_usd.value()),
+            fmt_f64(m.net_bmm_value_usd.value()),
+            fmt_f64(m.bmm_roi_multiple.value()),
+            m.execution_authorized,
+            m.regulatory_compliance_claim,
+            js(&m.digest_hex),
+        ),
+        None => "null".to_string(),
+    };
+    let mwd_json = match &mwd {
+        Some((h, d)) => format!(
+            "{{\"synthetic_fixture\":true,\"hardness_proxy\":{{\"blasthole_id\":{},\"rig_id\":{},\"bit_type\":{},\"bit_area_m2\":{},\"thrust_sed_mpa\":{},\"rotary_sed_mpa\":{},\"total_sed_mpa\":{},\"ucs_proxy_mpa\":{},\"evidence_class\":{},\"reserve_disclosure_claim\":false,\"execution_authorized\":{},\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":{}}},\"development_round\":{{\"heading_id\":{},\"round_id\":{},\"pull_fraction\":{},\"profile_deviation_fraction\":{},\"overbreak_exceeds_policy\":{},\"reserve_disclosure_claim\":false,\"execution_authorized\":{},\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":{}}}}}",
+            js(&h.blasthole_id),
+            js(&h.rig_id),
+            js(&h.bit_type),
+            fmt_f64(h.bit_area_m2.value()),
+            fmt_f64(h.thrust_sed_mpa.value()),
+            fmt_f64(h.rotary_sed_mpa.value()),
+            fmt_f64(h.total_sed_mpa.value()),
+            fmt_f64(h.ucs_proxy_mpa.value()),
+            js(evidence_class_str(h.evidence_class)),
+            h.execution_authorized,
+            h.regulatory_compliance_claim,
+            js(&d.heading_id),
+            js(&d.round_id),
+            fmt_f64(d.pull_fraction.value()),
+            fmt_f64(d.profile_deviation_fraction.value()),
+            d.overbreak_exceeds_policy,
+            d.execution_authorized,
+            d.regulatory_compliance_claim,
+        ),
+        None => "null".to_string(),
+    };
     let payload = format!(
-        "{{\"schema\":{},{},\"mode\":{},\"source\":{source_json},\"kuz_ram\":{{\"domain_id\":{},\"x50_cm\":{},\"x50_mm\":{},\"uniformity_index_n\":{},\"evidence_class\":{},\"digest_hex\":{}}},\"swebrec\":{{\"p20_mm\":{},\"p50_mm\":{},\"p80_mm\":{},\"passing_curve\":[{curve_json}],\"digest_hex\":{}}},\"ppv_site_law\":{{\"monitor_id\":{},\"sample_count\":{},\"site_constant_k\":{},\"attenuation_beta\":{},\"log_residual_sd\":{},\"r_squared_log\":{}}},\"charge_limit\":{{\"receptor_id\":{},\"policy_standard_label\":{},\"max_charge_per_delay_kg\":{},\"predicted_median_ppv_mm_per_s\":{},\"predicted_upper_ppv_mm_per_s\":{}}}}}",
+        "{{\"schema\":{},{},\"mode\":{},\"source\":{source_json},\"kuz_ram\":{{\"domain_id\":{},\"x50_cm\":{},\"x50_mm\":{},\"uniformity_index_n\":{},\"evidence_class\":{},\"digest_hex\":{}}},\"swebrec\":{{\"p20_mm\":{},\"p50_mm\":{},\"p80_mm\":{},\"passing_curve\":[{curve_json}],\"digest_hex\":{}}},\"ppv_site_law\":{{\"monitor_id\":{},\"sample_count\":{},\"site_constant_k\":{},\"attenuation_beta\":{},\"log_residual_sd\":{},\"r_squared_log\":{}}},\"charge_limit\":{{\"receptor_id\":{},\"policy_standard_label\":{},\"max_charge_per_delay_kg\":{},\"predicted_median_ppv_mm_per_s\":{},\"predicted_upper_ppv_mm_per_s\":{}}},\"movement\":{mov_json},\"mwd\":{mwd_json}}}",
         js(BLAST_SCHEMA),
         crate::authority_fields_json(),
         js(mode),
@@ -722,8 +913,8 @@ pub(super) fn execute_blast(input: &SliceInput, root: &Path) -> Envelope {
         fmt_f64(charge.predicted_median_ppv_at_max_charge_mm_per_s.value()),
         fmt_f64(charge.predicted_upper_ppv_at_max_charge_mm_per_s.value()),
     );
-    let md = format!(
-        "# Drill & Blast Fragmentation / PPV (`{}`)\n\n- Mode: `{mode}`\n- Kuz-Ram `x50`: `{} mm` (`n = {}`)\n- Swebrec P20/P50/P80: `{}` / `{}` / `{} mm`\n- PPV receptor `{}` max charge/delay: `{} kg` (digest `{}`)\n\n{NO_CLAIM_OPS}\n",
+    let mut md = format!(
+        "# Drill & Blast Fragmentation / PPV (`{}`)\n\n- Mode: `{mode}`\n- Kuz-Ram `x50`: `{} mm` (`n = {}`)\n- Swebrec P20/P50/P80: `{}` / `{}` / `{} mm`\n- PPV receptor `{}` max charge/delay: `{} kg` (digest `{}`)\n",
         kr.domain_id,
         fmt_f64(kr.x50_mm.value()),
         fmt_f64(kr.uniformity_index_n.value()),
@@ -734,6 +925,30 @@ pub(super) fn execute_blast(input: &SliceInput, root: &Path) -> Envelope {
         fmt_f64(charge.max_charge_per_delay_kg.value()),
         kr.digest_hex,
     );
+    if let Some(m) = &mov {
+        let _ = writeln!(
+            md,
+            "- GB-18 blast movement (`{}`): shift-recoverable `${}`, net BMM value `${}`, ROI `{}x` (digest `{}`)",
+            m.blast_id,
+            fmt_f64(m.shift_recoverable_value_usd.value()),
+            fmt_f64(m.net_bmm_value_usd.value()),
+            fmt_f64(m.bmm_roi_multiple.value()),
+            m.digest_hex,
+        );
+    }
+    if let Some((h, d)) = &mwd {
+        let _ = writeln!(
+            md,
+            "- MWD hardness (`{}`): SED `{} MPa` -> UCS proxy `{} MPa` | UG round `{}` pull `{}` / dev `{}`",
+            h.blasthole_id,
+            fmt_f64(h.total_sed_mpa.value()),
+            fmt_f64(h.ucs_proxy_mpa.value()),
+            d.round_id,
+            fmt_f64(d.pull_fraction.value()),
+            fmt_f64(d.profile_deviation_fraction.value()),
+        );
+    }
+    let _ = writeln!(md, "\n{NO_CLAIM_OPS}");
     let mut env = Envelope::ok(BLAST_VERB, payload, default_next_actions());
     env.certificate = Some(kr.digest_hex);
     env.no_claim = Some(NO_CLAIM_OPS);
@@ -1032,5 +1247,43 @@ mod tests {
                 .payload_json
                 .contains("\"overbreak_dilution_hi_m3\":")
         );
+    }
+
+    #[test]
+    fn parse_blast_handles_movement_and_mwd_flags_strictly() {
+        let base = parse_blast(&s(&["ops", "blast", "--synthetic"])).expect("base blast");
+        assert!(!base.include_movement && !base.include_mwd);
+        let b_env = execute_blast(&base, Path::new("."));
+        assert_eq!(b_env.status, "ok");
+        assert!(b_env.payload_json.contains("\"movement\":null"));
+        assert!(b_env.payload_json.contains("\"mwd\":null"));
+
+        let both =
+            parse_blast(&s(&["ops", "blast", "--mwd", "--synthetic", "--movement"])).expect("both");
+        assert!(both.include_movement && both.include_mwd);
+        assert!(parse_blast(&s(&["ops", "blast", "--synthetic", "--mwd", "--mwd"])).is_err());
+        assert!(parse_blast(&s(&["ops", "blast", "--movement"])).is_err());
+
+        let e1 = execute_blast(&both, Path::new("."));
+        let e2 = execute_blast(&both, Path::new("."));
+        assert_eq!(e1.status, "ok");
+        assert_eq!(e1.payload_json, e2.payload_json);
+        assert!(e1.payload_json.contains("\"bmm_roi_multiple\":"));
+        assert!(e1.payload_json.contains("\"ucs_proxy_mpa\":"));
+        assert!(e1.payload_json.contains("\"pull_fraction\":"));
+        assert!(e1.payload_json.contains("\"synthetic_fixture\":true"));
+        assert!(e1.payload_json.contains("\"execution_authorized\":false"));
+
+        for flag in ["--movement", "--mwd"] {
+            let ws_flag =
+                parse_blast(&s(&["ops", "blast", "--input", "site_blast.toml", flag])).expect("ws");
+            let ref_env = execute_blast(&ws_flag, Path::new("."));
+            assert_eq!(ref_env.status, "refused");
+            assert_eq!(
+                ref_env.refusal.as_ref().map(|r| r.code),
+                Some("FMINE-REF-105")
+            );
+            assert_eq!(ref_env.no_claim, Some(NO_CLAIM_OPS));
+        }
     }
 }

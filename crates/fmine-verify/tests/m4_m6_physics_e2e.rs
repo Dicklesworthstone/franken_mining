@@ -1402,20 +1402,120 @@ fn e2e_5_lodestar_cox_to_pomdp_voi_ns09_nw_certificate_live_cli_and_mcp_parity()
         docs_raw.contains("--gle-method"),
         "robot-docs must advertise --gle-method"
     );
+    for flag in [
+        "--movement",
+        "--mwd",
+        "--water",
+        "--closure",
+        "--three-part",
+    ] {
+        assert!(docs_raw.contains(flag), "robot-docs must advertise {flag}");
+    }
+
+    // Live CLI negative-control refusal: worksheet + synthetic-only flag refuses FMINE-REF-105.
+    let (_, ref_env, ref_code) = run_cli_json(
+        &root,
+        &["ops", "haul", "--input", "site.toml", "--ventilation"],
+    );
+    assert_ne!(ref_code, 0);
+    assert_eq!(
+        ref_env
+            .get("refusal")
+            .and_then(|r| r.get("code"))
+            .and_then(JsonValue::as_str),
+        Some("FMINE-REF-105")
+    );
+
+    // Live CLI E2E: ops blast --synthetic --movement --mwd (100% fmine-blast wired + INV-002).
+    let (br1, b_env, b_code1) = run_cli_json(
+        &root,
+        &["ops", "blast", "--synthetic", "--movement", "--mwd"],
+    );
+    let (br2, _, b_code2) = run_cli_json(
+        &root,
+        &["ops", "blast", "--synthetic", "--movement", "--mwd"],
+    );
+    assert_eq!(b_code1, 0);
+    assert_eq!(b_code2, 0);
+    assert_eq!(
+        br1, br2,
+        "ops blast --movement --mwd replay must be byte-identical"
+    );
+    let b_payload = b_env.get("payload").expect("ops blast payload");
+    assert_nested_inv002_false(b_payload, "ops.blast.movement_mwd");
+    assert!(
+        json_as_f64(
+            b_payload
+                .get("movement")
+                .and_then(|m| m.get("net_bmm_value_usd"))
+                .expect("net_bmm_value_usd")
+        )
+        .is_some_and(|v| v > 0.0)
+    );
+    assert!(
+        json_as_f64(
+            b_payload
+                .get("mwd")
+                .and_then(|m| m.get("hardness_proxy"))
+                .and_then(|h| h.get("ucs_proxy_mpa"))
+                .expect("ucs_proxy_mpa")
+        )
+        .is_some_and(|v| v > 0.0)
+    );
+
+    // Live CLI E2E: tailings gistm --synthetic --water --closure (Freeboard water/closure/runway + INV-002).
+    let (tr1, t_env, t_code1) = run_cli_json(
+        &root,
+        &["tailings", "gistm", "--synthetic", "--water", "--closure"],
+    );
+    let (tr2, _, t_code2) = run_cli_json(
+        &root,
+        &["tailings", "gistm", "--synthetic", "--water", "--closure"],
+    );
+    assert_eq!(t_code1, 0);
+    assert_eq!(t_code2, 0);
+    assert_eq!(
+        tr1, tr2,
+        "tailings gistm --water --closure replay must be byte-identical"
+    );
+    let t_payload = t_env.get("payload").expect("tailings gistm payload");
+    assert_nested_inv002_false(t_payload, "tailings.gistm.water_closure");
+    assert!(
+        json_as_f64(
+            t_payload
+                .get("closure")
+                .and_then(|c| c.get("runway"))
+                .and_then(|r| r.get("runway_years"))
+                .expect("runway_years")
+        )
+        .is_some_and(|v| v > 0.0)
+    );
 
     let (raw1, env1, code1) = run_cli_json(
         &root,
-        &["explore", "portfolio", "--synthetic", "--sequential-voi"],
+        &[
+            "explore",
+            "portfolio",
+            "--synthetic",
+            "--sequential-voi",
+            "--three-part",
+        ],
     );
     let (raw2, _, code2) = run_cli_json(
         &root,
-        &["explore", "portfolio", "--synthetic", "--sequential-voi"],
+        &[
+            "explore",
+            "portfolio",
+            "--synthetic",
+            "--sequential-voi",
+            "--three-part",
+        ],
     );
     assert_eq!(code1, 0);
     assert_eq!(code2, 0);
     assert_eq!(
         raw1, raw2,
-        "explore portfolio --sequential-voi replay must be byte-identical"
+        "explore portfolio --sequential-voi --three-part replay must be byte-identical"
     );
     let seq = env1
         .get("payload")
@@ -1429,5 +1529,18 @@ fn e2e_5_lodestar_cox_to_pomdp_voi_ns09_nw_certificate_live_cli_and_mcp_parity()
     assert_eq!(
         seq.get("calibration_status").and_then(JsonValue::as_str),
         Some("uncalibrated")
+    );
+    let tp = env1
+        .get("payload")
+        .and_then(|p| p.get("three_part"))
+        .expect("three_part payload");
+    assert_nested_inv002_false(tp, "explore.three_part");
+    assert!(
+        json_as_f64(
+            tp.get("replicate_ks_distance")
+                .expect("replicate_ks_distance")
+        )
+        .is_some_and(|ks| ks < 0.05),
+        "three-part independent Philox replicates must stay stable"
     );
 }

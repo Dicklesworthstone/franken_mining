@@ -34,7 +34,7 @@ use crate::{Envelope, json_string as js};
 
 pub(super) const VERB: &str = "workforce roster";
 pub(super) const USAGE: &str =
-    "workforce roster (--synthetic | --input <worksheet.toml>) [--productivity]";
+    "workforce roster (--synthetic [--productivity] | --input <worksheet.toml>)";
 pub(super) const SCHEMA: &str = "fmine.workforce-roster.v1";
 
 const NO_CLAIM: &str = "Evaluates pseudonymous shift-roster feasibility, MUE critical-control verification streams, and optional Callaway-Sant'Anna DiD / Empirical-Bayes crew productivity only. Contains zero personal data and supplies no regulatory compliance claim or execution authorization (INV-002).";
@@ -355,13 +355,15 @@ fn parse_worksheet(
 
 pub(super) fn execute(opts: &WorkforceOptions, root: &Path) -> Envelope {
     if matches!(opts.input, SliceInput::Worksheet(_)) && opts.include_productivity {
-        return Envelope::refused(
+        let mut env = Envelope::refused(
             VERB,
             invalid_input(
                 "workforce roster --productivity requires --synthetic (never silently substitute synthetic DiD/EB panels into a worksheet run)",
             ),
             default_next_actions(),
         );
+        env.no_claim = Some(NO_CLAIM);
+        return env;
     }
     let (mode, source_json, roster_in, ccv_in) = match &opts.input {
         SliceInput::Synthetic => {
