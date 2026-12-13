@@ -557,6 +557,94 @@ fn registered_report_replays_with_digests_and_exact_mismatch_paths() {
 }
 
 #[test]
+fn public_packet_files_match_the_checked_drafts_and_preserve_existing_files() {
+    for (format, selection) in [
+        ("json", &["--synthetic"][..]),
+        ("md", &["--issuer", "synthetic", "--through", "2030Q2"]),
+    ] {
+        let root = workspace();
+        let out = root.join("target/packets");
+        let ordinary = original(&root, selection);
+        assert!(!out.exists());
+        let args = [&["assure", "public"][..], selection, &["--packets", format]].concat();
+        let export = command(&root, &args);
+        assert_eq!(export.exit_code, 0, "{}", export.to_json());
+        assert_eq!(export.to_json(), ordinary.to_json());
+        let checked = command(&root, &[&["assure", "challenges"][..], selection].concat());
+        assert_eq!(checked.exit_code, 0);
+        let data = payload(&checked);
+        let packets = data.get("packets").unwrap().as_array().unwrap();
+        assert!(!packets.is_empty());
+        assert_eq!(std::fs::read_dir(&out).unwrap().count(), packets.len());
+        for packet in packets {
+            let id = packet.get("id").unwrap().as_str().unwrap();
+            let file = std::fs::read_to_string(out.join(format!("{id}.{format}"))).unwrap();
+            if format == "json" {
+                assert_eq!(&json::parse(file.as_bytes()).unwrap(), packet);
+            } else {
+                assert!(file.contains(id));
+                assert!(file.contains("external use is not authorized"));
+                assert!(checked.rendered_markdown.as_ref().unwrap().contains(&file));
+            }
+            assert!(!file.contains("Q4 2029!B8"));
+        }
+        assert_eq!(command(&root, &args).exit_code, 0);
+        let first = packets[0].get("id").unwrap().as_str().unwrap();
+        let path = out.join(format!("{first}.{format}"));
+        let mut edited = std::fs::read(&path).unwrap();
+        edited[0] ^= 1;
+        std::fs::write(&path, &edited).unwrap();
+        assert_eq!(command(&root, &args).refusal.unwrap().code, "FMINE-REF-507");
+        assert_eq!(std::fs::read(&path).unwrap(), edited);
+        std::fs::write(out.join("review-note"), "keep").unwrap();
+        assert_eq!(command(&root, &args).refusal.unwrap().code, "FMINE-REF-507");
+        assert_eq!(
+            std::fs::read_to_string(out.join("review-note")).unwrap(),
+            "keep"
+        );
+    }
+}
+
+#[test]
+fn packet_files_require_an_explicit_compatible_public_run() {
+    let root = workspace();
+    for line in [
+        "assure public --synthetic --packets bad",
+        "assure public --synthetic --packets md --packets json",
+        "assure replay saved.json --synthetic --packets md",
+        "assure challenges --synthetic --packets json",
+        "assure public --issuer synthetic --definitions bad --packets md",
+        "assure public --synthetic --output copy --packets md",
+    ] {
+        let args: Vec<_> = line.split_whitespace().collect();
+        assert_eq!(command(&root, &args).exit_code, 2, "{args:?}");
+    }
+    let refused = command(
+        &root,
+        &[
+            "assure",
+            "public",
+            "--issuer",
+            "synthetic",
+            "--through",
+            "1990Q1",
+            "--packets",
+            "md",
+        ],
+    );
+    assert_eq!(refused.refusal.unwrap().code, "FMINE-REF-201");
+    assert!(!root.join("target/packets").exists());
+    #[cfg(unix)]
+    {
+        let elsewhere = workspace();
+        std::os::unix::fs::symlink(&elsewhere, root.join("target")).unwrap();
+        let args = ["assure", "public", "--synthetic", "--packets", "md"];
+        assert_eq!(command(&root, &args).refusal.unwrap().code, "FMINE-REF-507");
+        assert!(!elsewhere.join("packets").exists());
+    }
+}
+
+#[test]
 fn hidden_sheet_item_is_listed_as_excluded_and_never_becomes_a_packet() {
     let root = workspace();
     let report = payload(&original(&root, &["--synthetic"]));

@@ -709,6 +709,63 @@ pub(super) fn hidden_exclusions(report: &PublicAssuranceReport) -> Result<String
     Ok(out)
 }
 
+/// DESIGN (BD-349.S3). An existing draft set is read-only. Never mix evidence
+/// from two runs or replace an edited review copy, even on a retry.
+pub(super) fn write_drafts(
+    root: &std::path::Path,
+    packets: &[ChallengePacket],
+    format: crate::OutputFormat,
+) -> Result<(), Refusal> {
+    use std::fs;
+    use std::io::{ErrorKind, Write as _};
+
+    let io_error = |e| input_refusal(format!("cannot save the complete target/packets set ({e})"));
+    let conflict = || {
+        Refusal::new(
+            RefusalCode::FrozenRecordMutation507,
+            "target/packets must be new or hold exactly these drafts. Preserve the existing files and use a fresh output directory",
+        )
+    };
+    let directory = |path: &std::path::Path| match fs::create_dir(path) {
+        Ok(()) => Ok(true),
+        Err(e) if e.kind() == ErrorKind::AlreadyExists => {
+            if fs::symlink_metadata(path).map_err(io_error)?.is_dir() {
+                Ok(false)
+            } else {
+                Err(conflict())
+            }
+        }
+        Err(e) => Err(io_error(e)),
+    };
+    let target = root.join("target");
+    directory(&target)?;
+    let out = target.join("packets");
+    let fresh = directory(&out)?;
+    if !fresh && fs::read_dir(&out).map_err(io_error)?.count() != packets.len() {
+        return Err(conflict());
+    }
+    for packet in packets {
+        let (ext, body) = match format {
+            crate::OutputFormat::Markdown => ("md", packet.to_markdown()),
+            crate::OutputFormat::Json => ("json", packet.to_json()),
+        };
+        let path = out.join(format!("{}.{ext}", packet.id()));
+        if fresh {
+            let mut file = fs::File::create_new(path).map_err(io_error)?;
+            file.write_all(body.as_bytes()).map_err(io_error)?;
+        } else {
+            let meta = fs::symlink_metadata(&path).map_err(|_| conflict())?;
+            if !meta.is_file()
+                || meta.len() != body.len() as u64
+                || fs::read(path).map_err(io_error)? != body.as_bytes()
+            {
+                return Err(conflict());
+            }
+        }
+    }
+    Ok(())
+}
+
 /// Resolve the ledger's full-file or Mine Stats release locator without selecting an arbitrary source.
 fn read_operand(
     report: &PublicAssuranceReport,

@@ -201,6 +201,12 @@ pub enum CliCommand {
     AssurePublicHtml(assure_html::Command),
     /// `fmine assure public --synthetic`: the known-answer run over synthetic workbooks (never gate-eligible).
     AssureSynthetic,
+    /// Save individual internal drafts alongside an ordinary assurance preview.
+    AssurePacketFiles {
+        issuer: Option<String>,
+        through: Option<String>,
+        format: OutputFormat,
+    },
     /// Replay a saved JSON report against the explicitly selected current assurance inputs.
     AssureReplay {
         input: PathBuf,
@@ -666,6 +672,7 @@ fn verb_hint(args: &[String]) -> &'static str {
     while let Some(arg) = args.get(i) {
         match arg.as_str() {
             "--format"
+            | "--packets"
             | "--workspace"
             | "--issuer"
             | "--through"
@@ -704,7 +711,9 @@ fn verb_hint(args: &[String]) -> &'static str {
                 let mut next = i + 1;
                 loop {
                     match args.get(next).map(String::as_str) {
-                        Some("--format" | "--workspace" | "--issuer" | "--through") => next += 2,
+                        Some(
+                            "--format" | "--packets" | "--workspace" | "--issuer" | "--through",
+                        ) => next += 2,
                         Some("--json" | "--synthetic" | "--challenges") => next += 1,
                         Some("challenges") => return "assure challenges",
                         Some("issue") => return "assure issue",
@@ -1700,6 +1709,9 @@ pub fn parse_args(
         });
     }
     if verb_hint(args) == "assure public" && args.iter().any(|arg| arg == "--output") {
+        if args.iter().any(|arg| arg == "--packets") {
+            return Err("internal --packets drafts cannot accompany --output issuance".into());
+        }
         return reliance::parse_export(args, default_root)
             .map(|(command, format, root)| (CliCommand::AssureExport(command), format, root));
     }
@@ -1734,6 +1746,7 @@ pub fn parse_args(
     let mut issuer: Option<String> = None;
     let mut synthetic = false;
     let mut replay_challenges = false;
+    let mut packet_format = None;
     let mut through = None;
     let mut site = None;
     let mut price_subject = None;
@@ -1780,6 +1793,17 @@ pub fn parse_args(
                     return Err("--brief may be supplied only once".into());
                 }
                 brief = true;
+            }
+            "--packets" => {
+                i += 1;
+                let value = match args.get(i).map(String::as_str) {
+                    Some("json") => OutputFormat::Json,
+                    Some("md") => OutputFormat::Markdown,
+                    _ => return Err("--packets requires md or json".into()),
+                };
+                if packet_format.replace(value).is_some() {
+                    return Err("--packets may be supplied only once".into());
+                }
             }
             "--workspace" => {
                 i += 1;
@@ -2044,6 +2068,14 @@ pub fn parse_args(
     if discover && positional[0] != "lint" {
         return Err("--discover requires 'lint'".to_string());
     }
+    if packet_format.is_some()
+        && (positional[0] != "assure"
+            || positional.get(1).map(String::as_str) != Some("public")
+            || definitions.is_some()
+            || html_definitions.is_some())
+    {
+        return Err("--packets requires 'assure public' without source appendices".into());
+    }
     if replay_challenges
         && (positional[0] != "assure"
             || positional.get(1).map(String::as_str) != Some("replay")
@@ -2306,17 +2338,20 @@ pub fn parse_args(
                     through,
                     challenges: replay_challenges,
                 }
-            } else if challenges {
-                match selected {
-                    CliCommand::AssurePublic { issuer, through } => CliCommand::AssureChallenges {
-                        issuer: Some(issuer),
-                        through,
-                    },
-                    CliCommand::AssureSynthetic => CliCommand::AssureChallenges {
-                        issuer: None,
-                        through: None,
-                    },
+            } else if challenges || packet_format.is_some() {
+                let (issuer, through) = match selected {
+                    CliCommand::AssurePublic { issuer, through } => (Some(issuer), through),
+                    CliCommand::AssureSynthetic => (None, None),
                     _ => return Err("expected an assurance source".to_string()),
+                };
+                if let Some(format) = packet_format {
+                    CliCommand::AssurePacketFiles {
+                        issuer,
+                        through,
+                        format,
+                    }
+                } else {
+                    CliCommand::AssureChallenges { issuer, through }
                 }
             } else {
                 selected
@@ -2788,6 +2823,15 @@ fn render_loaded_public(
     workspace_root: &Path,
     count_format: AssuranceCountFormat,
 ) -> Envelope {
+    render_public_with_drafts(loaded, workspace_root, count_format, None)
+}
+
+fn render_public_with_drafts(
+    loaded: &mut LoadedPublic,
+    workspace_root: &Path,
+    count_format: AssuranceCountFormat,
+    drafts: Option<OutputFormat>,
+) -> Envelope {
     let sections = (|| {
         Ok((
             tables::assurance_cutoffs(workspace_root, &loaded.profile, &loaded.report)?,
@@ -2801,6 +2845,7 @@ fn render_loaded_public(
             appendix.as_ref().map(|a| &a.report),
             replacement.as_ref(),
             count_format,
+            drafts.map(|format| (workspace_root, format)),
         ),
         Err(refusal) => Envelope::refused("assure public", refusal, to_doctor()),
     }
@@ -2819,6 +2864,7 @@ fn report_envelope(
         source_cutoffs,
         replacement,
         AssuranceCountFormat::Cited,
+        None,
     )
 }
 
@@ -2828,6 +2874,7 @@ fn report_envelope_with_counts(
     source_cutoffs: Option<&fmine_metrics::cutoff::source::SourceReport>,
     replacement: Option<&reserve::Loaded>,
     count_format: AssuranceCountFormat,
+    drafts: Option<(&Path, OutputFormat)>,
 ) -> Envelope {
     let next_actions = report
         .next_actions()
@@ -2838,8 +2885,13 @@ fn report_envelope_with_counts(
         Ok(figures) => figures,
         Err(refusal) => return Envelope::refused("assure public", refusal, next_actions),
     };
-    let mut markdown = match assure_report::markdown(report) {
-        Ok(markdown) => markdown,
+    let rendered = if drafts.is_some() {
+        assure_report::markdown_and_packets(report)
+    } else {
+        assure_report::markdown(report).map(|text| (text, Vec::new()))
+    };
+    let (mut markdown, packets) = match rendered {
+        Ok(rendered) => rendered,
         Err(refusal) => return Envelope::refused("assure public", refusal, next_actions),
     };
     let mut payload = report.to_json_with_counts(count_format);
@@ -2897,11 +2949,22 @@ fn report_envelope_with_counts(
         next_actions,
     );
     envelope.rendered_markdown = Some(markdown);
-    if count_format == AssuranceCountFormat::Cited {
-        enforce_cited_assurance_envelope(envelope)
-    } else {
-        envelope
+    if count_format == AssuranceCountFormat::Cited || drafts.is_some() {
+        envelope = enforce_cited_assurance_envelope(envelope);
     }
+    if envelope.exit_code == 0
+        && let Some((root, format)) = drafts
+    {
+        // Check both the ordinary report and the exact packet population before writing.
+        let (checked, _) = checked_packet_set(report, &packets);
+        if let Some(refusal) = checked.refusal {
+            return Envelope::refused("assure public", refusal, to_doctor());
+        }
+        if let Err(refusal) = packet::write_drafts(root, &packets, format) {
+            return Envelope::refused("assure public", refusal, to_doctor());
+        }
+    }
+    envelope
 }
 
 /// Pre-emission structural citation gate (`bd-sjrh.2` / `BD-329.S2`, `FMINE-REF-508`, exit `8`).
@@ -2950,6 +3013,31 @@ pub fn enforce_cited_assurance_envelope(envelope: Envelope) -> Envelope {
 
 fn challenge_envelope(report: &fmine_public::PublicAssuranceReport) -> Result<Envelope, Refusal> {
     let packets = packet::packets_from_report(report)?;
+    let (mut env, digest) = checked_packet_set(report, &packets);
+    if env.exit_code == 0 {
+        env.rendered_markdown = Some(format!(
+            "# Evidence challenge packets\n\n{}\n\n{}Source state root: `{}`\n\nPacket set SHA-256: `{digest}`\n\n{}{}",
+            packet::REVIEW_BOUNDARY,
+            report
+                .through
+                .as_deref()
+                .map_or_else(String::new, |cut| format!("Through quarter `{cut}`\n\n")),
+            report.ledger_anchor.state_root.to_hex(),
+            packets
+                .iter()
+                .map(packet::ChallengePacket::to_markdown)
+                .collect::<Vec<_>>()
+                .join("\n---\n\n"),
+            packet::hidden_exclusions(report)?
+        ));
+    }
+    Ok(env)
+}
+
+fn checked_packet_set(
+    report: &fmine_public::PublicAssuranceReport,
+    packets: &[packet::ChallengePacket],
+) -> (Envelope, String) {
     let bodies: Vec<String> = packets
         .iter()
         .map(packet::ChallengePacket::to_json)
@@ -2986,7 +3074,7 @@ fn challenge_envelope(report: &fmine_public::PublicAssuranceReport) -> Result<En
         report.ledger_anchor.state_root.to_hex(),
         packets.len()
     );
-    let mut env = Envelope::report(
+    let env = Envelope::report(
         "assure challenges",
         report.ledger_anchor.anchor_id().to_string(),
         report.ledger_anchor.state_root.to_hex(),
@@ -2997,22 +3085,7 @@ fn challenge_envelope(report: &fmine_public::PublicAssuranceReport) -> Result<En
             .map(|(command, why)| NextAction::new(command, why))
             .collect(),
     );
-    env.rendered_markdown = Some(format!(
-        "# Evidence challenge packets\n\n{}\n\n{}Source state root: `{}`\n\nPacket set SHA-256: `{digest}`\n\n{}{}",
-        packet::REVIEW_BOUNDARY,
-        report
-            .through
-            .as_deref()
-            .map_or_else(String::new, |cut| format!("Through quarter `{cut}`\n\n")),
-        report.ledger_anchor.state_root.to_hex(),
-        packets
-            .iter()
-            .map(packet::ChallengePacket::to_markdown)
-            .collect::<Vec<_>>()
-            .join("\n---\n\n"),
-        packet::hidden_exclusions(report)?
-    ));
-    Ok(enforce_cited_assurance_envelope(env))
+    (enforce_cited_assurance_envelope(env), digest)
 }
 
 fn guidance_envelope(
@@ -3104,6 +3177,15 @@ fn execute_command_with_counts(
     workspace_root: &Path,
     count_format: AssuranceCountFormat,
 ) -> Envelope {
+    let drafts = match cmd {
+        CliCommand::AssurePacketFiles {
+            issuer: None,
+            through: Some(_),
+            ..
+        } => return Envelope::usage_error("assure public", "--through requires --issuer"),
+        CliCommand::AssurePacketFiles { format, .. } => Some(*format),
+        _ => None,
+    };
     match cmd {
         CliCommand::DrillDesurvey(command) => drill::execute(command, workspace_root),
         CliCommand::DrillComposite(command) => drill::execute_composite(command, workspace_root),
@@ -3227,12 +3309,17 @@ fn execute_command_with_counts(
                 .as_ref()
                 .map(|(before, after)| (before.as_str(), after.as_str())),
         ),
-        CliCommand::AssurePublic { issuer, through } => {
-            match load_public_assurance(issuer, through.as_deref(), workspace_root) {
-                Ok(mut loaded) => render_loaded_public(&mut loaded, workspace_root, count_format),
-                Err(envelope) => *envelope,
+        CliCommand::AssurePublic { issuer, through }
+        | CliCommand::AssurePacketFiles {
+            issuer: Some(issuer),
+            through,
+            ..
+        } => match load_public_assurance(issuer, through.as_deref(), workspace_root) {
+            Ok(mut loaded) => {
+                render_public_with_drafts(&mut loaded, workspace_root, count_format, drafts)
             }
-        }
+            Err(envelope) => *envelope,
+        },
         CliCommand::AssurePublicHtml(selection) => {
             assure_html::execute_with_counts(selection, workspace_root, count_format)
         }
@@ -3247,12 +3334,19 @@ fn execute_command_with_counts(
             table_as_of.as_deref(),
             count_format,
         ),
-        CliCommand::AssureSynthetic => match run_synthetic_assurance(&[]) {
-            Ok(mut report) => {
-                report_envelope_with_counts(&mut report, None, None, None, count_format)
+        CliCommand::AssureSynthetic | CliCommand::AssurePacketFiles { issuer: None, .. } => {
+            match run_synthetic_assurance(&[]) {
+                Ok(mut report) => report_envelope_with_counts(
+                    &mut report,
+                    None,
+                    None,
+                    None,
+                    count_format,
+                    drafts.map(|format| (workspace_root, format)),
+                ),
+                Err(refusal) => Envelope::refused("assure public", refusal, to_doctor()),
             }
-            Err(refusal) => Envelope::refused("assure public", refusal, to_doctor()),
-        },
+        }
         CliCommand::AssureReplay {
             input,
             issuer,
@@ -3687,6 +3781,7 @@ fn execute_command_with_counts(
                 "assure public --issuer <issuer> --definitions <path> [--table-as-of YYYY-MM-DD]",
                 assure_html::USAGE,
                 "assure public --synthetic",
+                "assure public (--issuer <issuer> [--through YYYYQn] | --synthetic) --packets md|json",
                 assure_replay::USAGE,
                 "assure challenges --issuer <issuer> [--through YYYYQn]",
                 "assure challenges --synthetic",

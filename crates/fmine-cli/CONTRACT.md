@@ -1407,6 +1407,13 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     workbook bytes, visible cell values and four `m0-ledger/1` equations. Findings retain their
     exact JSON paths on `FMINE-REF-508`. Issuer-consistency excerpts retain their `sources`,
     `instances` and `mine_stats_ledger.records` populations. `assure replay` checks reproducibility;
+  - DESIGN (BD-349.S3). `assure public` with `--synthetic` or `--issuer <issuer> [--through YYYYQn]`
+    accepts `--packets md|json` for internal review. After both citation checks pass, each visible packet
+    goes to `target/packets/<id>.<format>` under the selected workspace. Standard output stays identical.
+    Use a new directory or rerun with the identical file set. A different set, changed bytes or a
+    linked destination refuses (507). A write failure (506) may leave an incomplete set. Preserve it
+    and retry in a fresh workspace. Packet drafts confer no authorization and cannot accompany
+    `--output`, table or HTML appendix selection.
   - either assurance selector with `--output <new-path>` and the host-clock issuance options below: save and
     register the exact report artifact, returning a separate issuance receipt;
   - `assure issue`: owner-authorized issuance of a freshly verified public or explicitly synthetic assurance

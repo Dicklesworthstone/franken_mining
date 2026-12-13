@@ -27,13 +27,20 @@ pub(super) fn consolidation_claims(
 
 /// Render existing assessed values and packet evidence, without altering the report or its certificate.
 pub(super) fn markdown(report: &PublicAssuranceReport) -> Result<String, Refusal> {
+    markdown_and_packets(report).map(|(text, _)| text)
+}
+
+pub(super) fn markdown_and_packets(
+    report: &PublicAssuranceReport,
+) -> Result<(String, Vec<packet::ChallengePacket>), Refusal> {
     fmine_public::citation::validate_report(report)?;
     let packets = packet::packets_from_report(report)?;
     let packet_markdowns: Vec<String> = packets.iter().map(|p| p.to_markdown()).collect();
-    Ok(fmine_report::assure_markdown::render_markdown(
+    let text = fmine_report::assure_markdown::render_markdown(
         report,
         &consolidation::assess(report).markdown(),
         packet::NO_AFFILIATION,
         &packet_markdowns,
-    ))
+    );
+    Ok((text, packets))
 }
