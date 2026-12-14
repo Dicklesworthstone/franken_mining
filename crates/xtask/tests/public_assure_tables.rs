@@ -470,9 +470,15 @@ fn issued_declared_cutoff_claims_are_recallable_and_pending_rows_remain_findings
 
     use fmine_io::reliance::Journal;
 
-    for mode in ["agreed", "pending_price"] {
+    for (mode, registered) in [("agreed", false), ("pending_price", false), ("agreed", true)] {
         let root = workspace(mode);
-        let preview = successful(&root, &ASSURE);
+        let command: &[&str] = if registered {
+            register_pdf_population(&root, 1);
+            &BASELINE
+        } else {
+            &ASSURE
+        };
+        let preview = successful(&root, command);
         let mut key = std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -495,7 +501,7 @@ fn issued_declared_cutoff_claims_are_recallable_and_pending_rows_remain_findings
             .expect("current issuance journal")
             .head()
             .to_hex();
-        let mut args = ASSURE.to_vec();
+        let mut args = command.to_vec();
         args.extend([
             "--output",
             "issued.json",
@@ -522,6 +528,12 @@ fn issued_declared_cutoff_claims_are_recallable_and_pending_rows_remain_findings
         let issuance = issuances[0];
         assert_eq!(issuance.output_digest, fmine_core::blake3_hash(&bytes));
         let payload = value(&preview);
+        if registered {
+            let ledger = get(get(&payload, "pdf_tables"), "ledger");
+            assert_eq!(array(ledger, "instances").len(), 2);
+            assert_eq!(Some(issuance.anchor.state_root.to_hex()), preview.certificate);
+            continue;
+        }
         let cutoff = &array(get(get(assessment(&payload), "checks"), "cutoffs"), "rows")[0];
         if mode == "pending_price" {
             assert_eq!(text(cutoff, "status"), "refused");

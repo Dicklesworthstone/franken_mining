@@ -14,11 +14,13 @@ use fmine_core::hash::{Digest32, blake3_hash, sha256};
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_registry::metrics::MetricRegistry;
 use fmine_registry::table_identities::parse_table_identities;
-use fmine_registry::transcriptions::{agree_all_periods, parse_transcriptions_all_periods};
+use fmine_registry::transcriptions::{
+    TranscriptionRegistry, agree_all_periods, parse_transcriptions_all_periods,
+};
 
 use crate::pdf_tables::PdfTables;
-use crate::sources::{IssuerProfile, transcriptions_path};
-use crate::transcribe::{TranscriptionReport, check_docs};
+use crate::sources::{DocumentRow, IssuerProfile};
+use crate::transcribe::check_docs;
 use crate::{PublicAssuranceReport, js};
 
 pub const SCHEMA: &str = "fmine.registered-pdf-ledger.v1";
@@ -103,13 +105,21 @@ impl RegisteredPdfTables {
     }
 }
 
-fn read_registry(path: &Path) -> Result<String, Refusal> {
+type Inputs = Vec<(String, Option<Digest32>)>;
+
+fn read_registry(path: &Path) -> Result<Option<String>, Refusal> {
     let fail = |why: String| {
         Refusal::new(
             RefusalCode::InputMissingOrUnreadable506,
             format!("PDF assurance registry {}: {why}", path.display()),
         )
     };
+    match path.symlink_metadata() {
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(fail(e.to_string())),
+        Ok(_) if !path.is_file() => return Err(fail("expected a regular file".into())),
+        Ok(_) => {}
+    }
     let file = std::fs::File::open(path).map_err(|e| fail(e.to_string()))?;
     let metadata = file.metadata().map_err(|e| fail(e.to_string()))?;
     if !metadata.is_file() || metadata.len() > MAX_REGISTRY_BYTES {
@@ -124,7 +134,35 @@ fn read_registry(path: &Path) -> Result<String, Refusal> {
     if text.len() as u64 > MAX_REGISTRY_BYTES {
         return Err(fail("registry exceeded the read limit".into()));
     }
-    Ok(text)
+    Ok(Some(text))
+}
+
+pub(crate) fn readings(
+    profile: &IssuerProfile,
+    root: &Path,
+    inputs: &mut Inputs,
+) -> Result<Option<(TranscriptionRegistry, Digest32)>, Refusal> {
+    if profile.through.is_some() {
+        return Ok(None);
+    }
+    let name = format!("registries/transcriptions/{}.toml", profile.issuer);
+    let Some(source) = read_registry(&root.join(&name))? else {
+        inputs.push((name, None));
+        return Ok(None);
+    };
+    let registry =
+        parse_transcriptions_all_periods(&source, &profile.issuer, &profile.documents)
+            .map_err(|e| crate::input_refusal(format!("transcription registry {name}: {e}")))?;
+    let digest = sha256(source.as_bytes());
+    inputs.push((name, Some(digest)));
+    Ok(Some((registry, digest)))
+}
+
+fn bind_document(doc: &DocumentRow, inputs: &mut Inputs) -> Result<(), Refusal> {
+    let digest = fmine_calib::record::parse_hex32(&doc.sha256)
+        .ok_or_else(|| crate::input_refusal(format!("invalid PDF digest for {}", doc.file)))?;
+    inputs.push((format!("{}/{}", doc.dir, doc.file), Some(Digest32(digest))));
+    Ok(())
 }
 
 /// Adds the explicitly registered PDF population after the workbook/transcription snapshot is checked.
@@ -132,16 +170,29 @@ pub(crate) fn attach(
     profile: &IssuerProfile,
     root: &Path,
     report: &mut PublicAssuranceReport,
+    readings: Option<(TranscriptionRegistry, Digest32)>,
+    inputs: &mut Inputs,
 ) -> Result<(), Refusal> {
     if profile.through.is_some() {
         return Ok(());
     }
-    let registry = format!("registries/pdf_tables/{}.toml", profile.issuer);
-    let path = root.join(&registry);
-    if std::fs::symlink_metadata(&path).is_err_and(|e| e.kind() == std::io::ErrorKind::NotFound) {
-        return Ok(());
+    let checked: BTreeSet<_> = report
+        .transcriptions
+        .iter()
+        .flat_map(|r| r.documents.iter().map(|d| d.file.as_str()))
+        .collect();
+    for doc in &profile.documents {
+        if checked.contains(doc.file.as_str()) {
+            bind_document(doc, inputs)?;
+        }
     }
-    let source = read_registry(&path)?;
+    let registry = format!("registries/pdf_tables/{}.toml", profile.issuer);
+    let Some(source) = read_registry(&root.join(&registry))? else {
+        inputs.push((registry, None));
+        return Ok(());
+    };
+    let definitions_sha256 = sha256(source.as_bytes());
+    inputs.push((registry.clone(), Some(definitions_sha256)));
     let invalid = |detail: String| {
         Refusal::new(
             RefusalCode::NotObservable202,
@@ -163,31 +214,23 @@ pub(crate) fn attach(
         .filter(|d| names.contains(d.file.as_str()))
         .cloned()
         .collect();
-    check_docs(&documents.iter().collect::<Vec<_>>(), root)?;
+    // Even a declared document with no transcribed rows must be verified and bound.
+    let additional: Vec<_> = documents
+        .iter()
+        .filter(|d| !checked.contains(d.file.as_str()))
+        .collect();
+    check_docs(&additional, root)?;
+    for doc in additional {
+        bind_document(doc, inputs)?;
+    }
 
-    // Capture pending tokens too: changing an unaccepted reading changes this input digest. Recheck
-    // accepted agreement and pending membership against the snapshot used by the rest of assurance.
-    // Pending token edits do not change Agreement; the final registry bytes still bind those inputs.
-    let transcription_source = read_registry(&transcriptions_path(root, &profile.issuer))?;
-    let mut transcriptions = parse_transcriptions_all_periods(
-        &transcription_source,
-        &profile.issuer,
-        &profile.documents,
-    )
-    .map_err(|e| invalid(e.to_string()))?;
-    let all_agreement = agree_all_periods(&transcriptions);
-    let Some(TranscriptionReport { agreement, .. }) = report.transcriptions.as_ref() else {
+    // This is the very registry used to check the report, including every pending token.
+    let Some((mut transcriptions, transcriptions_sha256)) = readings else {
         return Err(Refusal::new(
             RefusalCode::InputMissingOrUnreadable506,
             format!("{registry}: no checked transcription snapshot is available"),
         ));
     };
-    if &all_agreement != agreement {
-        return Err(Refusal::new(
-            RefusalCode::FrozenRecordMutation507,
-            format!("{registry}: transcription registry changed during assurance"),
-        ));
-    }
     let locators: BTreeSet<_> = transcriptions
         .entries
         .iter()
@@ -231,7 +274,11 @@ pub(crate) fn attach(
         .iter()
         .any(|d| d.replacement.is_some())
     {
-        MetricRegistry::load_from_root(root).map_err(|e| {
+        let path = "registries/metrics.toml";
+        let text = std::fs::read_to_string(root.join(path))
+            .map_err(|e| crate::input_refusal(format!("{path}: {e}")))?;
+        inputs.push((path.into(), Some(sha256(text.as_bytes()))));
+        MetricRegistry::parse(&text).map_err(|e| {
             Refusal::new(
                 RefusalCode::InputMissingOrUnreadable506,
                 format!("{registry}: reserve replacement metric definitions: {e}"),
@@ -242,8 +289,8 @@ pub(crate) fn attach(
     };
     let pdf = RegisteredPdfTables {
         registry,
-        definitions_sha256: sha256(source.as_bytes()),
-        transcriptions_sha256: sha256(transcription_source.as_bytes()),
+        definitions_sha256,
+        transcriptions_sha256,
         workbook_state_root: report.ledger_anchor.state_root,
         ledger: PdfTables::assess(&definitions, &selected.accepted, &documents, &metrics),
         pending_readings: selected

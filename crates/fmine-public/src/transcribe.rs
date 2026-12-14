@@ -25,7 +25,7 @@ use fmine_numerics::exact_feas::{Convention, Rat};
 use fmine_registry::sources::is_date;
 use fmine_registry::table_identities::parse_table_identities;
 use fmine_registry::transcriptions::{
-    Accepted, Agreement, Decimal, Locator, Token, agree, agree_all_periods,
+    Accepted, Agreement, Decimal, Locator, Token, TranscriptionRegistry, agree, agree_all_periods,
     load_optional_transcriptions, load_optional_transcriptions_all_periods,
 };
 
@@ -504,6 +504,18 @@ fn load_report(
             .collect();
         reg.entries.retain(|e| selected.contains(&e.locator));
     }
+    checked_report(profile, root, &reg, all_periods, guidance_only).map(Some)
+}
+
+/// Verify only the selected rows, retaining all readers at every selected locator.
+pub(crate) fn checked_report(
+    profile: &IssuerProfile,
+    root: &Path,
+    reg: &TranscriptionRegistry,
+    all_periods: bool,
+    guidance_only: bool,
+) -> Result<TranscriptionReport, Refusal> {
+    let registry = format!("registries/transcriptions/{}.toml", profile.issuer);
     let cited: Vec<&DocumentRow> = profile
         .documents
         .iter()
@@ -511,9 +523,9 @@ fn load_report(
         .collect();
     let documents = check_docs(&cited, root)?;
     let agreement = if all_periods {
-        agree_all_periods(&reg)
+        agree_all_periods(reg)
     } else {
-        agree(&reg)
+        agree(reg)
     };
     if !agreement.is_consistent()
         && !(guidance_only && agreement.is_complete_for_prefix("guidance_"))
@@ -541,13 +553,13 @@ fn load_report(
         return Err(Refusal::new(RefusalCode::NotObservable202, detail));
     }
     let tie = tie_outcome(&agreement.accepted);
-    Ok(Some(TranscriptionReport {
+    Ok(TranscriptionReport {
         registry,
         documents,
         entries: reg.entries.len(),
         agreement,
         tie,
-    }))
+    })
 }
 
 const fn convention_name(c: Convention) -> &'static str {

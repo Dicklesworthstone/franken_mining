@@ -13,12 +13,10 @@ use fmine_evidence::{Refusal, RefusalCode};
 use fmine_metrics::cutoff;
 use fmine_metrics::cutoff::source::SourceReport;
 use fmine_public::sources::{IssuerProfile, is_issuer_name, is_through_bound};
-use fmine_public::transcribe::{CheckedDocument, TranscriptionReport, tie_outcome};
 use fmine_public::{Lane, PublicAssuranceReport};
 use fmine_registry::sources::{
     apply_sources_enrichment, parse_sources_registry, read_enrichment_bytes,
 };
-use fmine_registry::transcriptions::{agree_all_periods, parse_transcriptions_all_periods};
 
 pub(super) mod supplements;
 
@@ -82,72 +80,6 @@ fn read(
         }
         Err(e) => Err(input(format!("{name}: {e}"))),
     }
-}
-
-fn transcription(
-    root: &Path,
-    profile: &IssuerProfile,
-    inputs: &mut Inputs,
-) -> Result<Option<TranscriptionReport>, Refusal> {
-    if profile.through.is_some() {
-        return Ok(None);
-    }
-    let name = format!("registries/transcriptions/{}.toml", profile.issuer);
-    let Some(bytes) = read(root, &name, true, inputs)? else {
-        return Ok(None);
-    };
-    let registry =
-        parse_transcriptions_all_periods(text(&bytes, &name)?, &profile.issuer, &profile.documents)
-            .map_err(|e| input(format!("{name}: {e}")))?;
-    let mut documents = Vec::new();
-    for d in &profile.documents {
-        if !registry.entries.iter().any(|e| e.locator.doc == d.file) {
-            continue;
-        }
-        let path = format!("{}/{}", d.dir, d.file);
-        let bytes = read(root, &path, false, inputs)?
-            .ok_or_else(|| input(format!("{path}: missing document")))?;
-        let actual = sha256(&bytes);
-        if bytes.len() as u64 != d.bytes || actual.to_hex() != d.sha256 {
-            return Err(Refusal::new(
-                RefusalCode::DigestMismatch505,
-                format!("{path}: registered document bytes or SHA-256 differ"),
-            ));
-        }
-        documents.push(CheckedDocument {
-            file: d.file.clone(),
-            kind: d.kind.clone(),
-            published_at: d.published_at.clone(),
-            published_at_basis: d.published_at_basis.clone(),
-            sha256: actual.to_hex(),
-        });
-    }
-    let agreement = agree_all_periods(&registry);
-    if !agreement.is_consistent() {
-        let locators = agreement
-            .disagreements
-            .iter()
-            .map(|d| d.locator.to_string())
-            .chain(
-                agreement
-                    .quantity_clashes
-                    .iter()
-                    .flat_map(|(_, _, at)| at.iter().map(ToString::to_string)),
-            )
-            .collect::<Vec<_>>()
-            .join(", ");
-        return Err(Refusal::new(
-            RefusalCode::NotObservable202,
-            format!("{name}: readers disagree at {locators}"),
-        ));
-    }
-    Ok(Some(TranscriptionReport {
-        registry: name,
-        documents,
-        entries: registry.entries.len(),
-        tie: tie_outcome(&agreement.accepted),
-        agreement,
-    }))
 }
 
 fn add<T>(
@@ -354,16 +286,18 @@ fn snapshot(root: &Path, issuer: Option<&str>, through: Option<&str>) -> Result<
         .map(|bytes| cutoff::section(&bytes).map_err(|e| input(e.to_string())))
         .transpose()?
         .filter(|s| s.issuer == issuer);
-    let sources = fmine_public::load_registered_sources(&profile, root)?;
-    for s in &sources {
+    let fmine_public::AssuranceSnapshot { report, pdf_inputs } =
+        fmine_public::run_public_assurance_snapshot(&profile, root)?;
+    for s in &report.sources {
         bind(
             &mut inputs,
             format!("{}/{}", profile.corpus_dir, s.file_name),
             Some(Digest32(s.workbook.sha256)),
         )?;
     }
-    let transcriptions = transcription(root, &profile, &mut inputs)?;
-    let report = fmine_public::assess_registered_sources(&profile, sources, transcriptions)?;
+    for (name, digest) in pdf_inputs {
+        bind(&mut inputs, name, digest)?;
+    }
     let appendix = crate::tables::assurance_cutoffs(root, &profile, &report)?;
     if let Some(a) = &appendix {
         bind(&mut inputs, a.registry.clone(), Some(a.sha256))?;

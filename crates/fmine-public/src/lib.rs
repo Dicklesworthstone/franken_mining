@@ -2812,20 +2812,33 @@ pub fn run_public_assurance(
     profile: &IssuerProfile,
     root: &Path,
 ) -> Result<PublicAssuranceReport, Refusal> {
+    run_public_assurance_snapshot(profile, root).map(|snapshot| snapshot.report)
+}
+
+/// DESIGN (bd-1dqg). The issuing CLI binds the same verified PDF inputs as the preview,
+/// including absent optional registries. Workbook digests are carried by `report.sources`.
+pub struct AssuranceSnapshot {
+    pub report: PublicAssuranceReport,
+    pub pdf_inputs: Vec<(String, Option<Digest32>)>,
+}
+
+pub fn run_public_assurance_snapshot(
+    profile: &IssuerProfile,
+    root: &Path,
+) -> Result<AssuranceSnapshot, Refusal> {
     let sources = load_registered_sources(profile, root)?;
-    // Documents carry no release quarter, so a `--through` run, which reproduces an earlier registry, reads no
-    // transcriptions.
-    let transcriptions = if profile.through.is_some() {
-        None
-    } else {
-        transcribe::load_transcription_report_all_periods(profile, root)?
-    };
+    let mut pdf_inputs = Vec::new();
+    let readings = pdf_registry::readings(profile, root, &mut pdf_inputs)?;
+    let transcriptions = readings
+        .as_ref()
+        .map(|(reg, _)| transcribe::checked_report(profile, root, reg, true, false))
+        .transpose()?;
     let mut report = assess_registered_sources(profile, sources, transcriptions)?;
-    pdf_registry::attach(profile, root, &mut report)?;
+    pdf_registry::attach(profile, root, &mut report, readings, &mut pdf_inputs)?;
     if report.pdf_tables.is_some() {
         citation::validate_report(&report)?;
     }
-    Ok(report)
+    Ok(AssuranceSnapshot { report, pdf_inputs })
 }
 
 /// Assemble and validate assurance from the verified source snapshot captured by the caller.
