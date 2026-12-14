@@ -15,7 +15,7 @@ pub struct VerbSpec {
 }
 
 /// Every registered CLI verb, in registry order.
-pub const VERB_CATALOG: [VerbSpec; 130] = [
+pub const VERB_CATALOG: [VerbSpec; 131] = [
     VerbSpec {
         path: "decide card",
         subsystem: "Helm",
@@ -141,6 +141,12 @@ pub const VERB_CATALOG: [VerbSpec; 130] = [
         subsystem: "Pushback",
         mutates_authority: false,
         description: "Build and check capacity-constrained MineLib or OMF production schedules with exact feasibility, optional Bienstock-Zuckerberg or PDLP decomposition, and a certified full-model Lagrangian upper bound",
+    },
+    VerbSpec {
+        path: "plan compliance",
+        subsystem: "Pushback",
+        mutates_authority: false,
+        description: "Compare an approved period schedule with observed block movements, separating spatial, volume, metal and sequence compliance from carried stripping debt",
     },
     VerbSpec {
         path: "plan cutoff",

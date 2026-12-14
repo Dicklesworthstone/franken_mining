@@ -235,6 +235,32 @@ card (§34.5).
 
 ---
 
+## Compare a schedule with actual block movements
+
+DESIGN (`bd-uxg1`, plan §15.8). The period-compliance command separates scheduled mining, old backlog,
+and unscheduled replacement material. It retains the approved schedule cut, observed movement times,
+source hashes, precedence findings and remaining stripping debt:
+
+```bash
+cargo run -p fmine-cli -- plan compliance --input tests/planning/schedule_compliance.json --json
+```
+
+The checked-in worksheet is synthetic. It schedules 120 dry tonnes, then supplies 115 tonnes of
+extraction: 70 from the current schedule, five from backlog and 40 from an unscheduled block.
+Its spatial ratio is therefore 70/120 while its volume ratio is 115/120. Remaining debt is
+55 tonnes, including 15 tonnes of stripping. The command also exposes 60 tonnes mined before
+their declared predecessor finished and 40 tonnes taken from a face declared unavailable.
+
+Inputs explicitly use dry metric tonnes, contained grams of one element and 100% project ownership.
+A block belongs to exactly one current, backlog or unscheduled population. The tool rejects
+over-extraction, duplicate movements, mixed bases, unknown or cyclic predecessors, future-approved
+schedules and observations unavailable at the review cut. A same-instant movement cannot establish
+that a predecessor finished earlier. Zero metal denominators remain unavailable.
+
+This is arithmetic on supplied declarations. It does not establish an independently observed mine
+record, a fitted compliance probability or a calibrated planning recommendation. See
+`fmine robot-docs` under `plan_compliance` for the full worksheet contract.
+
 ## Explain an AISC change between selected quarters
 
 DESIGN (BD-333). Select two original quarterly releases to inspect the source-bound cost bridge:

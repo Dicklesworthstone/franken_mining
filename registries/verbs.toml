@@ -129,6 +129,12 @@ mutates_authority = false
 description = "Build and check capacity-constrained MineLib or OMF production schedules with exact feasibility, optional Bienstock-Zuckerberg or PDLP decomposition, and a certified full-model Lagrangian upper bound"
 
 [[verb]]
+path = "plan compliance"
+subsystem = "Pushback"
+mutates_authority = false
+description = "Compare an approved period schedule with observed block movements, separating spatial, volume, metal and sequence compliance from carried stripping debt"
+
+[[verb]]
 path = "plan cutoff"
 subsystem = "Pushback"
 mutates_authority = false

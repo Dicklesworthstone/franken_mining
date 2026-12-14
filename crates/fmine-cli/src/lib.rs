@@ -130,6 +130,8 @@ pub enum CliCommand {
     PlanBlend(PathBuf),
     /// Checked PCPSP production schedule, external destination splits and a verified global bound.
     PlanSchedule(schedule::Command),
+    /// Compare an approved period schedule with observed block movements and carried debt.
+    PlanCompliance(PathBuf),
     /// Checked OMF period schedules and nested revenue-factor shells under explicit declarations.
     PlanOmf(schedule::omf::Command),
     /// Account or reconcile declared elemental inventory with original observations retained.
@@ -796,6 +798,7 @@ fn verb_hint(args: &[String]) -> &'static str {
                         "--format" | "--workspace" => next += 2,
                         "--json" => next += 1,
                         "schedule" => return "plan schedule",
+                        "compliance" => return schedule::compliance::VERB,
                         "cutoff" => return lane_cutoff::VERB,
                         "blend" => return route_blend::VERB,
                         "shells" => return "plan shells",
@@ -1532,6 +1535,7 @@ pub fn parse_args(
             | lane_cutoff::VERB
             | route_blend::VERB
             | "plan schedule"
+            | schedule::compliance::VERB
             | "plan shells"
             | "plan design"
             | "html claims"
@@ -1681,6 +1685,18 @@ pub fn parse_args(
                     CliCommand::PlanBlend(path.into())
                 }
                 _ => return Err(format!("expected 'fmine {}'", route_blend::USAGE)),
+            },
+            schedule::compliance::VERB => match words.as_slice() {
+                [plan, compliance, input, path]
+                    if plan == "plan"
+                        && compliance == "compliance"
+                        && input == "--input"
+                        && !path.trim().is_empty()
+                        && !path.starts_with("--") =>
+                {
+                    CliCommand::PlanCompliance(path.into())
+                }
+                _ => return Err(format!("expected 'fmine {}'", schedule::compliance::USAGE)),
             },
             "plan schedule" if words.iter().any(|word| word == "--omf" || word == "--spec") => {
                 CliCommand::PlanOmf(schedule::omf::parse(&words)?)
@@ -3200,6 +3216,7 @@ fn execute_command_with_counts(
         CliCommand::PlanCutoff(path) => lane_cutoff::execute(path, workspace_root),
         CliCommand::PlanBlend(path) => route_blend::execute(path, workspace_root),
         CliCommand::PlanSchedule(command) => schedule::execute(command, workspace_root),
+        CliCommand::PlanCompliance(path) => schedule::compliance::execute(path, workspace_root),
         CliCommand::PlanOmf(command) => schedule::omf::execute(command, workspace_root),
         CliCommand::Plant(command) => plant::execute(command, workspace_root),
         CliCommand::ReconRun(path) => recon::execute(path, workspace_root),
@@ -3715,6 +3732,7 @@ fn execute_command_with_counts(
                 lane_cutoff::USAGE,
                 route_blend::USAGE,
                 schedule::USAGE,
+                schedule::compliance::USAGE,
                 schedule::omf::USAGE,
                 schedule::omf::SHELLS_USAGE,
                 schedule::omf::DESIGN_USAGE,
@@ -3944,6 +3962,8 @@ fn execute_command_with_counts(
             payload.push_str(schedule::ROBOT_DOCS_JSON);
             payload.push_str(",\"strata_update\":");
             payload.push_str(strata::update::ROBOT_DOCS_JSON);
+            payload.push_str(",\"plan_compliance\":");
+            payload.push_str(schedule::compliance::ROBOT_DOCS_JSON);
             payload.push_str(",\"plan_schedule_omf\":");
             payload.push_str(fmine_io::omf::scheduling::ROBOT_DOCS_JSON);
             payload.push_str(",\"plan_shells\":");

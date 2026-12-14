@@ -1,0 +1,29 @@
+{
+  "schema": "fmine.schedule-compliance.v1",
+  "schedule_id": "synthetic-shift-1",
+  "site_id": "invented-site",
+  "pit_id": "west-pit",
+  "element": "Au",
+  "evidence": "synthetic",
+  "mass_basis": "dry_metric_tonne",
+  "metal_basis": "contained_gram",
+  "ownership_basis": "100_percent_project",
+  "decision_cutoff_ns": 90,
+  "approved_at_ns": 80,
+  "schedule_available_at_ns": 85,
+  "period_start_ns": 100,
+  "period_end_ns": 200,
+  "observed_as_of_ns": 210,
+  "blocks": [
+    {"block_id": "ore", "due": "current", "is_waste": false, "face_available": true, "dry_tonnes": 100, "planned_metal_grams": 200, "predecessors": ["strip"]},
+    {"block_id": "strip", "due": "current", "is_waste": true, "face_available": true, "dry_tonnes": 20, "planned_metal_grams": 0, "predecessors": []},
+    {"block_id": "old-strip", "due": "backlog", "is_waste": true, "face_available": true, "dry_tonnes": 10, "planned_metal_grams": 0, "predecessors": []},
+    {"block_id": "replacement", "due": "unscheduled", "is_waste": false, "face_available": false, "dry_tonnes": 40, "planned_metal_grams": 20, "predecessors": []}
+  ],
+  "movements": [
+    {"movement_id": "old-1", "block_id": "old-strip", "at_ns": 110, "available_at_ns": 125, "dry_tonnes": 5, "contained_metal_grams": 0},
+    {"movement_id": "strip-1", "block_id": "strip", "at_ns": 120, "available_at_ns": 140, "dry_tonnes": 10, "contained_metal_grams": 0},
+    {"movement_id": "ore-1", "block_id": "ore", "at_ns": 130, "available_at_ns": 150, "dry_tonnes": 60, "contained_metal_grams": 120},
+    {"movement_id": "replacement-1", "block_id": "replacement", "at_ns": 140, "available_at_ns": 160, "dry_tonnes": 40, "contained_metal_grams": 20}
+  ]
+}

@@ -20,6 +20,7 @@ use fmine_optimize::{
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+pub mod compliance;
 mod guidance;
 pub mod omf;
 

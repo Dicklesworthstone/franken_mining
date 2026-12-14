@@ -3340,3 +3340,38 @@ registered thresholds, condition results and included/excluded treatment. The co
 bind the worksheet and registry hashes and retain all four authority flags as false. Missing facts,
 unsupported rules and overlapping direct/driver/project items refuse. These are conditional declared
 classifications, not authenticated accounting decisions or completed WGC reproduction gates.
+
+### Observed schedule compliance and carried stripping debt (bd-uxg1)
+
+DESIGN (plan §15.8): `plan compliance --input <worksheet.json>` reads a bounded 4 MiB,
+SHA-256-bound `fmine.schedule-compliance.v1` declaration and delegates accounting to
+`fmine_plan::stochastic::compliance::evaluate_compliance`. All masses are dry metric tonnes,
+contained metal is grams of one declared element, and ownership is 100% project. Every block
+is a remaining period-start inventory assigned once to current obligations, opening backlog
+or unscheduled inventory. Partial movements preserve exact decimal mass conservation.
+The input's original decimal must survive the quantity interface unchanged, including equivalent
+scientific notation. Mass, metal and debt outputs must likewise retain their exact decimal value;
+otherwise the result refuses with `FMINE-REF-207`. Dimensionless ratios remain approximations.
+
+The approved schedule and its availability must precede the decision cut at or before the
+physical period. The separate review cut covers the complete half-open period and every
+supplied movement's availability. These checks establish temporal admissibility, not approval
+authentication or completeness of the supplied movements. `face_available` is a fixed
+whole-period declaration; extraction from an unavailable face is a reported finding.
+
+JSON separates spatial, total-volume, contained-metal and sequence ratios. It retains
+current/backlog/unscheduled extraction, opening/cleared/new/closing debt and
+closing stripping debt, per-block balances, unfinished predecessors and source anchors.
+Markdown summarizes quantities, ratios, finding counts and source/result digests.
+Equal-time movements cannot establish predecessor completion order. Unknown or duplicate
+records, cycles, impossible inventory, unsupported bases and arithmetic overflow refuse.
+Zero planned metal or zero supplied extraction leaves the relevant ratio undefined (`null`).
+Canonical declarations and exact results bind the digest; the command does not mutate inputs.
+
+The report remains Assumed, uncalibrated and without an estimated uncertainty interval.
+Source hashes do not authenticate mine observations, approval or completeness. Actual metal
+may differ from planned metal; observed aggregates do not establish a surveyed residual metal
+inventory. No hierarchical compliance probability, future forecast, calibrated planning-value
+claim or physical/disclosure authority is inferred. The invented worksheet in
+`tests/planning/schedule_compliance.json` exposes volume substitution, sequence failure,
+unavailable faces and carried stripping debt through the public CLI router.
