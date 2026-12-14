@@ -30,7 +30,7 @@ fn bad(detail: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::UndeclaredUnitBasisOrTz107, detail)
 }
 
-fn object(value: &Json, allowed: &[&str]) -> Result<(), Refusal> {
+pub(super) fn object(value: &Json, allowed: &[&str]) -> Result<(), Refusal> {
     let fields = value
         .as_object()
         .ok_or_else(|| bad("expected a worksheet object"))?;
@@ -38,19 +38,19 @@ fn object(value: &Json, allowed: &[&str]) -> Result<(), Refusal> {
         .iter()
         .find(|(key, _)| !allowed.contains(&key.as_str()))
     {
-        return Err(bad(format!("unknown schedule-compliance field {key}")));
+        return Err(bad(format!("unknown schedule worksheet field {key}")));
     }
     Ok(())
 }
 
-fn label(value: &str) -> bool {
+pub(super) fn label(value: &str) -> bool {
     !value.is_empty()
         && value.trim() == value
         && value.len() <= 128
         && !value.chars().any(char::is_control)
 }
 
-fn text<'a>(value: &'a Json, key: &str) -> Result<&'a str, Refusal> {
+pub(super) fn text<'a>(value: &'a Json, key: &str) -> Result<&'a str, Refusal> {
     value
         .get(key)
         .and_then(Json::as_str)
@@ -62,14 +62,14 @@ fn text<'a>(value: &'a Json, key: &str) -> Result<&'a str, Refusal> {
         })
 }
 
-fn timestamp(value: &Json, key: &str) -> Result<i64, Refusal> {
+pub(super) fn timestamp(value: &Json, key: &str) -> Result<i64, Refusal> {
     value
         .get(key)
         .and_then(Json::i64)
         .ok_or_else(|| bad(format!("{key} requires integer UTC nanoseconds within i64")))
 }
 
-fn quantity<D, B, R>(value: &Json, key: &str) -> Result<Qty<D, B, R>, Refusal> {
+pub(super) fn quantity<D, B, R>(value: &Json, key: &str) -> Result<Qty<D, B, R>, Refusal> {
     let token = value
         .get(key)
         .ok_or_else(|| bad(format!("missing {key}")))?;
@@ -98,14 +98,14 @@ fn quantity<D, B, R>(value: &Json, key: &str) -> Result<Qty<D, B, R>, Refusal> {
     Ok(Qty::new(number))
 }
 
-fn boolean(value: &Json, key: &str) -> Result<bool, Refusal> {
+pub(super) fn boolean(value: &Json, key: &str) -> Result<bool, Refusal> {
     value
         .get(key)
         .and_then(Json::as_bool)
         .ok_or_else(|| bad(format!("{key} requires true or false")))
 }
 
-fn rows<'a>(value: &'a Json, key: &str, limit: usize) -> Result<&'a [Json], Refusal> {
+pub(super) fn rows<'a>(value: &'a Json, key: &str, limit: usize) -> Result<&'a [Json], Refusal> {
     value
         .get(key)
         .and_then(Json::as_array)
@@ -247,7 +247,7 @@ fn parse(value: &Json, source: &SourceAnchor) -> Result<ComplianceInput, Refusal
     })
 }
 
-fn obj(fields: &[(&str, String)]) -> String {
+pub(super) fn obj(fields: &[(&str, String)]) -> String {
     format!(
         "{{{}}}",
         fields
@@ -258,15 +258,23 @@ fn obj(fields: &[(&str, String)]) -> String {
     )
 }
 
-fn array(items: impl Iterator<Item = String>) -> String {
-    format!("[{}]", items.collect::<Vec<_>>().join(","))
+pub(super) fn array(items: impl Iterator<Item = String>) -> String {
+    let mut result = String::from("[");
+    for (index, item) in items.enumerate() {
+        if index != 0 {
+            result.push(',');
+        }
+        result.push_str(&item);
+    }
+    result.push(']');
+    result
 }
 
-fn strings(values: &[String]) -> String {
+pub(super) fn strings(values: &[String]) -> String {
     array(values.iter().map(|v| j(v)))
 }
 
-fn anchor(source: &SourceAnchor) -> String {
+pub(super) fn anchor(source: &SourceAnchor) -> String {
     obj(&[
         ("path", j(&source.artifact_path)),
         ("sha256", j(&Digest32(source.artifact_sha256).to_hex())),
@@ -278,7 +286,7 @@ fn optional<D, B, R>(value: Option<Qty<D, B, R>>) -> String {
     value.map_or_else(|| "null".into(), |q| q.value().to_string())
 }
 
-fn render(report: &ComplianceReport, evidence: &str) -> Envelope {
+pub(super) fn render(report: &ComplianceReport, evidence: &str) -> Envelope {
     let input = &report.input;
     let amounts = [
         ("planned_dry_tonnes", report.planned_dry_tonnes),

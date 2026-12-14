@@ -3409,3 +3409,38 @@ The controls cover both source formats together, original provenance, values bey
 integer precision, native gold/copper units, conflicts, reporter-order determinism, explicit shares,
 source corruption, label mismatches, publication cuts and admission refusals. They do not establish
 historical partner figures or independent readings of the registered live filings.
+
+### Conditional paired schedule execution (bd-uxg1)
+
+DESIGN (plan §15.8): `plan execution --input <worksheet.json>` reads a bounded 4 MiB
+`fmine.schedule-execution.v1` worksheet and evaluates every declared plan under every named
+execution scenario through `fmine_plan::stochastic::execution::evaluate_execution`. One plan
+is the paired baseline. Inputs explicitly use dry metric tonnes, contained grams, 100% project
+ownership, USD and `period_block_net_contribution`; block values are homogeneous remaining
+inventory contributions, including negative waste costs. No conversion, fixed-cost model,
+discounting or accounting certification is implied.
+Each plan must contain a current obligation as well as any carried backlog; an all-backlog
+plan has no current-period compliance denominator and is refused.
+
+The source-bound input names remaining blocks, opening backlog, ordered target blocks,
+predecessors, face availability, crew roles, and ordered adjacent alternatives. A scenario names
+unavailable faces and roles and a share in [0,1] limiting each original block's attainable mass.
+Every case starts from the same physical inventory. Substitutes use their own finite mass,
+contained metal and value, and do not clear the missed target's sequence debt. Preconditions
+must finish before a block can be extracted. Source labels declare adjacency; the kernel does
+not infer geometry, geotechnical approval or crew competence.
+
+Plan approval, plan availability and scenario availability must be no later than the decision
+cut, which precedes the physical period. Generated movement instants encode ordering only;
+all movement and review timestamps in the nested compliance result are hypothetical. The
+command preserves the original worksheet, plan/scenario source anchors, exact monetary
+deltas, per-block balances, metal, opening/new/closing debt, stripping debt, blockages and
+digests. Values that cannot retain exact decimal arithmetic in the quantity interface refuse.
+
+`brittle` is a strict paired reversal: a candidate beats the baseline in nominal contribution
+and loses to that same baseline under the same declared scenario. Named scenarios have no
+fitted probabilities or weights. No mean winner, expected NPV, VSS, calibrated interval or
+registered forecast is reported. Outputs remain Assumed and uncalibrated; all four authority
+flags are false. The synthetic fixture `tests/planning/schedule_execution.json` and public
+router tests retain a nominal USD 200 advantage reversing to minus USD 600 while 100 dry
+tonnes of deferred target inventory remain debt.

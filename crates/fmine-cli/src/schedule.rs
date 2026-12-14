@@ -21,6 +21,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 pub mod compliance;
+pub mod execution;
 mod guidance;
 pub mod omf;
 

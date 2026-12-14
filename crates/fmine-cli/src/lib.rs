@@ -132,6 +132,8 @@ pub enum CliCommand {
     PlanSchedule(schedule::Command),
     /// Compare an approved period schedule with observed block movements and carried debt.
     PlanCompliance(PathBuf),
+    /// Stress-test paired plan execution with finite substitutes, blockages and carried debt.
+    PlanExecution(PathBuf),
     /// Checked OMF period schedules and nested revenue-factor shells under explicit declarations.
     PlanOmf(schedule::omf::Command),
     /// Account or reconcile declared elemental inventory with original observations retained.
@@ -1536,6 +1538,7 @@ pub fn parse_args(
             | route_blend::VERB
             | "plan schedule"
             | schedule::compliance::VERB
+            | schedule::execution::VERB
             | "plan shells"
             | "plan design"
             | "html claims"
@@ -1697,6 +1700,18 @@ pub fn parse_args(
                     CliCommand::PlanCompliance(path.into())
                 }
                 _ => return Err(format!("expected 'fmine {}'", schedule::compliance::USAGE)),
+            },
+            schedule::execution::VERB => match words.as_slice() {
+                [plan, execution, input, path]
+                    if plan == "plan"
+                        && execution == "execution"
+                        && input == "--input"
+                        && !path.trim().is_empty()
+                        && !path.starts_with("--") =>
+                {
+                    CliCommand::PlanExecution(path.into())
+                }
+                _ => return Err(format!("expected 'fmine {}'", schedule::execution::USAGE)),
             },
             "plan schedule" if words.iter().any(|word| word == "--omf" || word == "--spec") => {
                 CliCommand::PlanOmf(schedule::omf::parse(&words)?)
@@ -3217,6 +3232,7 @@ fn execute_command_with_counts(
         CliCommand::PlanBlend(path) => route_blend::execute(path, workspace_root),
         CliCommand::PlanSchedule(command) => schedule::execute(command, workspace_root),
         CliCommand::PlanCompliance(path) => schedule::compliance::execute(path, workspace_root),
+        CliCommand::PlanExecution(path) => schedule::execution::execute(path, workspace_root),
         CliCommand::PlanOmf(command) => schedule::omf::execute(command, workspace_root),
         CliCommand::Plant(command) => plant::execute(command, workspace_root),
         CliCommand::ReconRun(path) => recon::execute(path, workspace_root),
@@ -3733,6 +3749,7 @@ fn execute_command_with_counts(
                 route_blend::USAGE,
                 schedule::USAGE,
                 schedule::compliance::USAGE,
+                schedule::execution::USAGE,
                 schedule::omf::USAGE,
                 schedule::omf::SHELLS_USAGE,
                 schedule::omf::DESIGN_USAGE,
@@ -3965,6 +3982,8 @@ fn execute_command_with_counts(
             payload.push_str(strata::update::ROBOT_DOCS_JSON);
             payload.push_str(",\"plan_compliance\":");
             payload.push_str(schedule::compliance::ROBOT_DOCS_JSON);
+            payload.push_str(",\"plan_execution\":");
+            payload.push_str(schedule::execution::ROBOT_DOCS_JSON);
             payload.push_str(",\"plan_schedule_omf\":");
             payload.push_str(fmine_io::omf::scheduling::ROBOT_DOCS_JSON);
             payload.push_str(",\"plan_shells\":");

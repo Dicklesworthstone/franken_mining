@@ -135,6 +135,12 @@ mutates_authority = false
 description = "Compare an approved period schedule with observed block movements, separating spatial, volume, metal and sequence compliance from carried stripping debt"
 
 [[verb]]
+path = "plan execution"
+subsystem = "Pushback"
+mutates_authority = false
+description = "Stress-test candidate schedules against a paired baseline under declared execution scenarios, finite adjacent substitutes and carried sequence debt"
+
+[[verb]]
 path = "plan cutoff"
 subsystem = "Pushback"
 mutates_authority = false

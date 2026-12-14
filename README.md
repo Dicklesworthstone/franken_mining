@@ -261,6 +261,28 @@ This is arithmetic on supplied declarations. It does not establish an independen
 record, a fitted compliance probability or a calibrated planning recommendation. See
 `fmine robot-docs` under `plan_compliance` for the full worksheet contract.
 
+## Check whether execution reverses a plan's advantage
+
+DESIGN (`bd-uxg1`, plan §15.8). Compare candidate plans with one declared baseline under the same
+named execution scenarios:
+
+```bash
+cargo run -p fmine-cli -- plan execution --input tests/planning/schedule_execution.json --json
+```
+
+The synthetic example gives the higher-grade plan a nominal USD 1,000 contribution against the
+baseline's USD 800. When its rich face is unavailable, the only declared adjacent substitute supplies
+100 dry tonnes and 50 contained grams, contributing USD 200. The plan is flagged brittle for that
+scenario: its paired advantage reverses from USD 200 to minus USD 600, while the missed 100 tonnes
+remain sequence debt. Substitution cannot erase that debt or create additional block inventory.
+
+Every candidate starts from the same remaining inventory. The evaluator honors declared predecessor
+completion, face and crew-role availability, ordered substitutes, and a scenario's per-block attainable
+fraction. It retains hypothetical movements, physical balances, stripping debt, source hashes and exact
+USD deltas for each case. These are conditional stress tests with assumed inputs; the command does not
+fit scenario probabilities, publish an expected-value winner, register a forecast or claim calibration.
+See `fmine robot-docs` under `plan_execution` for the worksheet contract.
+
 ## Explain an AISC change between selected quarters
 
 DESIGN (BD-333). Select two original quarterly releases to inspect the source-bound cost bridge:
