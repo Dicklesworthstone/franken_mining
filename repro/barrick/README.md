@@ -530,7 +530,8 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    empty. The script snapshots and verifies the workbook bytes for the independent readers and seals their
    output before any fmine run. It then prints candidate `[[source]]` rows with conservative `retrieved_utc`.
    Each sealed extraction census includes the fetched workbook's SHA-256 and the independently enumerated
-   AISC identities by sheet, cell and family. A dry run carries forward
+   AISC identities by sheet, cell and family. Current seals also retain the displayed-value reader's
+   state and any refusal reason for each target in `aisc_identity_states`. A dry run carries forward
    reviewed publication evidence and filed-page references when the candidate matches the registered source identity.
    Keep the registry's historical retrieval default unchanged.
 4. **Commit the rows alone.** Paste them into `registries/sources/barrick.toml`, then confirm each `kind`. Edit
@@ -559,6 +560,12 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
    family. Any identity population mismatch returns nonzero, even when the total counts agree. A complete
    matching population reports `aisc_identity_population_equal: true`. Each coverage record names its `scope`.
    Older column-only seals report `scope: "column"`. Seals without identity keys report `null` for equality.
+   **DESIGN (bd-s9j3.5).** For matching populations, `new_aisc_states` counts agreements and differences
+   against the sealed reader. Each `aisc_state_difference` gives the workbook hash, sheet, cell, family,
+   both states and any reader refusal. Earlier seals without states report `null`. A different classification
+   warrants review because the importer can use additional ownership evidence. It does not fail extraction.
+   Separately, `historical_state_change` shows each retained cell whose state changed between the bounded and
+   expanded runs. These comparisons apply to the current script. Use the original readers for the Q4 trial.
    The replay checks both receipts' exception and refusal lists against their visible identity rows. The output
    names each new exception and each new refused identity. `new_refusal` includes the workbook digest, cell,
    family and reason. Table-level refusals have their own output records.

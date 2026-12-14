@@ -196,6 +196,7 @@ assert aisc["aisc_identity_cells"] == [
     ["S", "B7", "tcc_per_oz"], ["S", "B8", "aisc_per_oz"],
 ], aisc
 assert aisc["numeric"] == 7 and aisc["instances"] == 5
+assert aisc["aisc_identity_states"] == [key + ["i", None] for key in aisc["aisc_identity_cells"]]
 ledger, = (row for row in rows if "ledger" in row)
 assert ledger["ledger"] == {"i": 5}, ledger
 
@@ -1054,7 +1055,8 @@ from register_vintage import jsonl, registry, sealed_population
 
 _, rows, _ = registry(sys.argv[2])
 first, *rest = jsonl(pathlib.Path(sys.argv[3]) / "oracle.jsonl")
-for bad in (dict(first, numeric=-1), dict(first, numeric=True), dict(first, digest=None)):
+partial = {k: v for k, v in first.items() if k != "aisc_identity_states"}
+for bad in (dict(first, numeric=-1), dict(first, numeric=True), dict(first, digest=None), partial):
     try:
         sealed_population([bad, *rest], rows, "2026Q2")
     except SystemExit as failure:
@@ -1159,6 +1161,35 @@ assert source["aisc_identity_cells"] == [
     ["S", "B7", "tcc_per_oz"], ["S", "B8", "aisc_per_oz"],
 ]
 registered = [{"file": name, "kind": "aisc_reconciliation"}]
+states = source["aisc_identity_states"]
+digests = {name: source["sha256"]}
+for invalid in (None, states[:-1], states + states[:1], [*states[:-1], states[0]],
+                [*states[:-1], states[-1][:3] + ["unknown", None]],
+                [*states[:-1], states[-1][:3] + ["v", None]]):
+    with contextlib.redirect_stderr(io.StringIO()) as error:
+        try:
+            register_vintage.check_sealed_states(dict(source, aisc_identity_states=invalid))
+        except SystemExit as failure:
+            assert failure.code == 1 and "invalid sealed AISC identity states" in error.getvalue()
+        else:
+            raise AssertionError("malformed state seal passed")
+
+# DESIGN. Exchange two states without changing totals, then reverse the receipt order.
+states[2] = states[2][:3] + ["v", "attributable share needed"]
+register_vintage.check_sealed_states(source)
+submitted = [dict(at=f"{name}:{sheet}!{cell}", family=family, state=state)
+             for sheet, cell, family, state, _ in states]
+submitted[0]["state"], submitted[2]["state"] = "v", "i"
+with contextlib.redirect_stdout(io.StringIO()) as output:
+    assert register_vintage.compare_states([source], [], submitted[::-1], digests) == (
+        0, dict(compared=5, agreed=3, different=2))
+first, last = map(json.loads, output.getvalue().splitlines())
+assert first == dict(stage="aisc_state_difference", file=name, sha256=digests[name], sheet="S", cell="B3",
+                     family="tcc_footing", reader="i", reader_refusal=None, importer="v")
+assert last == dict(stage="aisc_state_difference", file=name, sha256=digests[name], sheet="S", cell="B6",
+                    family="cos_per_oz", reader="v", reader_refusal="attributable share needed", importer="i")
+del source["aisc_identity_states"]
+assert register_vintage.compare_states([source], [], submitted, digests) == (0, None)
 shifted_rows = {(name, sheet, "B9" if cell == "B8" else cell, family): 1
                 for sheet, cell, family in source["aisc_identity_cells"]}
 bad_cells = dict(source, aisc_identity_cells=[["S", "XFE1", "tcc_footing"]])
@@ -1329,6 +1360,8 @@ done
 rehearse historical_state_change
 historical_keys_retained() {
   [[ $code -eq 0 && "$out" == *'"historical_identity_population_equal":true'* &&
+    "$out" == *'"stage":"historical_state_change"'*'"cell":"B3","family":"tcc_footing","through":"i","expanded":"iv"'* &&
+    "$out" == *'"historical_state_changes":1,"new_aisc_states":{"compared":5,"agreed":5,"different":0}'* &&
     "$out" == *'"new_instances":5'* && "$out" == *'"iv":1'* ]]
 }
 check historical_state_change_preserves_membership "exit $code: $err" historical_keys_retained
@@ -1336,6 +1369,7 @@ check historical_state_change_preserves_membership "exit $code: $err" historical
 rehearse identity_reporting
 identity_reporting() {
   [[ $code -eq 0 && "$out" == *'"stage":"new_instance"'*'"cell":"B8"'*'"family":"aisc_per_oz","state":"iv"'* &&
+    "$out" == *'"historical_state_changes":0,"new_aisc_states":{"compared":5,"agreed":3,"different":2}'* &&
     "$out" == *'"stage":"new_refusal"'*'"cell":"B7"'*'"family":"tcc_per_oz","state":"v"'* &&
     "$out" == *'"reason_code":"test_reason"'* && "$out" == *'"new_exceptions":1,"new_refusals":1'* ]]
 }

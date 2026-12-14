@@ -32,6 +32,7 @@ AISC_FAMILIES = {
     "TCC": "tcc_footing", "AISC": "aisc_footing", "COS/oz": "cos_per_oz",
     "TCC/oz": "tcc_per_oz", "AISC/oz": "aisc_per_oz",
 }
+AISC_STATES = ("i", "ii", "iii", "iv", "v", "np")
 
 
 def line(**kw):
@@ -237,21 +238,35 @@ def cmd_oracle(ws, dir_):
             aisc_sheets[name] = f"Q{quarter} {year}"
     _, res = census2.run(root, displayed=True, identity_cells=identity_cells, table_refusals=table_refusals,
                          release_sheets=aisc_sheets)
-    counts = {}
-    for _, _, _, _, _, state, _ in res:
-        counts[state] = counts.get(state, 0) + 1
+    counts = Counter(row[5] for row in res)
     identities = {name: [] for name in digests}
+    # DESIGN. Join by the reader's column and family before sealing exact cells. An
+    # unregistered header is a column refusal and contributes no individual targets.
+    states = {}
+    for file, sheet, column, _, family, state, reason in res:
+        if file in identities and family != "column":
+            key = file, sheet, column, family
+            if key in states:
+                refuse(f"ambiguous census state for {key}")
+            states[key] = state, reason if state == "v" else None
     for file, sheet, cell, family in identity_cells:
         if file in identities:
-            identities[file].append((sheet, cell, AISC_FAMILIES[family]))
+            key = file, sheet, workbook_column(cell), family
+            if key not in states:
+                refuse(f"missing census state for {key}")
+            identities[file].append((sheet, cell, AISC_FAMILIES[family], *states.pop(key)))
+    if states:
+        refuse(f"missing census cell for {next(iter(states))}")
     out = os.path.join(dir_, "oracle.jsonl")
     with open(out, "w", encoding="utf-8") as h:
         for name, digest in digests.items():
             o = fidelity.read(os.path.join(corpus, name))
+            cells = sorted(row[:3] for row in identities[name])
             h.write(json.dumps({"file": name, "sha256": digest, **o,
                                 "aisc_identities": sorted((sheet, workbook_column(cell), family)
-                                                          for sheet, cell, family in identities[name]),
-                                "aisc_identity_cells": sorted(identities[name]),
+                                                          for sheet, cell, family in cells),
+                                "aisc_identity_cells": cells,
+                                "aisc_identity_states": sorted(identities[name]),
                                 "instances": sum(1 for x in res if x[0] == name)}, separators=(",", ":")) + "\n")
         ledger = {"ledger": dict(sorted(counts.items())), "instances": len(res),
                   "files": sorted(source_sha256), "source_sha256": dict(sorted(source_sha256.items()))}
@@ -309,6 +324,27 @@ def check_sealed_census(name, row):
         refuse(f"invalid sealed extraction census for {name}", 1)
 
 
+def check_sealed_states(source):
+    if "aisc_identity_states" not in source:
+        return
+    rows = source["aisc_identity_states"]
+    error = f"invalid sealed AISC identity states for {source['file']}"
+    if not isinstance(rows, list):
+        refuse(error, 1)
+    keys = set()
+    for row in rows:
+        if not isinstance(row, list) or len(row) != 5 or not all(isinstance(s, str) and s for s in row[:3]):
+            refuse(error, 1)
+        sheet, cell, family, state, reason = row
+        if (not valid_workbook_cell(cell) or family not in AISC_FAMILIES.values() or state not in AISC_STATES
+                or (state == "v" and (not isinstance(reason, str) or not reason))
+                or (state != "v" and reason is not None)):
+            refuse(error, 1)
+        keys.add((sheet, cell, family))
+    if len(keys) != len(rows) or [list(k) for k in sorted(keys)] != source.get("aisc_identity_cells"):
+        refuse(error, 1)
+
+
 def sealed_population(oracle, registered, bound):
     sealed_files = [o for o in oracle if "file" in o]
     if not sealed_files:
@@ -325,6 +361,10 @@ def sealed_population(oracle, registered, bound):
         refuse("the sealed new workbook population does not match the registry after " + bound, 1)
     for row in sealed_files:
         check_sealed_census(row["file"], row)
+        check_sealed_states(row)
+    if any("aisc_identity_states" in row for row in sealed_files) and not all(
+            "aisc_identity_states" in row for row in sealed_files):
+        refuse("partial sealed AISC classification population", 1)
     if "historical_census" in ledger:
         historical = {r["file"] for r in registered if r["quarter"] <= bound}
         census = ledger["historical_census"]
@@ -697,13 +737,49 @@ def release_comparisons(payload, registered, bound):
                  input_claims_digest=report.get("input_claims_digest"), disclosure_check=report.get("disclosure_check"))
 
 
+def compare_states(sealed_files, prior, expanded, digests):
+    """DESIGN. Only compare matching populations. A change of evidence rule may change a state."""
+    def indexed(rows):
+        result = {}
+        for row in rows:
+            key = (*workbook_locator(row["at"]), row["family"])
+            if key in result:
+                refuse(f"ambiguous AISC classification at {key}", 1)
+            result[key] = row["state"]
+        return result
+
+    current = indexed(expanded)
+    historical = indexed(prior)
+    changes = 0
+    for key, state in sorted(historical.items()):
+        if state != current[key]:
+            file, sheet, cell, family = key
+            line(stage="historical_state_change", file=file, sha256=digests[file], sheet=sheet,
+                 cell=cell, family=family, through=state, expanded=current[key])
+            changes += 1
+    additions = [source for source in sealed_files if source["file"] in digests]
+    if not additions or any("aisc_identity_states" not in source for source in additions):
+        return changes, None
+    compared = differences = 0
+    for source in sorted(additions, key=lambda s: s["file"]):
+        file = source["file"]
+        for sheet, cell, family, state, reason in sorted(source["aisc_identity_states"]):
+            actual = current[file, sheet, cell, family]
+            compared += 1
+            if state != actual:
+                line(stage="aisc_state_difference", file=file, sha256=digests[file], sheet=sheet, cell=cell,
+                     family=family, reader=state, reader_refusal=reason, importer=actual)
+                differences += 1
+    return changes, dict(compared=compared, agreed=compared - differences, different=differences)
+
+
 def visible_ledger_counts(payload, mode):
     """Replay the visible totals used by the diff from the receipt's own records."""
     ledger = payload.get("identity_ledger")
     rows = payload.get("instances")
     if not isinstance(ledger, dict) or not isinstance(rows, list):
         refuse(f"the {mode} receipt is missing its visible identity ledger or records", 1)
-    totals = dict.fromkeys(("i", "ii", "iii", "iv", "v", "np"), 0)
+    totals = dict.fromkeys(AISC_STATES, 0)
     families = set(AISC_FAMILIES.values())
     family_counts = Counter()
     for row in rows:
@@ -944,6 +1020,9 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None, record=None):
     _, prior_totals = visible_ledger_counts(prior, "through")
     exceptions, refusals, not_published = visible_identity_details(pay["all"], aisc_digests, "all")
     visible_identity_details(prior, aisc_digests, "through")
+    changes = comparison = None
+    if historical_identity_equal and coverage_equal is not False and expanded_equal and source_bytes_equal:
+        changes, comparison = compare_states(sealed_files, prior["instances"], pay["all"]["instances"], aisc_digests)
     ledger = pay["all"]["identity_ledger"]
     sealed_table_refusals = oracle_ledger.get("aisc_table_refusals")
     sealed_refusal_scope = oracle_ledger.get("aisc_table_refusal_files")
@@ -990,6 +1069,7 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None, record=None):
          historical_epoch=pin["registry_epoch"], historical_pin_root=pin["state_root"],
          historical_pin_anchor=pin["anchor_id"], historical_pin_equal=pin_equal,
          historical_identity_population_equal=historical_identity_equal,
+         historical_state_changes=changes, new_aisc_states=comparison,
          counts={"through": prior_totals, "all": all_totals,
                  "oracle_census2": oracle_ledger["ledger"]},
          new_instances=all_count - retained_keys.total(),
