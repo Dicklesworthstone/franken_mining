@@ -80,7 +80,7 @@
 #decision[data-hold] strong { color: var(--coral) }
 #holdback { margin-top: 2.5rem; border-left: 2px solid var(--life); padding-left: clamp(.7rem, 2vw, 1.8rem) }
 #holdback h3 { color: var(--text); line-height: 1.2; font-size: 1.55em; letter-spacing: -.03em }
-#holdback p, #holdback label { display: block; margin-top: .8rem }
+#holdback p, #holdback [data-interactive] { display: block; margin-top: .8rem }
 #holdback .print { display: none }
 #target { display: block; width: 100%; margin: .3rem 0 1rem }
 #target-label, .review [data-result="Meets"] { color: var(--teal) }

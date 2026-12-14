@@ -9,9 +9,15 @@ import { bytes, definitions, entries, ref, render, version, words } from "./plan
 import { library, missing, reader, readerDock, search } from "./reader";
 
 const root = resolve(import.meta.dir, "..");
-const out = process.env.OUT_DIR ? resolve(process.env.OUT_DIR) : join(root, "out");
-// Pagefind leaves content-addressed shards from previous runs in its output directory.
-if (existsSync(out)) rmSync(out, { recursive: true, force: true });
+const standard = join(root, "out");
+const out = process.env.OUT_DIR ? resolve(process.env.OUT_DIR) : standard;
+// Pagefind needs a clean directory. Only the dedicated build output belongs
+// to this script. Never recursively clear a path supplied by the caller.
+if (out !== standard && existsSync(out) && readdirSync(out).length)
+  throw Error("OUT_DIR must be empty or new");
+const onlineReview = review();
+const offlineReview = review(true);
+if (out === standard && existsSync(standard)) rmSync(standard, { recursive: true, force: true });
 
 function emit(path: string, data: string | Uint8Array) {
   const dest = join(out, path);
@@ -111,7 +117,7 @@ page({
   description: "Trace tonnes, grade and gold at Kibali and Pueblo Viejo. Check two partners’ filings, replay a disputed stockpile survey and test a frozen forecast.",
   solid: true,
   head: `<link rel="stylesheet" href="${asset("/review.css")}"><script type="module" src="${reviewClient}"></script>`,
-  body: review(),
+  body: onlineReview,
 });
 // A forwardable copy for a meeting on a disconnected laptop. No issuer files,
 // network-dependent controls, online fonts or separate script dependencies.
@@ -127,9 +133,9 @@ emit("mine-review.html", `<!doctype html><html lang="en"><head><meta charset="ut
 <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
 <title>FrankenMining · Offline mine review</title>
 <meta property="og:image" content="${host + reviewCard.src}"><meta property="og:image:alt" content="${reviewCard.alt}">
-<meta name="twitter:image" content="${host + reviewCard.wide}"><meta name="twitter:image:alt" content="${reviewCard.alt}">
-<style>${css}.review {padding-top:3rem}</style></head><body data-pagefind-ignore="all">
-<main>${review(true).replaceAll('href="/#', `href="${origin}/#`)}</main>
+<meta name="twitter:image" content="${host + (reviewCard.wide ?? reviewCard.src)}"><meta name="twitter:image:alt" content="${reviewCard.alt}">
+<style>${css}@media screen { .review {padding-top:3rem} }</style></head><body data-pagefind-ignore="all">
+<main>${offlineReview.replaceAll('href="/#', `href="${origin}/#`)}</main>
 <script>${(await portable.outputs[0]!.text()).replaceAll("</script", "<\\/script")}</script></body></html>`);
 for (const entry of entries) {
   const { html, used } = render(entry);
@@ -201,3 +207,4 @@ emit(
 console.log(
   `Built plan ${version}: ${entries.length} reader entries, ${definitions.size} linked identifiers, ${bytes.length} Markdown bytes.`,
 );
+if (process.argv.includes("--index")) await Bun.$`pagefind --site ${out} --quiet`;

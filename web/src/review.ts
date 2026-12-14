@@ -2,15 +2,17 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { escape, repo } from "./layout";
-import { decision, holdbacks, micro } from "./reconciliation";
+import { decision, holdbacks, micro, pocketResult } from "./reconciliation";
 
 const root = resolve(import.meta.dir, "../..");
-const source = `${repo}/blob/main`;
+// FACT. Pin the proof, worksheets and source registers cited by both copies.
+// Moving main must not change what an already downloaded review points to.
+const source = `${repo}/blob/b56c5fbb1810ca48173302945ac67cdb4dca0984`;
 const record = "forecasts/q1-2027";
 const proof = `${source}/docs/delivery/GATE-TOUCH-06.md`;
 const periods = ["2025Q1", "2025Q2", "2025Q3", "2025Q4", "2026Q1", "2026Q2", "2026Q3"];
 
-type Pin = { file: string; sha256: string; bytes: number; published_at: string };
+type Pin = { file: string; sha256: string; bytes: number; published_at: string; published_at_basis: string };
 function registry(issuer: string) {
   return Bun.TOML.parse(readFileSync(resolve(root, "registries/sources", issuer + ".toml"), "utf8"));
 }
@@ -35,15 +37,24 @@ export function pairs() {
 
 // FACT. Same length framing as fmine-calib/src/record.rs. The timestamp proof
 // belongs to this exact digest. A candidate or a new cohort cannot inherit it.
-export function frozen(read = (name: string) => readFileSync(resolve(root, record, name), "utf8")) {
-  const frame = (tag: string, ...parts: string[]) => createHash("sha256")
-    .update(tag + "\n" + parts.map((p) => `${Buffer.byteLength(p)}\n${p}`).join("")).digest("hex");
+export function frozen(read = (name: string) => readFileSync(resolve(root, record, name))) {
+  const frame = (tag: string, ...parts: Buffer[]) => {
+    const hash = createHash("sha256").update(tag + "\n");
+    for (const part of parts) hash.update(`${part.byteLength}\n`).update(part);
+    return hash.digest("hex");
+  };
   const csv = read("forecasts.csv"), manifest = read("manifest.toml");
   const digest = frame("FMREC1", manifest, csv), rules = frame("FMRUL1", read("rules.toml"));
   if (digest !== "571253d215ab8a8e33a9638dddd38296a29189b2f153c55e670f3b3efd0c3d4e" ||
-      digest !== read("record.sha256").trim() || rules !== read("rules.sha256").trim() ||
-      rules !== (Bun.TOML.parse(manifest) as { rules_sha256: string }).rules_sha256) throw Error("Forecast or scoring rules changed");
-  const rows = csv.trim().split("\n").slice(1).map((line) => {
+      digest !== read("record.sha256").toString().trim() || rules !== read("rules.sha256").toString().trim() ||
+      rules !== (Bun.TOML.parse(manifest.toString()) as { rules_sha256: string }).rules_sha256) throw Error("Forecast or scoring rules changed");
+  // xtask forecast-record-verify verifies the TSA chain and proof order. Here
+  // require exactly those two verified binary responses before claiming a date.
+  const proofHash = (name: string) => createHash("sha256").update(read(name)).digest("hex");
+  if (proofHash("record.tsr") !== "8286f95b3e42daeebe30e1911e0c9ebe7a756eb148376cc650b9f819b21ccdfa" ||
+      proofHash("rules.tsr") !== "eea282b74f1efed941a5fc23efd0e0a5cff6dc8e8ec4bbf6290011ffd7fe2f0a")
+    throw Error("Timestamp proof changed");
+  const rows = csv.toString().trim().split("\n").slice(1).map((line) => {
     const [site, target, point, lo, hi, flag] = line.split(",");
     if (!site || target !== "production" || flag !== "true" || !point || !lo || !hi ||
         micro(lo) > micro(point) || micro(point) > micro(hi)) throw Error("Invalid forecast");
@@ -64,14 +75,16 @@ function report(name: string, locator: string, digest: string) {
 
 function publicCases() {
   const { html } = registry("newmont") as { html: (Pin & { url: string })[] };
-  const newmont = html.find((p) => p.file === "nem-20251231.htm")!;
+  const newmont = html.find((p) => p.file === "nem-20251231.htm");
+  if (newmont?.sha256 !== "5626c01aca3dc561cc18c886d8aad11cab5f96d68b44fdb8e3a78a89b2beb8dc")
+    throw Error("Recheck the Newmont ownership reference");
   return `<div class="cases">
   <section id="kibali">
     <p class="micro">01 / DRC · AngloGold Ashanti 45%</p><h2>Kibali</h2>
     <p>Truck counts and grade control indicated more tonnes at a lower grade than the planned open-pit blocks. The two differences largely cancelled in the gold total.</p>
     ${variances([12.8, -12.7, -1.5], "Truck-based estimate vs surveyed block depletion")}
     <p><b>Geology</b> Would the same pattern survive a cut by bench and destination? The report describes dilution close to expectations. These figures alone cannot establish ore loss.</p>
-    <p><b>One check to pursue</b> In the separate 2024 table, dividing mill check-out ounces by the grade-control call gives a ratio 6.16 percentage points above the printed factor. Ask which adjustments apply before treating it as an error.</p>
+    <p><b>One check to pursue</b> In the 2024 row of Table 15-27, dividing mill check-out ounces by the grade-control call gives a ratio 6.16 percentage points above the printed factor. Ask which adjustments apply before treating it as an error.</p>
     ${report("Kibali", "Tables 15-24 and 15-27, pp. 206, 208", "12dc4972e13079a1b8a25ab2771a6d02c19b8d83924aefe23cff71513475d07e")}
     <a class="next" href="#partners">Compare both partners’ figures ↓</a>
   </section>
@@ -85,12 +98,14 @@ function publicCases() {
     <details class="screen"><summary>Check Newmont’s interest</summary><a href="${escape(newmont.url)}">Newmont 2025 Form 10-K</a> · HTML table 13, row 11. Ownership alone cannot establish a common accounting basis.<code>SHA-256 ${newmont.sha256}</code></details>
     <a class="next" href="#shift">Replay a stockpile dispute ↓</a>
   </section></div>
-  <p class="note">Calculations use 2025 project totals at 100% for both mines. Each bar shows (comparison ÷ reference − 1) × 100, using each published column separately. Reclaim share uses stocks to crusher ÷ actual crusher feed. Both sites already reconcile production.</p>`;
+  <p class="note">Both charts use 2025 figures before allocating ownership shares. Kibali covers open-pit ore only. Each bar shows (comparison ÷ reference − 1) × 100, using each published column separately. Reclaim share uses stocks to crusher ÷ actual crusher feed. Both sites already reconcile production.</p>`;
 }
 
 function partnerCheck() {
-  const link = (pin: Pin & { url: string }, issuer: string, locator: string) =>
-    `<div data-bytes="${pin.bytes}" data-hash="${pin.sha256}"><a href="${escape(pin.url)}" target="_blank" rel="noopener noreferrer">${issuer} ↗</a> · ${locator}<small>${escape(pin.file)} · ${pin.published_at}</small><code>SHA-256 ${pin.sha256}</code></div>`;
+  const link = (pin: Pin & { url: string }, issuer: string, locator: string) => {
+    const basis = pin.published_at_basis.startsWith("INFERENCE:") ? "Inferred publication date" : "Filing date";
+    return `<div data-bytes="${pin.bytes}" data-hash="${pin.sha256}"><a href="${escape(pin.url)}" target="_blank" rel="noopener noreferrer">${issuer} ↗</a> · ${locator}<small>${escape(pin.file)} · ${basis} ${escape(pin.published_at)}</small><code>SHA-256 ${pin.sha256}</code></div>`;
+  };
   return `<section id="partners">
     <p class="micro">03 / Joint venture · Public filings</p><h2>Would the partners agree?</h2>
     <p>Barrick and AngloGold Ashanti each report a 45% share of Kibali. We compared the current quarter’s attributable gold produced in thousands of ounces. All <strong>7 of 7</strong> pairs agree at published precision from Q1 2025 through Q3 2026.</p>
@@ -98,10 +113,10 @@ function partnerCheck() {
     <div class="screen">
     <p>Open a quarter to see both source locations. Save the original workbook and filing as linked. <span data-interactive hidden>Select the two unmodified files together to recalculate locally. Only these exact public files are accepted. Nothing is uploaded.</span></p>
     <div class="pairs">${pairs().map(({ period, book, filing, row, table }) =>
-      `<details data-row="${row}" data-table="${table}"><summary>${period.slice(4)} ${period.slice(0,4)} <span>0 koz difference</span></summary>
+      `<details data-row="${row}" data-table="${table}"><summary>${period.slice(4)} ${period.slice(0,4)} <span>Reference Δ 0 koz</span></summary>
       ${link(book, "Barrick Mine Stats", `QTD!C${row}`)}
       ${link(filing, "AngloGold Ashanti 6-K", `Table ${table}, row 9, current-quarter column`)}
-      <label data-interactive hidden>Recheck ${period} locally <input type="file" multiple accept=".xlsx,.htm,.html"></label><output aria-live="polite"></output></details>`
+      <label data-interactive hidden>Recheck ${period} locally <input type="file" autocomplete="off" multiple accept=".xlsx,.htm,.html"></label><output aria-live="polite"></output></details>`
     ).join("")}</div></div>
     <p class="print">Source locators · <a href="${source}/registries/sources/barrick.toml">Mine Stats</a> QTD!C17 (C16 in Q3 2026) and <a href="${source}/registries/sources/anglogold_ashanti.toml">AngloGold Ashanti 6-K</a> table 5 (4 in Q2 and Q3 2025), row 9, current-quarter column. Both registers list file hashes.</p>
   </section>`;
@@ -122,7 +137,7 @@ function exercise() {
         <fieldset><legend>Evidence available</legend>
         <label><input type="radio" name="asof" value="29"> First survey · 103 t</label>
         <label><input type="radio" name="asof" value="30" checked> Correction · 100 t</label></fieldset>
-        <label class="blend">Richer lot left on pile <b id="mix-label">50 dry t</b>
+        <label class="blend">Richer lot left on pile <b id="mix-label" aria-hidden="true">50 dry t</b>
           <input id="mix" type="range" min="0" max="100" value="50" step="1"></label>
       </div>
       <div class="first-state">${decision(29, 50)}</div>
@@ -132,10 +147,11 @@ function exercise() {
     <p class="note"><a href="${source}/crates/xtask/tests/forecast_plant_outcome.rs#L716">Inspect the native stockpile test</a> · <a href="/#plant">Explore the plant</a> · <a href="/#ledger">Follow the costs</a></p>
     <div id="holdback">
       <h3>Would you trade gold for a higher recovery rate?</h3>
-      <p>In a separate synthetic shift, holding back the high-grade pocket puts recovery above 85% across the assumed range. It also reduces gold recovered that shift by 18–51.2 g. Which measure matters more for the plan?</p>
+      <p>Consider a separate synthetic shift. <b id="pocket" aria-live="polite">${pocketResult(85)}</b> The holdback reduces gold recovered that shift by 18–51.2 g compared with using all the feed.</p>
       <div class="screen">
         <p class="note">The tested pile holds 80 g of gold at 90–95% recovery. The marginal pad holds 4–8 g and the high-grade pocket 45–64 g, both at 40–80% recovery. The model adds recoveries with no replacement feed. A blending interaction would invalidate the comparison.</p>
-        <label hidden data-interactive>Recovery target <output id="target-label" for="target">85%</output><input type="range" id="target" min="60" max="95" value="85"></label>
+        <div hidden data-interactive><label for="target">Recovery target</label> <output id="target-label" for="target">85%</output>
+          <input type="range" id="target" min="60" max="95" value="85"></div>
         <table><thead><tr><th>Hold back</th><th>Recovery</th><th>Gold (g)</th><th id="threshold">At 85%</th></tr></thead>
         <tbody>${holdbacks(85).map((r) => `<tr><th scope="row">${r.held}</th><td>${r.recovery}</td><td>${r.grams}</td><td data-result="${r.verdict}">${r.verdict}</td></tr>`).join("")}</tbody></table>
         <p class="note">“Meets” requires every admitted blend to reach the target. “Misses” means all fall short. Compare with the <a href="${source}/tests/decisions/stockpile_holdback.toml">original worksheet</a>.</p>
@@ -160,7 +176,7 @@ function forecasts() {
     <p class="print" id="print-score" hidden></p>
     <p>Lower scores are better. Start with the width of the range and add ten times the distance outside it. A wide interval costs points even on a hit. Trying an outcome leaves the record unchanged.</p>
     <p class="note">Only Barrick’s first Q1 2027 Mine Stats release can resolve these targets. Compare all three with a simple run-rate forecast and any eligible quarterly guidance on the same sites. Keep missing results open.</p>
-    <div class="citation"><a href="${source}/${record}/forecasts.csv">Forecast rows</a> · <a href="${source}/${record}/rules.toml">Scoring rules</a> · <a href="${source}/${record}/record.tsr">Timestamp proof</a> · <a href="/#journal">Explore the journal</a><code>Record SHA-256 ${digest}</code></div>
+    <div class="citation"><a href="${source}/${record}/forecasts.csv">Forecast rows</a> · <a href="${source}/${record}/manifest.toml">Manifest</a> · <a href="${source}/${record}/rules.toml">Scoring rules</a> · <a href="${source}/${record}/rules.tsr">Rules timestamp</a> · <a href="${source}/${record}/record.tsr">Forecast timestamp</a> · <a href="/#journal">Explore the journal</a><code>Record SHA-256 ${digest}</code></div>
   </section>`;
 }
 
@@ -178,6 +194,7 @@ function pilot() {
 }
 
 export function review(offline = false) {
+  const license = readFileSync(resolve(import.meta.dir, "../node_modules/fflate/LICENSE"), "utf8");
   return `<article class="review wrap"${offline ? "" : " data-pagefind-body"}>
     <header class="opening"><p class="micro">FrankenMining / Mine reconciliation</p>
     <h1>What do <em class="g">ounces leave out?</em></h1>
@@ -187,5 +204,6 @@ export function review(offline = false) {
     ${publicCases()}
     <div class="review-page">${partnerCheck()}${exercise()}</div>
     <div class="review-page">${forecasts()}${pilot()}</div>
+    <details class="screen" data-pagefind-ignore><summary>Workbook reader · fflate license</summary><small>${escape(license)}</small></details>
   </article>`;
 }

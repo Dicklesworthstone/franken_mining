@@ -1,30 +1,31 @@
-import { decision, holdbacks, score } from "../reconciliation";
+import { decision, holdbacks, pocketResult, score } from "../reconciliation";
 
 const mix = document.querySelector<HTMLInputElement>("#mix")!;
 const panel = document.querySelector<HTMLElement>("#decision")!;
-const first = document.querySelector<HTMLInputElement>('input[value="29"]')!;
+const first = document.querySelector<HTMLInputElement>('input[name="asof"][value="29"]')!;
 function replay() {
   const rich = mix.valueAsNumber;
   mix.disabled = first.checked;
+  mix.setAttribute("aria-valuetext", first.checked ? "On hold" : `${rich} dry tonnes`);
   panel.toggleAttribute("data-hold", first.checked);
   document.getElementById("mix-label")!.textContent = first.checked ? "On hold" : `${rich} dry t`;
   panel.innerHTML = decision(first.checked ? 29 : 30, rich);
 }
 mix.addEventListener("input", replay);
 document.querySelectorAll('input[name="asof"]').forEach((e) => e.addEventListener("change", replay));
-replay();
 
 const target = document.querySelector<HTMLInputElement>("#target")!;
 function compareLots() {
   document.getElementById("target-label")!.textContent = target.value + "%";
   document.getElementById("threshold")!.textContent = `At ${target.value}%`;
   const results = holdbacks(target.valueAsNumber);
+  target.setAttribute("aria-valuetext", target.value + "%");
+  document.getElementById("pocket")!.textContent = pocketResult(target.valueAsNumber);
   document.querySelectorAll<HTMLElement>("[data-result]").forEach((cell, i) => {
     cell.textContent = cell.dataset.result = results[i]!.verdict;
   });
 }
 target.addEventListener("input", compareLots);
-compareLots();
 
 const site = document.querySelector<HTMLSelectElement>("#site")!;
 const outcome = document.querySelector<HTMLInputElement>("#outcome")!;
@@ -49,7 +50,16 @@ function simulate() {
 }
 site.addEventListener("change", simulate);
 outcome.addEventListener("input", simulate);
-simulate();
+
+// History traversal can restore form values after the module and pageshow run.
+function refresh() {
+  replay();
+  compareLots();
+  simulate();
+}
+refresh();
+window.addEventListener("pageshow", () => requestAnimationFrame(refresh));
+window.addEventListener("beforeprint", refresh);
 
 async function check(files: File[], pair: HTMLElement) {
   if (files.length !== 2) return "Choose the two original files together.";

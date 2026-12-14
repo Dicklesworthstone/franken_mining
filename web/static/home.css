@@ -580,12 +580,13 @@
   }
   .stats a {
     display: grid;
-    grid-template-columns: 5.2rem 1fr;
+    grid-template-columns: 6.2rem 1fr;
     column-gap: 1rem;
     padding: 1rem 0;
   }
   .stats b {
     grid-row: span 2;
+    white-space: nowrap;
   }
   .stats strong {
     margin: 0.1rem 0 0;
@@ -753,6 +754,7 @@
 
 .more {
   display: inline-flex;
+  max-width: 100%;
   align-items: center;
   gap: 0.45rem;
   margin-top: 1rem;
@@ -764,6 +766,7 @@
   transition: color 0.2s;
 }
 .more svg {
+  flex-shrink: 0;
   width: 1rem;
   height: 1rem;
   transition: transform 0.35s var(--ease);

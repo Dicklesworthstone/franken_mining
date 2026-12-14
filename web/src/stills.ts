@@ -12,7 +12,7 @@ import { escape, mark } from "./layout";
 import { entries, groups } from "./plan";
 
 const root = resolve(import.meta.dir, "..");
-const out = join(root, "out");
+const out = process.env.OUT_DIR ? resolve(process.env.OUT_DIR) : join(root, "out");
 const media = join(root, "media");
 const dir = join(media, "share");
 // Photographs of the scenes are scratch: they live beside the other previews, never in out/ or media/.
@@ -303,7 +303,7 @@ h1 em{font-style:normal;background:linear-gradient(100deg,color-mix(in srgb,var(
 .foot{position:absolute;left:64px;bottom:46px;display:flex;gap:12px;z-index:2}
 .pill{font:600 19px/1 Mono;padding:12px 17px;border-radius:13px;border:1px solid color-mix(in srgb,var(--c) 44%,transparent);background:color-mix(in srgb,var(--c) 14%,#070505);color:color-mix(in srgb,var(--c) 50%,#fff)}
 .pill.b{border-color:rgb(255 255 255/.14);background:rgb(12 10 9/.8);color:#d6c8bb;font-weight:500}
-</style><img class="art" src="${base}/.art/${c.art}.png"><div class="veil"></div>${chips(c.art, h)}${c.numeral ? `<span class="num">${c.numeral}</span>` : ""}<i class="tick a"></i><i class="tick b"></i><div class="brand">${mark}FrankenMining</div><div class="copy"><p class="eyebrow">${escape(c.eyebrow)}</p><h1 data-fit>${escape(c.title).replace(/(\S+)$/, "<em>$1</em>").replace(/(?<![<\/\w])\w+-\w+(?![^<]*>)/g, '<span class="k">$&</span>')}<span style="margin-left:-.02em">.</span></h1>${c.sub ? `<p class="sub">${escape(c.sub)}</p>` : ""}</div><div class="foot"><span class="pill">${escape(c.tag)}</span><span class="pill b">System of record for mining</span><span class="pill b">frankenmining.com</span></div><i class="line"></i></div>`;
+</style><img class="art" src="${base}/.art/${c.art}.png"><div class="veil"></div>${chips(c.art, h)}${c.numeral ? `<span class="num">${c.numeral}</span>` : ""}<i class="tick a"></i><i class="tick b"></i><div class="brand">${mark}FrankenMining</div><div class="copy"><p class="eyebrow">${escape(c.eyebrow)}</p><h1 data-fit>${escape(c.title).replace(/(\S+)$/, "<em>$1</em>").replace(/(?<![<\/\w])\w+-\w+(?![^<]*>)/g, '<span class="k">$&</span>')}${/[.!?…]$/.test(c.title) ? "" : '<span style="margin-left:-.02em">.</span>'}</h1>${c.sub ? `<p class="sub">${escape(c.sub)}</p>` : ""}</div><div class="foot"><span class="pill">${escape(c.tag)}</span><span class="pill b">System of record for mining</span><span class="pill b">frankenmining.com</span></div><i class="line"></i></div>`;
 
 const homeCard = (h: number) => `<div class="card" style="--c:#f2a33c;--h:${h}px"><style>${chipCss}
 .art{position:absolute;inset:0;width:1200px;height:100%;object-fit:cover;filter:brightness(1.08) saturate(1.08)}
@@ -357,6 +357,7 @@ if (due.length || homeDue) {
     await page.setViewportSize({ width: 1200, height: h });
     const c = of ?? cards.find((x) => x.id === name);
     await page.setContent(`<!doctype html><meta charset="utf-8"><style>${css}</style>${c ? portraitCard(c, h) : html[name]}`, { waitUntil: "load" });
+    if (c && /[.!?…]\.$/.test(await page.locator("h1").innerText())) throw Error(`Duplicate punctuation on ${name}`);
     await page.evaluate(async () => {
       await document.fonts.ready;
       await Promise.all([...document.images].map((i) => i.decode()));

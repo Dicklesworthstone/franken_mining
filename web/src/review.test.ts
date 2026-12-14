@@ -2,13 +2,15 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { frozen, pairs, review } from "./review";
-import { decision, holdbacks, micro, quantity, score, shift } from "./reconciliation";
+import { decision, holdbacks, micro, pocketResult, quantity, score, shift } from "./reconciliation";
 
 const root = resolve(import.meta.dir, "../..");
 
 test("seven same-period filing pairs exclude the annual report and keep the Q3 row move", () => {
   const pins = pairs();
   expect(pins).toHaveLength(7);
+  expect(review().match(/Inferred publication date /g)).toHaveLength(7);
+  expect(review(true).match(/Filing date /g)).toHaveLength(7);
   expect(pins.map((p) => p.table)).toEqual([5, 4, 4, 5, 5, 5, 5]);
   expect(pins.map((p) => p.row)).toEqual([17, 17, 17, 17, 17, 17, 16]);
   for (const { book, filing, period } of pins) {
@@ -37,6 +39,7 @@ test("correction restores supply evidence without turning a mix assumption into 
   }
   expect(shift(29, 50)).toEqual(before);
   for (const rich of [NaN, -1, 1.2, 101]) expect(() => shift(30, rich)).toThrow();
+  expect(() => shift(28 as 29, 50)).toThrow("Unknown survey revision");
 });
 
 test("whole-lot bounds match the synthetic native recovery card including ties", () => {
@@ -51,6 +54,9 @@ test("whole-lot bounds match the synthetic native recovery card including ties",
   expect(holdbacks(80)[1]?.verdict).toBe("Uncertain");
   expect(holdbacks(86)[3]?.verdict).toBe("Uncertain");
   expect(holdbacks(95).every((r) => r.verdict === "Misses")).toBeTrue();
+  expect(pocketResult(85)).toContain("Every blend meets the 85% target");
+  expect(pocketResult(86)).toContain("Some blends miss the 86% target");
+  expect(pocketResult(95)).toContain("Every blend misses the 95% target");
 });
 
 test("only the time-proved record and scoring rules may reach either page", () => {
@@ -61,9 +67,12 @@ test("only the time-proved record and scoring rules may reach either page", () =
     for (const r of rows) expect(html).toContain(r.point);
     expect(html).not.toContain("candidate.csv");
   }
-  for (const changed of ["forecasts.csv", "manifest.toml", "rules.toml", "rules.sha256", "record.sha256"]) {
-    expect(() => frozen((name) => readFileSync(resolve(root, "forecasts/q1-2027", name), "utf8") +
-      (name === changed ? "x" : ""))).toThrow();
+  for (const changed of ["forecasts.csv", "manifest.toml", "rules.toml", "rules.sha256", "record.sha256", "rules.tsr", "record.tsr"]) {
+    expect(() => frozen((name) => {
+      const bytes = readFileSync(resolve(root, "forecasts/q1-2027", name));
+      if (name === changed) bytes[0] = bytes[0]! ^ 1;
+      return bytes;
+    })).toThrow(changed.endsWith(".tsr") ? "Timestamp proof changed" : "Forecast or scoring rules changed");
   }
 });
 

@@ -41,6 +41,8 @@ async function originals(page: Page) {
     await input.setInputFiles([htm, xlsx]);
     await row.locator("output").filter({ hasText: /Both hashes verified.* = 0 koz/ }).waitFor({ timeout: 5000 });
     if (i === 0) {
+      await input.setInputFiles([xlsx]);
+      await row.locator("output").filter({ hasText: "two original files" }).waitFor({ timeout: 5000 });
       const bytes = readFileSync(xlsx);
       bytes[0] = bytes[0]! ^ 1;
       await input.setInputFiles([
@@ -108,6 +110,11 @@ try {
   await page.locator(".hero-copy a[href='/review/']").click();
   await page.locator(".review.interactive").waitFor();
   assert.equal(await page.locator(".pairs details").count(), 7);
+  assert.equal(await page.getByRole("slider", { name: "Recovery target" }).count(), 1);
+  assert.equal(await page.getByRole("slider", { name: "Richer lot left on pile" }).count(), 1);
+  assert.deepEqual(await page.evaluate(() =>
+    [...document.querySelectorAll<HTMLInputElement>("main input, main select")].filter((el) => !el.labels?.length).map((el) => el.id)
+  ), []);
   if (process.env.FM_REVIEW_CORPUS === "1") await originals(page);
   await page.getByLabel("First survey").check();
   assert(await page.locator("#mix").isDisabled());
@@ -119,31 +126,61 @@ try {
   assert.match(await page.locator("#decision").innerText(), /400 g.*above.*100 g/s);
   await page.locator("#target").press("ArrowRight");
   assert.equal(await page.locator('[data-result="Meets"]').count(), 0);
+  assert.match(await page.locator("#pocket").innerText(), /Some blends miss the 86%/);
   await page.locator("#outcome").fill("200");
   assert.match(await page.locator("#score").innerText(), /Outside.*263\.752433/);
   await page.locator("#site").selectOption({ label: "Pueblo Viejo" });
   assert.match(await page.locator("#score").innerText(), /Inside.*103\.364997/);
   await page.emulateMedia({ media: "print" });
   assert.match(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), /light/);
+  assert(await page.locator("#pocket").isVisible());
+  assert.match(await page.locator("#pocket").innerText(), /Some blends miss the 86%/);
+  assert(await page.locator("#print-score").isVisible());
   assert.match(await page.locator("#print-score").innerText(), /Hypothetical.*Pueblo Viejo.*200 koz.*103\.364997/);
   await page.emulateMedia({ media: "screen" });
   await page.locator("#outcome").fill("-2");
   assert.doesNotMatch(await page.locator("#score").innerText(), /Score/);
   assert.equal(await page.locator("#print-score").textContent(), "");
-  await page.goto('/search/?q="disputed close"');
-  await page.locator('#results a[href^="/review/"]').first().waitFor({ timeout: 10000 });
-
   if (process.env.OUT_DIR) {
+    const [download] = await Promise.all([
+      page.waitForEvent("download", { timeout: 5000 }),
+      page.getByRole("link", { name: "Save offline copy" }).click(),
+    ]);
+    const file = resolve(process.env.OUT_DIR, "mine-review.html");
+    assert.equal(download.suggestedFilename(), "FrankenMining-review.html");
+    assert(readFileSync(await download.path()).equals(readFileSync(file)), "Download differs from the tested build");
     const offline = watch(await browser.newPage({ userAgent }));
     const requests: string[] = [];
     offline.on("request", (req) => { if (req.url().startsWith("http")) requests.push(req.url()); });
     await offline.context().setOffline(true);
-    await offline.goto(Bun.pathToFileURL(resolve(process.env.OUT_DIR, "mine-review.html")).href);
+    await offline.goto(Bun.pathToFileURL(file).href);
     await offline.locator(".review.interactive").waitFor({ timeout: 5000 });
+    await offline.getByRole("slider", { name: "Recovery target" }).press("End");
+    assert.match(await offline.locator("#pocket").innerText(), /Every blend misses the 95%/);
+    await offline.locator("#outcome").fill("0");
+    assert.match(await offline.locator("#score").innerText(), /Outside.*2263\.752433/);
     if (process.env.FM_REVIEW_CORPUS === "1") await originals(offline);
     assert.deepEqual(requests, []);
     await offline.close();
   }
+
+  // Chromium restores controls after the module runs when returning from search.
+  await page.getByLabel("First survey").check();
+  await page.locator("#target").press("End");
+  await page.goto('/search/?q="disputed close"');
+  await page.locator('#results a[href^="/review/"]').first().waitFor({ timeout: 10000 });
+  await page.goBack();
+  await page.locator(".review.interactive").waitFor();
+  await page.waitForFunction(() => {
+    const slider = document.querySelector<HTMLInputElement>("#target")!;
+    const held = document.querySelector<HTMLInputElement>('input[name="asof"][value="29"]')!.checked;
+    return document.querySelector("#threshold")!.textContent === `At ${slider.value}%` &&
+      document.querySelector("#decision")!.hasAttribute("data-hold") === held &&
+      document.querySelector<HTMLInputElement>("#mix")!.disabled === held;
+  }, undefined, { timeout: 3000 });
+  assert.equal(await page.locator("#threshold").innerText(), "At 95%");
+  assert.match(await page.locator("#decision").innerText(), /FMINE-REF-101/);
+  assert.equal(await page.locator(".pairs input").first().evaluate((e: HTMLInputElement) => e.files?.length), 0);
 
   /* The library and the search page. */
   await page.goto("/plan/");
@@ -211,12 +248,20 @@ try {
   for (const path of ["/", "/review/", "/plan/", "/plan/13/", "/plan/appendix-k/", "/search/"]) {
     await phone.goto(path);
     await phone.evaluate(() => document.fonts.ready);
+    if (path === "/") assert(await phone.locator(".stats b").evaluateAll((els) =>
+      els.length === 5 && els.every((e) => e.scrollWidth <= e.clientWidth)));
+    if (path === "/review/") await phone.locator(".pairs summary").first().click();
     const end = await phone.evaluate(() => document.documentElement.scrollHeight);
     for (let y = 0; y < Math.min(end, 40_000); y += 2500) {
       await phone.evaluate((to) => scrollTo({ top: to, behavior: "instant" }), y);
       await phone.waitForTimeout(60);
     }
     assert((await overflow(phone)) <= 0, `${path} scrolls sideways by ${await overflow(phone)} px`);
+    if (path === "/" || path === "/review/") {
+      await phone.setViewportSize({ width: 320, height: 740 });
+      assert((await overflow(phone)) <= 0, `${path} scrolls sideways on a narrow phone`);
+      await phone.setViewportSize({ width: 390, height: 844 });
+    }
     assert.equal(await phone.locator(".dock").isVisible(), path.startsWith("/plan/") && path !== "/plan/");
     await phone.evaluate(() => scrollTo({ top: 0, behavior: "instant" }));
     await phone.locator(".menu summary").click();
