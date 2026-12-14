@@ -239,6 +239,15 @@ pub enum EvaluatedModel {
 }
 
 impl EvaluatedModel {
+    pub fn to_brief(&self) -> Result<String> {
+        match self {
+            Self::Static(program) => program.to_brief(),
+            Self::Compact(program) => Ok(program.to_brief()),
+            Self::Recourse(program) => program.to_brief(),
+            Self::Kpi(program) => Ok(program.to_brief()),
+        }
+    }
+
     #[must_use]
     pub fn to_json(&self) -> String {
         match self {

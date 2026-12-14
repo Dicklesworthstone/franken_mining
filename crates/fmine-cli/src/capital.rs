@@ -96,9 +96,9 @@ fn comparison_envelope(
     bytes: usize,
 ) -> Envelope {
     let actions = match evaluated {
-        EvaluatedModel::Compact(_) => ",\"journal_actions\":[]".into(),
+        EvaluatedModel::Compact(_) => "[]".into(),
         EvaluatedModel::Static(program) => format!(
-            ",\"journal_actions\":[{}]",
+            "[{}]",
             journal_choices(program)
                 .iter()
                 .map(|choice| {
@@ -112,17 +112,13 @@ fn comparison_envelope(
                 .collect::<Vec<_>>()
                 .join(",")
         ),
-        EvaluatedModel::Recourse(program) => format!(
-            ",\"journal_actions\":{}",
-            staged_journal::actions_json(program)
-        ),
-        EvaluatedModel::Kpi(program) => format!(
-            ",\"journal_actions\":{}",
+        EvaluatedModel::Recourse(program) => staged_journal::actions_json(program),
+        EvaluatedModel::Kpi(program) => {
             reviewed_bundle_actions(kpi_journal_choices(program), program.digest())
-        ),
+        }
     };
     let payload = format!(
-        "{{\"mode\":\"{}\",\"source\":{},\"program\":{}{actions}}}",
+        "{{\"mode\":\"{}\",\"source\":{},\"program\":{},\"journal_actions\":{actions}}}",
         evaluated.mode(),
         worksheet_input::source_json(source, bytes),
         evaluated.to_json(),
@@ -278,12 +274,7 @@ pub(super) fn execute(model: &Path, root: &Path, brief: bool) -> Envelope {
         }
         let evaluated = fmine_capital::model::evaluate(&text, source.clone())?;
         let markdown = if brief {
-            let report = match &evaluated {
-                EvaluatedModel::Compact(program) => program.to_brief(),
-                EvaluatedModel::Static(program) => program.to_brief()?,
-                EvaluatedModel::Recourse(program) => program.to_brief()?,
-                EvaluatedModel::Kpi(program) => program.to_brief(),
-            };
+            let report = evaluated.to_brief()?;
             format!(
                 "{report}\n\nWorksheet SHA-256 `{}`.\n\n{}\n",
                 fmine_core::Digest32(source.artifact_sha256),
