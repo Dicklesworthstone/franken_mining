@@ -11,7 +11,7 @@
 schema = "fmine.sources.v1"
 issuer = "anglogold_ashanti"
 corpus_dir = "corpus_of_input_docs/downloaded/partners"
-retrieved_utc = "2026-12-13T03:55:31Z/04:08:24Z"
+retrieved_utc = "2026-12-13T03:55:31Z/2026-12-14T23:17:23Z"
 url_prefix = "https://www.sec.gov/Archives/edgar/data/1973832/"
 
 [[subject]]
@@ -116,3 +116,18 @@ published_at = "2026-11-05"
 published_at_basis = "FACT: SEC 6-K 0001973832-26-000173 filing date"
 bytes = 1871409
 sha256 = "98b6066708a9b0622b504054f1496801d3eeb664899d432a56887a40db6034b4"
+
+# FACT (bd-xzvb.1). Two unmodified responses captured on 2026-12-14, completed at
+# 23:16:48Z and 23:17:22Z, have the same bytes and hash below. They differ from the
+# earlier capture, which remains registered above; no source bytes are normalized.
+# DESIGN. A separate snapshot name preserves both original-file commitments. The
+# mapping retains machine extraction as issuer assertion, with no independent reader.
+[[html]]
+file = "agaq3sep2026operatingstati-20261214.htm"
+release = "2026Q3"
+url = "https://www.sec.gov/Archives/edgar/data/1973832/000197383226000173/agaq3sep2026operatingstati.htm"
+url_basis = "fetched and verified 2026-12-14"
+published_at = "2026-11-05"
+published_at_basis = "FACT: SEC 6-K 0001973832-26-000173 filing date; the operating statistics also print 5 November 2026"
+bytes = 1871420
+sha256 = "170ccff562986f14aa4708a9ce44f15133e35972002a7379888d14a5dcbea92d"
