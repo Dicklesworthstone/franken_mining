@@ -19,6 +19,7 @@ use crate::{
     Probability, RatePerDay, Statistic, VarianceUnit,
 };
 
+pub mod admission;
 pub mod voxel;
 
 /// Exact SI grams per troy ounce (`31.1034768`), used when tonnes are in `kt` (`10^3 t`),

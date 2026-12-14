@@ -68,15 +68,16 @@ pub struct WithinFactorInput {
     pub source_e_ids: Vec<String>,
 }
 
-/// Structured trigger emitted whenever within-factor compensation demands an `InvestigationCase`.
+/// DESIGN. Touchstone investigations share a case identity and keep the originating
+/// diagnostic typed. A stockpile disagreement is not a compensation classification.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct InvestigationTrigger {
+pub struct InvestigationTrigger<C = CompensationClass> {
     pub case_key: String,
     pub site_id: String,
     pub period: String,
     pub factor_key: String,
     pub ownership_basis: String,
-    pub class: CompensationClass,
+    pub class: C,
     pub summary: String,
     pub source_e_ids: Vec<String>,
 }

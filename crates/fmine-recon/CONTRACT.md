@@ -23,6 +23,16 @@ Touchstone reconciliation kernel (`BD-149`, `BD-150`, `BD-151`, `BD-152`, `BD-15
 - `certificate::ReconciliationCertificate`: self-verifying `FMNE` + `RCRT` binary frame covering all 8 plan §20.9 rows, hard-coded `INV-002` false non-claim flags, `G-TOUCH-4` definition-version validation, and `to_fmt_cert_1` conversion verified offline by `fmine-verify` (`BD-156`).
 
 ## 4. Invariants
+- DESIGN (NS-10, bd-nss9). A project-total stockpile with one receipt and one reclaim admits its
+  unchanged closing survey only when the survey change and both net flows agree pairwise within
+  the registered inclusive dry tolerance and the survey point is jointly feasible. Each source
+  declares wet tonnes, moisture, dry error, instrument ancestry, location and four clocks. Visible
+  corrections name their predecessor. An unavailable or duplicated basis refuses admission.
+  The conditional two-lot balance uses one additive dispatch offset for both readings. It returns
+  paired allocations for extrema of closing dry tonnes, contained grams and cutoff margin. The
+  grade inputs are declared homogeneous within each lot. No mixing law or point grade is inferred.
+  A contradiction keeps the signed residuals and one investigation trigger keyed by site, pile and
+  physical shift. The caller owns persistence. A conditional internal Claim conveys no site validation.
 - **Reconcile extensive quantities only (`G-TOUCH-1`, §20.2):** direct grade reconciliation is refused with `FMINE-REF-103`; all balance constraints `A x = b` act strictly on extensive dry mass, water mass, and elemental metal masses, with grades derived post-reconciliation (`metal / dry_mass`).
 - **Exact balance closure (`PO-TOUCH-1`, §20.11):** every reconciled linear or bilinear estimate satisfies `|A x̂ - b| <= 1e-9` relative (audited fail-closed; zero plugs).
 - **Identifiability refusal (`G-TOUCH-2`, §20.6):** rank-deficient observation operators (`rank(H) < k`) or parameter pairs with `|posterior_corr| > 0.80` refuse individual attribution with `FMINE-REF-104` while publishing the exact determined contrasts and separating-measurement VOI.
@@ -71,6 +81,7 @@ Derived state estimates, hierarchical bias posteriors, and statistical gross-err
 - Live site pilot parity (`GATE-TOUCH-03`, `BD-206`) remains downstream.
 
 ## 11. Public API
+- `stockpile::admission::{StockpileCut, Channel, Reading, TwoLots, Assessment, Residuals, Allocation, Bounds}`
 - `ReconError` (`error::ReconError`)
 - `linear::{IDENTIFIABILITY_CORRELATION_LIMIT, PO_TOUCH_1_RELATIVE_TOLERANCE, ExtensiveChannel, VariableKey, MeasuredVariable, CovarianceOffDiagonal, DirectGradeReconciliationAttempt, refuse_direct_grade_reconciliation, LinearFlowRequest, NamedLinearConstraint, NamedLinearRequest, CorrelatedVariablePair, LinearReconResult, PartialFlowRequest, PartialReconResult, BiasPriorSpec, BiasLinearObservation, BiasIdentifiabilityRequest, BiasPosteriorEstimate, ContrastEstimate, BiasIdentifiabilityReport, reconcile_flow_graph, reconcile_named_system, reconcile_partial_flow_graph, analyze_bias_identifiability, require_identifiable_attribution}`
 - `gross_error::{MultiplicityCorrection, GrossErrorPolicy, CommitDisposition, SuspectMeasurement, NodeDetectableBias, GrossErrorReport, BiasVectorSpec, VariableBiasPower, BiasPowerAnalysis, evaluate_gross_errors, enforce_commit_gate, analyze_bias_power}`
