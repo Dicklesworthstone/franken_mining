@@ -252,9 +252,10 @@ fn run(root: &Path, selected: &Selection, metric: CostMetric) -> Result<(String,
         inputs.extend(bound.inputs);
         sources.push(Source {
             issuer: reporter.issuer.clone(),
-            document,
+            document: document.into(),
             rows,
             ownership: bound.ownership,
+            html: None,
         });
     }
     verify_registered_pair_shares(registered_pair.as_ref(), &sources)?;

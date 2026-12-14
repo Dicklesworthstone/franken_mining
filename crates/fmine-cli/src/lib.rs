@@ -3815,6 +3815,7 @@ fn execute_command_with_counts(
                 "guidance completion --issuer <issuer> --site <site> --through YYYYQn --as-of YYYY-MM-DD [--metric aisc|c1|tcc] [--capacity-document <registered file>]",
                 "guidance completion --synthetic",
                 "mirror --asset <asset> --period <period> --as-of YYYY-MM-DD --left-issuer <issuer> --left-document <file> --right-issuer <issuer> --right-document <file> --metric cash-costs|aisc|cost-of-sales",
+                "mirror --asset <kibali|pueblo-viejo> --period <period> --as-of YYYY-MM-DD --left-issuer <issuer> --left-document <file> --right-issuer <issuer> --right-document <file> [--left-html-definitions <mapping.toml>] [--right-html-definitions <mapping.toml>] [--metric production|sold|copper-production|copper-sold]",
                 "track-record --issuer <issuer> [--site <subject>] [--through YYYYQn] [--price-subject <subject>]",
                 "track-record --issuer <issuer> [--site <site>] --as-of YYYY-MM-DD [--price-subject <subject>]",
                 "track-record --issuer <issuer> --cohort-as-of YYYY-MM-DD [--site <site>] [--through YYYYQn]",

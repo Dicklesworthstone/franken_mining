@@ -3375,3 +3375,37 @@ inventory. No hierarchical compliance probability, future forecast, calibrated p
 claim or physical/disclosure authority is inferred. The invented worksheet in
 `tests/planning/schedule_compliance.json` exposes volume substitution, sequence failure,
 unavailable faces and carried stripping debt through the public CLI router.
+
+### Registered HTML mirror inputs (BD-346.S1 / bd-xzvb.1)
+
+`mirror` accepts optional `--left-html-definitions <mapping.toml>` and
+`--right-html-definitions <mapping.toml>` alongside the existing explicit issuer and document
+selectors. Each supplied mapping uses `fmine.html-claims.v1` and the authenticated HTML Claims
+loader. It must select only the requested registered file, site, period and native metric, with
+at most one 100% assertion and one attributable assertion. Gold production/sold use koz; copper
+production/sold use kt. Full HTML and mixed HTML/document comparisons use the same exact mirror
+solver. PDF inputs retain the existing independent transcription agreement requirements.
+
+Admission is limited to registered single-site Kibali or Pueblo Viejo perimeters for the requested
+period. Every ownership basis must be printed in the mapped source labels. An attributable share
+must equal that reporter's exact dated pair-registry share; no complementary interest is inferred.
+Publication dates need a `FACT: ` citation, must be no earlier than the reporting period's end, and cannot exceed the
+explicit as-of cut. The future-document guard executes before opening its source bytes. Group
+membership, unregistered assets, capital/cost definitions, ambiguous bases, missing/flagged values,
+mismatched labels, unsupported units and changed source bytes refuse rather than borrowing other
+evidence. HTML remains bounded to 32 MiB with the existing table, cell and grid limits.
+
+The output retains the original HTML Claims, exact decimals, source and interpretation labels,
+byte ranges, real `TableN!A1` anchors, mapping and registry digests, and derived mirror parent IDs.
+The HTML source block has `readings: []` and `html_evidence.independent_reader_review: "not_recorded"`;
+it does not synthesize PDF pages or transcription readers. The dated single-site perimeter policy,
+pair-registry digest and perimeter evidence are explicit in `html_evidence`. Markdown identifies
+HTML extraction and its unrecorded independent review. Mathematical witness/certificate checking
+continues to be separate from source review. These results remain conditional public assertion
+comparisons with `gate_eligible: false` and no authorization, ledger anchor or issuance certificate.
+
+Validation uses invented local HTML and document fixtures in `xtask/testdata/mirror_oracle.py`.
+The controls cover both source formats together, original provenance, values beyond floating-point
+integer precision, native gold/copper units, conflicts, reporter-order determinism, explicit shares,
+source corruption, label mismatches, publication cuts and admission refusals. They do not establish
+historical partner figures or independent readings of the registered live filings.
