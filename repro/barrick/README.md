@@ -614,6 +614,7 @@ work=$(mktemp -d) || exit 1
 for mode in filed with_deck; do
   awk -v mode="$mode" '
     NR == FNR { print; next }
+    FNR == 1 { print "" }
     /^\[\[identity\]\]/ { ++n }
     mode == "filed" && /^\[\[reserve_row\]\]/ { exit }
     n >= (mode == "filed" ? 2 : 1) { print }
@@ -632,6 +633,24 @@ checked witness covering eight historical identities, the FY2025 balance and
 can still have a result when the other lacks readings. The Fourmile component adds five cells and one identity.
 With `assure public`, use the same definitions and pass the date as `--table-as-of`. That date
 applies only to the declared tables.
+
+DESIGN (BD-070). To see the copper and GEO discrepancies beside the gold result, use the same
+workspace and add the E144 and E692 declarations. The 62 arithmetic cells should form five
+components. Check that the copper and first-filed GEO components remain in state (iii), even
+when the filed gold component is consistent. E147 tests a different rounding hypothesis below.
+
+```sh
+combined=$(mktemp "$work/combined.XXXXXX") || exit 1
+{
+  cat "$work/with_deck.toml"
+  for name in e144_copper_roll_forward e692_geo_totals; do
+    printf '\n'
+    sed -n '/^\[\[identity\]\]/,$p' "repro/barrick/$name.toml"
+  done
+} >> "$combined"
+fmine --workspace "$pages" check tables --issuer barrick \
+  --definitions "$combined" --as-of 2026-04-16 --format markdown
+```
 
 INFERENCE (same two filings, pp. 77 and 71, and FY2025 MD&A p. 19). A way to check continuity without
 choosing a rounding tie is to start at 71.1 Moz in 2019 and use 11.8 Moz for the 2022 net change.
