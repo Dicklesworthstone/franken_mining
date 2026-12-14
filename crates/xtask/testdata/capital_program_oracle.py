@@ -995,6 +995,15 @@ class CapitalProgramScenarios(unittest.TestCase):
                 self.assertEqual(s, report["claim"]["value"])
                 self.assertEqual((s["subsets"], s["feasible"]), (len(choices), len(feasible)))
                 self.assertEqual(sum(v["count"] for v in s["first_failures"].values()), len(choices) - len(feasible))
+                if spec is wide and not reverse:
+                    brief = subprocess.run(
+                        [str(BINARY), "decide", "program", FILE, "--brief", "--format", "markdown",
+                         "--workspace", str(root)], capture_output=True, text=True, check=True, timeout=30,
+                    ).stdout
+                    self.assertIn("85 of 512 subsets", brief)
+                    self.assertIn("c1, c3, c4", brief)
+                    self.assertIn(report["digest"], brief)
+                    self.assertIn(payload["source"]["sha256"], brief)
                 for key, options in (("before_limit", before), ("winner", winners)):
                     if not options:
                         self.assertIsNone(s[key])
