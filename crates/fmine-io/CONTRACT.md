@@ -274,7 +274,7 @@ for current reuse; an unpinned replay establishes only internal consistency of t
   An explicit split accounting read accepts an unannotated opening amount and a single-cell closing
   parenthesis immediately to its right, both in the same row. Its token span indexes the joined
   decoded text. The original byte ranges, locators and ordinary cell reads remain separate.
-  `HTML_MAX_BYTES` (8 MiB), `HTML_MAX_CELLS` (100,000 origins) and `HTML_MAX_SLOTS` (1,000,000 expanded grid slots)
+  `HTML_MAX_BYTES` (32 MiB), `HTML_MAX_CELLS` (100,000 origins) and `HTML_MAX_SLOTS` (1,000,000 expanded grid slots)
   bound document ingestion. The slot budget is global and includes padding.
 - `zip_inflate::{read_zip_entries, write_stored_zip, ZipError, MAX_ENTRY_BYTES, MAX_ARCHIVE_BYTES}`. The inflater,
   CRC-32, stored-member reader and archive comment are crate-private, for `omf`.

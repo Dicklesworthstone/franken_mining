@@ -60,7 +60,9 @@ pub struct HtmlTable {
 }
 
 /// Resource limits cover the entire document, including empty expanded-grid slots.
-pub const HTML_MAX_BYTES: usize = 8 * 1024 * 1024;
+// DESIGN (BD-346.S1): registered partner annual filings reach 26 MB. Keep a hard byte bound
+// independently of the unchanged table, cell and expanded-grid budgets below.
+pub const HTML_MAX_BYTES: usize = 32 * 1024 * 1024;
 pub const HTML_MAX_CELLS: usize = 100_000;
 pub const HTML_MAX_SLOTS: usize = 1_000_000;
 const HTML_MAX_TABLES: usize = 1024;
@@ -1736,6 +1738,29 @@ mod tests {
         }
         assert!(HtmlDocument::from_bytes("filing.html", &[0xff]).is_err());
         assert!(HtmlDocument::from_bytes("filing.html", &vec![b'x'; HTML_MAX_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn html_annual_sized_filings_preserve_exact_cells_and_byte_anchors() {
+        let mut html = String::from("<html><body><!--");
+        html.push_str(&" ".repeat(26 * 1024 * 1024));
+        html.push_str("--><table><tr><td>9007199254740993</td></tr></table></body></html>");
+        let document = HtmlDocument::from_bytes("Annual.htm", html.as_bytes())
+            .expect("a bounded annual-sized filing");
+        let cell = document.tables()[0].cell(1, 1).expect("original cell");
+        assert_eq!(
+            cell.number().expect("exact token").value.mantissa,
+            9_007_199_254_740_993
+        );
+        let (start, end) = cell.byte_range();
+        assert_eq!(&html[start..end], cell.raw_html());
+        let anchor = document.make_anchor(0, 1, 1).expect("original anchor");
+        assert_eq!(anchor.locator, "Table1!A1");
+        assert_eq!(
+            anchor.artifact_sha256,
+            fmine_core::hash::sha256(html.as_bytes()).0
+        );
+        assert_eq!(document.bytes(), html.as_bytes());
     }
 
     #[test]
