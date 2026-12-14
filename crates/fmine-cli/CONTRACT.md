@@ -2042,6 +2042,14 @@ fields `model_key`, `family`, `author_role`, `domain`, `horizon`, `site`, `quant
 `outcome_due`. Include `physical_start` for a plant or report target. Use quoted strings and UTC
 `YYYY-MM-DDTHH:MM:SSZ` instants. Empty or repeated obligations refuse. Use anonymous role and site IDs.
 
+DESIGN (bd-2u9x.5). For `technical-report-assumptions/v1`, require `physical_start` and
+`model_key = "technical-report:<source-claim-id>"`. The source Claim belongs to the original admission,
+distinct from the decision card's `claim_id`. Optionally pin the report bytes with
+`assumption_source_sha256`. A unique candidate with a different document hash yields
+`assumption_source_mismatch` with no match credit. The row's `report_assumption` preserves the admitted
+lane, Claim ID and hashes of the document, registration input and two registries. Replay reads the
+retained journal without reopening those files. Generic forecast labels alone confer no report evidence.
+
 The `obligations` object cites the file digest, each table's source line and the first unmatched line.
 Only one distinct matching forecast ID in the decision's original cohorts counts. Missing decisions,
 different revisions or claims, unlinked choices, missing targets and duplicate forecasts remain in the

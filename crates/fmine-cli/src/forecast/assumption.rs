@@ -9,7 +9,8 @@ use fmine_calib::ledger::{ForecastMetadata, ForecastPayload};
 use fmine_calib::{OutcomeCitation, OutcomeKind, Qty};
 use fmine_claim::{AdditivityClass, Claim, Confidentiality, Representation, SpatialSupport};
 use fmine_core::anchor::SourceAnchor;
-use fmine_core::hash::sha256;
+use fmine_core::hash::{Digest32, sha256};
+use fmine_core::id::ObjectId;
 use fmine_evidence::{
     EpistemicStatus, EvidenceClass, KnowledgeState, KuKind, Refusal, RefusalCode,
 };
@@ -61,6 +62,17 @@ pub(super) struct Admission {
     pub end: i64,
     pub issuer: String,
     source: Claim<String>,
+}
+
+/// DESIGN (bd-2u9x.5). Redacted evidence retained at registration. These pins
+/// describe the admitted bytes even when the source directory later changes.
+pub(crate) struct ReportPins {
+    pub claim: ObjectId,
+    pub source: Digest32,
+    pub input: Digest32,
+    pub sources: Digest32,
+    pub transcriptions: Digest32,
+    pub lane: String,
 }
 
 fn field(row: &mut TomlRow, key: &str, value: &str) -> Result<(), Refusal> {
@@ -273,6 +285,18 @@ pub(super) fn prepare(root: &Path, input: &Path) -> Result<String, Refusal> {
 }
 
 impl Admission {
+    pub(super) fn decision_pins(&self) -> Result<ReportPins, Refusal> {
+        let row = Row(&self.row);
+        Ok(ReportPins {
+            claim: self.source.claim_id,
+            source: hex(row.string("source_sha256")?)?,
+            input: hex(row.string("input_sha256")?)?,
+            sources: hex(row.string("sources_sha256")?)?,
+            transcriptions: hex(row.string("transcriptions_sha256")?)?,
+            lane: row.string("lane")?.to_owned(),
+        })
+    }
+
     fn parse(row: &TomlRow) -> Result<Self, Refusal> {
         let values = Row(row);
         values.allowed(INPUT_FIELDS, EVIDENCE_FIELDS)?;

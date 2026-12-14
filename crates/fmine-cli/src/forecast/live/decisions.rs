@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::forecast::{Row, segments};
+use crate::forecast::{Row, assumption, hex, segments};
 use fmine_calib::ledger::OutcomeKind;
 use fmine_calib::ledger::segments::ForecastSegment;
 use fmine_core::ObjectId;
@@ -198,10 +198,11 @@ pub(crate) struct Target {
     segment: ForecastSegment,
     due_ns: i64,
     pub cutoff_ns: i64,
+    report_claim: Option<ObjectId>,
 }
 
 impl Target {
-    pub(crate) fn expected(row: &TomlRow) -> Result<Self, Refusal> {
+    pub(crate) fn expected(row: &TomlRow) -> Result<(Self, Option<Digest32>), Refusal> {
         let row = Row(row);
         row.allowed(
             &[
@@ -211,6 +212,7 @@ impl Target {
                 "model_key",
                 "outcome_due",
                 "physical_start",
+                "assumption_source_sha256",
             ],
             &segments::FIELDS,
         )?;
@@ -227,14 +229,38 @@ impl Target {
         } else {
             due_ns
         };
-        Ok(Self {
-            segment: ForecastSegment {
-                model_key,
-                metadata,
+        let source = row
+            .optional_string("assumption_source_sha256")?
+            .map(hex)
+            .transpose()?;
+        // DESIGN. A copied model label is not an admission. The other side of
+        // this join obtains its Claim only from the retained report operation.
+        let report_claim = match model_key.strip_prefix("technical-report:") {
+            Some(id) if metadata.family == assumption::RULE && cutoff_ns < due_ns => Some(
+                id.parse::<ObjectId>()
+                    .ok()
+                    .filter(|id| id.kind == fmine_core::id::PrefixKind::Claim)
+                    .ok_or_else(|| invalid("invalid report source Claim"))?,
+            ),
+            None if metadata.family != assumption::RULE && source.is_none() => None,
+            _ => {
+                return Err(invalid(
+                    "report obligations require a source Claim, report family and physical start",
+                ));
+            }
+        };
+        Ok((
+            Self {
+                segment: ForecastSegment {
+                    model_key,
+                    metadata,
+                },
+                due_ns,
+                cutoff_ns,
+                report_claim,
             },
-            due_ns,
-            cutoff_ns,
-        })
+            source,
+        ))
     }
 }
 
@@ -243,6 +269,7 @@ pub(crate) struct Registration {
     pub registered_ns: i64,
     pub prospective_until_ns: i64,
     pub target: Option<Target>,
+    pub report: Option<assumption::ReportPins>,
     pub due_ns: i64,
     pub first_published: Option<Publication>,
     pub last_event: Option<Digest32>,
@@ -273,6 +300,11 @@ pub(crate) fn registrations(
                 Some(OutcomeKind::Restated { .. }) => "restated",
             };
             let prospective_until_ns = registration_deadline(&state, forecast);
+            let report = state
+                .assumption_admissions
+                .get(&id)
+                .map(assumption::Admission::decision_pins)
+                .transpose()?;
             Ok(Registration {
                 id,
                 registered_ns: forecast.registered_ns,
@@ -284,7 +316,9 @@ pub(crate) fn registrations(
                     },
                     due_ns: forecast.freeze_time_ns,
                     cutoff_ns: prospective_until_ns,
+                    report_claim: report.as_ref().map(|p| p.claim),
                 }),
+                report,
                 due_ns: forecast.freeze_time_ns,
                 first_published: first.map(|event| Publication {
                     digest: event.digest,

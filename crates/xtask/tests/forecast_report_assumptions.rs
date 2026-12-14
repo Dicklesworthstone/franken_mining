@@ -561,10 +561,7 @@ fn write_rechained(path: &Path, records: &mut [Record]) -> Digest32 {
     previous
 }
 
-#[test]
-fn decision_links_must_precede_report_support_even_on_legacy_replay() {
-    let mut f = Fixture::new(0);
-    f.registered();
+fn linked_decision(f: &mut Fixture) -> (PathBuf, Decision) {
     let journal = f.root.join("decisions.journal");
     let init = Decision::Init {
         journal: journal.clone(),
@@ -587,6 +584,121 @@ fn decision_links_must_precede_report_support_even_on_legacy_replay() {
             cohorts: vec!["assumptions".into()],
         }),
     };
+    (journal, record)
+}
+
+#[test]
+fn report_obligations_bind_retained_sources_and_reject_copied_labels() {
+    let mut f = Fixture::new(0);
+    f.registered();
+    let registered = f.inspect();
+    let model = string_field(&registered, "model_key");
+    let source = string_field(&registered, "source_sha256");
+    let target = format!(
+        "model_key = \"{model}\"\nfamily = \"{RULE}\"\nauthor_role = \"analyst-role\"\ndomain = \"100%\"\nhorizon = \"2030FY\"\nsite = \"Example Mine\"\nquantity = \"cost\"\nunit = \"usd_per_oz\"\noutcome_due = \"{END}\"\n"
+    );
+    let mut copy = Fixture::new(0);
+    let request = copy.write(&format!(
+        "[[forecast]]\nid = \"range\"\n{target}kind = \"interval\"\nlo = \"100\"\nhi = \"120\"\n"
+    ));
+    copy.ok(
+        Command::Register {
+            journal: copy.path.clone(),
+            head: copy.head,
+            request,
+        },
+        ns(REGISTER),
+    );
+    let freeze = copy.freeze(&Fixture::cohort("range"));
+    copy.ok(freeze, ns(FREEZE));
+
+    for (fixture, admitted) in [(&mut f, true), (&mut copy, false)] {
+        let (journal, record) = linked_decision(fixture);
+        let saved = decision_journal::execute_with_clock(
+            &record,
+            &fixture.root,
+            &FixedClock(ns(START) - 11),
+        );
+        assert_eq!(saved.exit_code, 0, "{saved:?}");
+        let claim = string_field(&saved.payload_json, "claim_id");
+        let base = format!(
+            "[[obligation]]\ndecision_id = \"expand\"\ncode_revision = \"{}\"\nclaim_id = \"{claim}\"\n{target}",
+            "a".repeat(40)
+        );
+        let read = |text: &str| {
+            let path = fixture.root.join("expected.toml");
+            fs::write(&path, text).expect("synthetic list");
+            let cmd = Decision::ForecastCoverage {
+                journal: journal.clone(),
+                head: digest(&saved.payload_json, "head"),
+                forecast_journal: fixture.path.clone(),
+                forecast_head: fixture.head,
+                obligations: Some(decision_journal::ObligationList {
+                    path,
+                    pin: sha256(text.as_bytes()),
+                    timestamp: None,
+                }),
+            };
+            decision_journal::execute_with_clock(&cmd, &fixture.root, &FixedClock(0))
+        };
+        refused(&read(&base), "FMINE-REF-107");
+        let required = format!("{base}physical_start = \"{START}\"\n");
+        let pinned = format!("{required}assumption_source_sha256 = \"{source}\"\n");
+        let out = read(&pinned);
+        assert_eq!(out.exit_code, 0, "{out:?}");
+        if !admitted {
+            assert!(out.payload_json.contains("\"status\":\"missing_forecast\""));
+            assert!(!out.payload_json.contains("report_assumption"));
+            continue;
+        }
+        assert!(out.payload_json.contains("\"n_matched\":1"));
+        assert!(
+            out.payload_json
+                .contains("\"source_bytes_reverified\":false")
+        );
+        assert!(out.payload_json.contains("\"lane\":\"synthetic\""));
+        assert!(!out.payload_json.contains("Technical.pdf"));
+        for key in [
+            "source_claim_id",
+            "source_sha256",
+            "input_sha256",
+            "sources_sha256",
+            "transcriptions_sha256",
+        ] {
+            assert_eq!(
+                string_field(&out.payload_json, key),
+                string_field(&registered, key)
+            );
+        }
+        assert!(
+            out.rendered_markdown
+                .as_deref()
+                .expect("source table")
+                .contains(source)
+        );
+        assert!(read(&required).payload_json.contains("\"n_matched\":1"));
+        let wrong = read(&pinned.replace(source, &"ff".repeat(32)));
+        assert!(
+            wrong
+                .payload_json
+                .contains("\"status\":\"assumption_source_mismatch\"")
+        );
+        assert!(wrong.payload_json.contains("\"n_matched\":0"));
+        assert!(wrong.payload_json.contains("\"n_obligations\":1"));
+        fs::write(
+            fixture.root.join("corpus/Technical.pdf"),
+            b"changed synthetic control",
+        )
+        .expect("changed source");
+        assert_eq!(read(&pinned).payload_json, out.payload_json);
+    }
+}
+
+#[test]
+fn decision_links_must_precede_report_support_even_on_legacy_replay() {
+    let mut f = Fixture::new(0);
+    f.registered();
+    let (journal, record) = linked_decision(&mut f);
     let bytes = || {
         (
             fs::read(&journal).expect("choices"),

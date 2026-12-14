@@ -85,7 +85,7 @@ pub(super) fn compare(
     let mut earliest_publication: Option<i64> = None;
     let _ = writeln!(
         markdown,
-        "\n## Supplied obligations\n\nSHA-256 `{pin}`\n\nDecision prefix `{head}` at sequence {sequence}. Timestamp imprint SHA-256 `{imprint}`.\n\n| Source line | Link | Latest event |\n|---|---|---|"
+        "\n## Supplied obligations\n\nSHA-256 `{pin}`\n\nDecision prefix `{head}` at sequence {sequence}. Timestamp imprint SHA-256 `{imprint}`.\n\n| Source line | Link | Latest event | Retained report SHA-256 |\n|---|---|---|---|"
     );
     for row in &doc.rows {
         let line = row.line;
@@ -108,14 +108,14 @@ pub(super) fn compare(
                 "invalid obligation identity at line {line}"
             )));
         }
-        let target = Target::expected(row)
+        let (target, expected_source) = Target::expected(row)
             .map_err(|_| invalid(format!("invalid forecast target at line {line}")))?;
         // DESIGN. An omitted choice still has a deadline. Later appends cannot
         // repair an omission in a time-proved prefix.
         earliest_cutoff = earliest_cutoff.min(target.cutoff_ns);
         let index = history.ids.get(decision).copied().filter(|&i| i < count);
         let mut candidates = None;
-        let status = match index.map(|i| (i, &history.snapshots[i])) {
+        let mut status = match index.map(|i| (i, &history.snapshots[i])) {
             None => "missing_decision",
             Some((_, s)) if s.code_revision != revision => "revision_mismatch",
             Some((_, s)) if s.claim_id != claim => "claim_mismatch",
@@ -132,11 +132,18 @@ pub(super) fn compare(
         if let Some(i) = index {
             listed.insert(i);
         }
+        let registration = candidates
+            .filter(|ids| ids.len() == 1)
+            .and_then(BTreeSet::first)
+            .and_then(|id| by_id.get(id));
+        let report = registration.and_then(|r| r.report.as_ref());
+        if status == "matched"
+            && expected_source.is_some_and(|expected| report.is_none_or(|p| p.source != expected))
+        {
+            status = "assumption_source_mismatch";
+        }
         let event = if status == "matched" {
-            let r = candidates
-                .and_then(BTreeSet::first)
-                .and_then(|id| by_id.get(id))
-                .ok_or_else(|| integrity("matched forecast is unavailable"))?;
+            let r = registration.ok_or_else(|| integrity("matched forecast is unavailable"))?;
             matched += 1;
             unresolved += usize::from(r.first_published.is_none());
             if let Some(p) = &r.first_published {
@@ -148,7 +155,16 @@ pub(super) fn compare(
             first_gap.get_or_insert(line);
             None
         };
-        let _ = writeln!(markdown, "| {line} | {status} | {} |", event.unwrap_or("—"));
+        let _ = writeln!(
+            markdown,
+            "| {line} | {status} | {} | {} |",
+            event.unwrap_or("—"),
+            report.map_or_else(|| "—".into(), |p| format!("`{}` ({})", p.source, p.lane))
+        );
+        let evidence = report.map_or_else(String::new, |p| format!(
+            r#","report_assumption":{{"source_claim_id":"{}","lane":{},"source_sha256":"{}","input_sha256":"{}","sources_sha256":"{}","transcriptions_sha256":"{}","source_bytes_reverified":false}}"#,
+            p.claim, js(&p.lane), p.source, p.input, p.sources, p.transcriptions
+        ));
         let ids = candidates
             .into_iter()
             .flatten()
@@ -159,7 +175,7 @@ pub(super) fn compare(
             return Err(invalid(format!("duplicate obligation at line {line}")));
         }
         rows.push(format!(
-            r#"{{"source_line":{line},"decision_sequence":{},"status":"{status}","forecast_ids":[{ids}],"latest_event":{}}}"#,
+            r#"{{"source_line":{line},"decision_sequence":{},"status":"{status}","forecast_ids":[{ids}],"latest_event":{}{evidence}}}"#,
             index.map_or_else(|| "null".into(), |i| (i+1).to_string()),
             event.map_or_else(|| "null".into(), js)
         ));
