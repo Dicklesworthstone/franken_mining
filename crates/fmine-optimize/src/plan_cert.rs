@@ -524,7 +524,8 @@ mod tests {
     #[test]
     fn paired_vss_requires_disjoint_draws_and_both_sealed_parents() {
         use crate::toposort::stochastic::{
-            Draw, PairedVss, PlanPayoffs, ReconciliationCalibrationRecord, VssDesign,
+            Draw, PairedVss, PlanPayoffs, ReconciliationCalibrationRecord, StochasticPlanPolicy,
+            VssDesign,
         };
         use ed25519_dalek::{Signer, SigningKey};
         use fmine_core::rand::RngKey;
@@ -540,6 +541,7 @@ mod tests {
             },
             world_sha256: sha256(&i.to_le_bytes()),
             scenario_sha256: sha256(b"same price scenario"),
+            support_value_scaled: i128::from(i % 200),
         };
         let evidence = b"synthetic cut";
         let design = VssDesign {
@@ -559,7 +561,11 @@ mod tests {
             eval_set_id: "eval".into(),
             optimization: vec![draw(0), draw(1)],
             evaluation: (2..202).map(draw).collect(),
+            truth: (202..402).map(draw).collect(),
         };
+        let mut copied = design.clone();
+        copied.truth[199].world_sha256 = design.evaluation[0].world_sha256;
+        assert!(copied.bytes().is_err());
         let mut bad = design.clone();
         bad.eval_set_id = "renamed".into();
         bad.evaluation[199].stream = draw(1).stream;
@@ -593,7 +599,16 @@ mod tests {
         let payoffs = |plan: &PlanCertificate| PlanPayoffs {
             plan_digest: plan.certificate_digest,
             optimization: design.optimization.iter().map(|&k| (k, 10)).collect(),
-            evaluation: design.evaluation.iter().map(|&k| (k, 10)).collect(),
+            evaluation: design
+                .evaluation
+                .iter()
+                .map(|&k| (k, k.support_value_scaled * 10_000))
+                .collect(),
+            truth: design
+                .truth
+                .iter()
+                .map(|&k| (k, k.support_value_scaled * 10_000))
+                .collect(),
         };
         let baseline = payoffs(&det);
         let candidate = payoffs(&sto);
@@ -615,6 +630,112 @@ mod tests {
             "FMINE-REF-505"
         );
         let signed = result.clone().verify_signature(trusted, signature).unwrap();
+        use StochasticPlanPolicy::{
+            DeterministicDefaultStochasticAdvisory as Advisory, StochasticRecommended,
+        };
+        assert_eq!(signed.policy(), Advisory);
+        let sign = |right: &PlanPayoffs| {
+            let p = compare(right).unwrap();
+            let sig = key.sign(p.evidence()).to_bytes();
+            p.verify_signature(trusted, sig).unwrap()
+        };
+        // DESIGN (bd-n9k9). Preserve the common shock within each world.
+        // A known constant advantage must have exactly zero paired uncertainty.
+        let mut better = candidate.clone();
+        for (_, value) in better.evaluation.iter_mut().chain(&mut better.truth) {
+            *value += 20;
+        }
+        let advantage = sign(&better);
+        let c = advantage.ensemble_check().unwrap();
+        assert_eq!((c.covered80, c.worlds), (160, 200));
+        assert_eq!((c.truth_lo_scaled, c.truth_hi_scaled), (20, 20));
+        assert_eq!(advantage.result().vss_oos_se_scaled, 0);
+        assert_eq!(advantage.policy(), StochasticRecommended);
+        // Keep the positive payoffs. Even exact 80% coverage cannot excuse
+        // concentrated PITs. Missing truths and a weak interval cannot promote either.
+        for case in ["concentrated", "absent", "low-confidence"] {
+            let mut alternate = design.clone();
+            match case {
+                "concentrated" => {
+                    for (i, d) in alternate.truth.iter_mut().enumerate() {
+                        d.support_value_scaled = if i < 160 { 100 } else { 0 };
+                    }
+                }
+                "absent" => alternate.truth.clear(),
+                _ => alternate.conf_bps = 9_499,
+            }
+            let mut m = meta.clone();
+            m.inputs
+                .iter_mut()
+                .find(|i| i.role == "vss_design")
+                .unwrap()
+                .sha256 = sha256(&alternate.bytes().unwrap());
+            let right = build(&m);
+            m.plan_id.clone_from(&det.plan_id);
+            let left = build(&m);
+            let rekey = |p: &PlanCertificate, mut values: PlanPayoffs| {
+                values.plan_digest = p.certificate_digest;
+                values.truth = alternate
+                    .truth
+                    .iter()
+                    .zip(values.truth)
+                    .map(|(&k, (_, v))| (k, v))
+                    .collect();
+                values
+            };
+            let paired = PairedVss::evaluate(
+                &alternate,
+                evidence,
+                &left,
+                &rekey(&left, baseline.clone()),
+                &right,
+                &rekey(&right, better.clone()),
+            )
+            .unwrap();
+            let sig = key.sign(paired.evidence()).to_bytes();
+            let assessed = paired.verify_signature(trusted, sig).unwrap();
+            assert!(assessed.result().positive_interval());
+            assert_eq!(assessed.policy(), Advisory);
+            if case != "low-confidence" {
+                assert_eq!(
+                    assessed.input(right.certificate_digest).unwrap_err().code,
+                    "FMINE-REF-205"
+                );
+            }
+            if case == "concentrated" {
+                let check = assessed.ensemble_check().unwrap();
+                assert_eq!(check.covered80, 160);
+                assert!(check.truth_lo_scaled > 0 && !check.monitor_passed);
+            }
+        }
+        for truth_only in [true, false] {
+            for negative in [true, false] {
+                let mut alt = better.clone();
+                let rows = if truth_only {
+                    &mut alt.truth
+                } else {
+                    &mut alt.evaluation
+                };
+                for (i, (_, v)) in rows.iter_mut().enumerate() {
+                    if negative || i % 2 == 0 {
+                        *v -= 40;
+                    }
+                }
+                let challenged = sign(&alt);
+                let t = challenged.ensemble_check().unwrap();
+                let e = &challenged.result().vss_certificate;
+                let (lo, hi) = if truth_only {
+                    (t.truth_lo_scaled, t.truth_hi_scaled)
+                } else {
+                    (e.vss_oos_lo_scaled, e.vss_oos_hi_scaled)
+                };
+                assert!(lo < 0 && if negative { hi < 0 } else { hi > 0 });
+                assert_eq!(challenged.policy(), Advisory);
+            }
+        }
+        let mut swapped = better;
+        swapped.truth.swap(1, 2);
+        assert!(compare(&swapped).is_err());
         let cert = build(&meta.clone().with_stochastic_vss(signed.clone()));
         assert_eq!(cert.vss.unwrap().n_eval, 200);
         let mut wrong = candidate.clone();

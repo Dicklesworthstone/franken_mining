@@ -824,9 +824,18 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
 - `toposort::pcpsp::lp::scope`, `toposort::pcpsp::lp::Scope` (`blocks`, `pit_blocks`, `pit_value`, `whole`), `toposort::pcpsp::lp::relaxation`, `toposort::pcpsp::lp::Solution` (`new`, `shares`, `destinations`), `toposort::pcpsp::lp::starts`, `toposort::pcpsp::lp::Start` (`threshold`, `released`, `schedule`, `destination`), `toposort::pcpsp::lp::incumbent`, `toposort::pcpsp::lp::Incumbent` (`searched`, `best`, `chosen`)
 - `cutoff::refractory` & `plan_cert::{PlanCertMetadata::with_blend_window_form, blend_window_form_of}` (`BD-306`, `BD-319`, plan §15.6): `BlendWindowForm`, `PerBlockPenaltyRule` (`turquoise_ridge_e180_co3`), `evaluate_block_blend_penalty`, `FixedPointCutoffRequest`, `solve_fixed_point_cutoff` (`E182`/`E183` unit-basis guard), `dilute_block_with_deleterious_attributes`, `RefractoryCircuitWindow` (`Carlin Tables 13-7..13-10`, `E172`/`E173`/`E659`), `solve_refractory_blend`, `solve_autoclave_campaign_schedule`, `evaluate_four_corners_roaster` (`Table 13-16`, `E661`), `evaluate_curvature_correction` (`Table 13-12`, `E660`), `PuebloViejoSulfurCostCard` (`Table 15-4/15-8`, `E664`, `G-UNIT-4`), `PuebloViejoMiningAndTsfCosts` (`E665`), `solve_pueblo_viejo_pox_split` (`E265`), and `solve_inter_complex_routing` (`E658`/`E663`).
 - DESIGN (BD-270, bd-tzgq, §15.2 and §15.9). `toposort::stochastic::evaluate_stochastic_lom_vss`
-  computes descriptive paired statistics conditional on array alignment. Its SVSS v2 digest includes every
+  computes descriptive paired statistics conditional on array alignment. Its SVSS v3 digest includes every
   ordered payoff. The signed differences use integer-centred means and outward-rounded normal intervals.
-  G-PUSH-5 defaults to the deterministic plan unless the interval is strictly positive.
+  Only `SignedVss::policy()` makes a recommendation.
+- DESIGN (bd-n9k9, M-PUSH-1). Freeze the support quantity, units and scale in the support pin. Keep
+  optimization, evaluation and independent truth streams and worlds mutually disjoint. Each row is a
+  whole world, so common shocks cancel before computing the paired standard error. At 200–50,000 truths,
+  compare midrank empirical PITs to uniformity on this support. Require central 80% coverage in [70%,90%]
+  and squared maximum CDF distance ≤ 2(1/n_eval + 1/n_truth). These are screening thresholds. Discrete
+  supports with many ties can fail conservatively. Missing or failed checks retain the signed diagnostics
+  and refuse calibrated publication with FMINE-REF-205. A recommendation also requires strictly positive
+  lower limits on both evaluation and truth differences at ≥95% confidence. Otherwise keep the deterministic
+  baseline and treat the stochastic option as advisory. Synthetic evidence applies to the generator alone.
 - DESIGN. Pin the SHA-256 of `VssDesign::bytes()` in exactly one `vss_design` input on each bounded parent
   before evaluation. Use distinct optimization and evaluation sets of 2–50,000 and 200–50,000 draws.
   Each row names its Philox key, simulated world hash and scenario hash. Shared price scenarios are allowed.

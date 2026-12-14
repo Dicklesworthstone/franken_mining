@@ -204,6 +204,18 @@ fn mean_block_values(reals: &[[f64; 4]], payoff: fn(&[f64; 4]) -> [i64; 8]) -> V
 
 #[test]
 fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
+    compare_pits("calibrated");
+}
+
+#[test]
+fn biased_and_underdispersed_ensembles_trip_before_recommendation() {
+    for arm in ["narrow", "biased"] {
+        compare_pits(arm);
+    }
+}
+
+fn compare_pits(arm: &str) {
+    let start = std::time::Instant::now();
     // 1. M2–M5 Touchstone reconciliation recovering seeded -8% Strata resource bias.
     let (true_bias, obs_sd) = (-0.08_f64, 0.015_f64);
     let mut rng = PhiloxStream::new(RngKey {
@@ -249,8 +261,20 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
     assert!((9_000..=9_400).contains(&applied_factor_bps));
 
     // 2. Disjoint Strata SGS realization sets + deterministic vs SAA pits.
-    let opt = simulate_strata_ore_grades(101, 40, cal_factor);
-    let eval_set = simulate_strata_ore_grades(202, 250, cal_factor);
+    let mut opt = simulate_strata_ore_grades(101, 40, cal_factor);
+    let mut eval_set = simulate_strata_ore_grades(202, 250, cal_factor);
+    // DESIGN (bd-n9k9). Freeze the forecast error before solving either pit.
+    // All arms face identical independent worlds at the seeded factor.
+    let center = mean_grades(&opt);
+    for grades in opt.iter_mut().chain(&mut eval_set) {
+        for (g, mu) in grades.iter_mut().zip(center) {
+            *g = match arm {
+                "narrow" => mu + 0.6 * (*g - mu),
+                "biased" => *g + 1.0,
+                _ => *g,
+            };
+        }
+    }
     let prec = pit_precedence();
     let det_prob = ClosureProblem::from_requirements(
         asymmetric_block_values_cents(&mean_grades(&opt)).to_vec(),
@@ -264,8 +288,38 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
     )
     .expect("sto prob");
     let sto_pit = solve(&sto_prob).expect("sto pit");
-    assert_ne!(det_pit.in_pit(), sto_pit.in_pit());
-    assert!(sto_pit.pit_size() < det_pit.pit_size());
+    if arm == "calibrated" {
+        assert_ne!(det_pit.in_pit(), sto_pit.in_pit());
+        assert!(sto_pit.pit_size() < det_pit.pit_size());
+    }
+    // Exhaust the 256 candidate closures independently of the solver.
+    let oracle = |values: &[i64]| {
+        (0..256u32)
+            .filter(|mask| {
+                prec.iter().enumerate().all(|(i, deps)| {
+                    mask & (1 << i) == 0 || deps.iter().all(|d| mask & (1 << d) != 0)
+                })
+            })
+            .map(|mask| {
+                values
+                    .iter()
+                    .enumerate()
+                    .filter(|(i, _)| mask & (1 << i) != 0)
+                    .map(|(_, v)| v)
+                    .sum::<i64>()
+            })
+            .max()
+            .unwrap()
+    };
+    assert_eq!(
+        det_pit.value(),
+        oracle(&asymmetric_block_values_cents(&mean_grades(&opt)))
+    );
+    assert_eq!(
+        sto_pit.value(),
+        oracle(&mean_block_values(&opt, asymmetric_block_values_cents))
+    );
+    let truth = simulate_strata_ore_grades(303, 400, 1.0 + true_bias);
 
     // 3. Out-of-sample VSS evaluation + bitwise replay identity.
     let req = StochasticVssRequest {
@@ -293,8 +347,10 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
         ),
     };
     let eval = evaluate_stochastic_lom_vss(&req).expect("vss");
-    assert!(eval.vss_certificate.vss_oos_lo_scaled > 0);
-    assert_eq!(eval.policy, StochasticPlanPolicy::StochasticRecommended);
+    if arm == "calibrated" {
+        assert!(eval.vss_certificate.vss_oos_lo_scaled > 0);
+        assert!(eval.positive_interval());
+    }
     assert!(!eval.execution_authorized());
     assert_eq!(
         eval.digest_hex,
@@ -312,6 +368,7 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
                 stream: strata_key(partition, i as u32),
                 world_sha256: sha256(&grades.map(f64::to_le_bytes).concat()),
                 scenario_sha256: sha256(b"asymmetric mill shortfall in cents"),
+                support_value_scaled: (grades.iter().sum::<f64>() * 250_000.0).round() as i128,
             })
             .collect()
     };
@@ -319,7 +376,7 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
     let design = VssDesign {
         origin: "fmine-geostat/sgs".into(),
         inputs_sha256: sha256(include_bytes!("bd_270_stochastic_lom_vss.rs")),
-        support_sha256: sha256(b"four ore blocks and four predecessors"),
+        support_sha256: sha256(b"one period, four equal ore blocks, mean grade in millionths g/t"),
         discounts_sha256: sha256(b"single undiscounted pit"),
         horizon: PlanHorizon::Strategic,
         calibration: req.calibration_record.clone().unwrap(),
@@ -329,7 +386,13 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
         eval_set_id: req.eval_set_id.clone(),
         optimization: worlds(101, &opt),
         evaluation: worlds(202, &eval_set),
+        truth: worlds(303, &truth),
     };
+    let mut copied = design.clone();
+    copied.eval_set_id.push_str("-renamed");
+    copied.evaluation[10].world_sha256 = copied.optimization[2].world_sha256;
+    let overlap = copied.bytes().unwrap_err();
+    assert_eq!(overlap.code, "FMINE-REF-205");
     let design_bytes = design.bytes().unwrap();
     let mut meta = PlanCertMetadata {
         plan_id: "plan-sto-saa-v1".into(),
@@ -355,7 +418,7 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
     let sto = certify_ultimate_pit(&meta, &sto_prob, &sto_pit).unwrap();
     meta.plan_id.clone_from(&req.det_plan_id);
     let det = certify_ultimate_pit(&meta, &det_prob, &det_pit).unwrap();
-    let keyed = |plan_digest, training: &[i128], held_out: &[i128]| PlanPayoffs {
+    let keyed = |plan_digest, training: &[i128], held_out: &[i128], pit: &[bool]| PlanPayoffs {
         plan_digest,
         optimization: design
             .optimization
@@ -369,6 +432,12 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
             .copied()
             .zip(held_out.iter().copied())
             .collect(),
+        truth: design
+            .truth
+            .iter()
+            .copied()
+            .zip(eval_pit(pit, &truth, asymmetric_block_values_cents))
+            .collect(),
     };
     let paired = PairedVss::evaluate(
         &design,
@@ -378,12 +447,14 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
             det.certificate_digest,
             &req.det_opt_values_scaled,
             &req.det_eval_values_scaled,
+            det_pit.in_pit(),
         ),
         &sto,
         &keyed(
             sto.certificate_digest,
             &req.sto_opt_values_scaled,
             &req.sto_eval_values_scaled,
+            sto_pit.in_pit(),
         ),
     )
     .expect("keyed opt and held-out draws");
@@ -393,13 +464,143 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
     let signed = paired
         .verify_signature(signer.verifying_key().to_bytes(), signature)
         .unwrap();
-    let tmp = TempDir::new("plancert");
+    let check = signed.ensemble_check().unwrap();
+    let monitor_us = start.elapsed().as_micros();
+    let policy = signed.policy();
+    assert_eq!(check.worlds, 400);
+    assert_eq!(check.monitor_passed, arm == "calibrated", "{arm} {check:?}");
+    if arm == "calibrated" {
+        assert!(check.truth_lo_scaled > 0);
+        assert_eq!(policy, StochasticPlanPolicy::StochasticRecommended);
+    } else {
+        assert_eq!(
+            policy,
+            StochasticPlanPolicy::DeterministicDefaultStochasticAdvisory
+        );
+    }
+    // Independent tally from block membership changes, one whole-world
+    // residual per row. A paired bootstrap resamples these complete shocks.
+    let deltas = |rows: &[[f64; 4]]| {
+        rows.iter()
+            .map(|grades| {
+                asymmetric_block_values_cents(grades)
+                    .iter()
+                    .enumerate()
+                    .map(|(i, v)| {
+                        (i128::from(sto_pit.in_pit()[i]) - i128::from(det_pit.in_pit()[i]))
+                            * i128::from(*v)
+                    })
+                    .sum::<i128>()
+            })
+            .collect::<Vec<_>>()
+    };
+    let mean = |d: &[i128]| (d.iter().sum::<i128>() as f64 / d.len() as f64).round() as i128;
+    let held_out = deltas(&eval_set);
+    let observed = deltas(&truth);
+    let sample_residual = mean(&held_out) - eval.vss_oos_mean_scaled;
+    let truth_residual = mean(&observed) - check.truth_mean_scaled;
+    assert_eq!((sample_residual, truth_residual), (0, 0));
+    assert_eq!(eval.optimism_scaled, mean(&deltas(&opt)) - mean(&held_out));
+    let mut resample = PhiloxStream::new(strata_key(404, 0));
+    let mut totals: Vec<i128> = (0..512)
+        .map(|_| {
+            (0..observed.len())
+                .map(|_| {
+                    let i = (u128::from(resample.next_u64()) * observed.len() as u128) >> 64;
+                    observed[i as usize]
+                })
+                .sum()
+        })
+        .collect();
+    totals.sort_unstable();
+    if arm == "calibrated" {
+        assert!(totals[12] > 0);
+    }
+    let tmp = TempDir::new(arm);
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let series = |values: &[i128]| {
+        values
+            .iter()
+            .map(|v| format!("{:.2}", *v as f64 / 100.0))
+            .collect::<Vec<_>>()
+            .join(";")
+    };
+    let worksheet = tmp.path().join("plans.toml");
+    fs::write(
+        &worksheet,
+        format!(
+            r#"schema = "fmine.plan-refractory.v1"
+block_id = "block"
+grade_opt = "0.145"
+arsenic_ppm = 420
+parcel_id = "parcel"
+sulfur_basis = "mass_fraction"
+total_sulfur_value = "0.09"
+power_price_usd_per_kwh = "0.08"
+ore_mining_cost_usd_per_t = 3
+waste_mining_cost_usd_per_t = 2
+ore_tsf_sustaining_usd_per_t = 1
+waste_tsf_sustaining_usd_per_t = 0
+study_id = "{arm}"
+discount_rate = 0
+reconciliation_calibrated = "false"
+[[candidate_plan]]
+plan_id = "base"
+is_deterministic_mean_plan = "true"
+realizations_semicolon_csv = "{}"
+[[candidate_plan]]
+plan_id = "candidate"
+is_deterministic_mean_plan = "false"
+realizations_semicolon_csv = "{}"
+"#,
+            series(&req.det_eval_values_scaled),
+            series(&req.sto_eval_values_scaled)
+        ),
+    )
+    .unwrap();
+    let args = [
+        "--json",
+        "plan",
+        "refractory",
+        "--input",
+        worksheet.to_str().unwrap(),
+    ]
+    .map(String::from);
+    let (output, cli_exit) = fmine_cli::run(&args, &root);
+    assert_eq!(cli_exit, 0, "{output}");
+    assert!(
+        output.contains("\"comparison_scope\":\"in_sample_descriptive\"")
+            && output.contains("\"realization_count\":250")
+    );
+    assert!(!output.contains("stochastic_recommended"));
+    eprintln!(
+        "synthetic arm={arm} seed=0xBD270001 splits=101/202/303 bootstrap=404 opt=40 eval=250 truth=400 design={} first_overlap={overlap:?} det={} sto={} opt_gaps={:?}/{:?} evaluation={:?} optimism={} truth={check:?} bootstrap95_totals={}/{} residuals={sample_residual}/{truth_residual} monitor_us={monitor_us} policy={} cli={cli_exit}",
+        sha256(&design_bytes).to_hex(),
+        det.certificate_digest.to_hex(),
+        sto.certificate_digest.to_hex(),
+        det.opt_gap_numerator,
+        sto.opt_gap_numerator,
+        eval.vss_certificate,
+        eval.optimism_scaled,
+        totals[12],
+        totals[499],
+        policy.as_str()
+    );
     fs::write(tmp.path().join("design.bin"), &design_bytes).unwrap();
     fs::write(tmp.path().join("posterior.txt"), calibration).unwrap();
     let pairs_path = tmp.path().join("vss-pairs.bin");
     fs::write(&pairs_path, signed.evidence()).unwrap();
     meta.plan_id.clone_from(&req.sto_plan_id);
     let meta = meta.with_stochastic_vss(signed);
+    if arm != "calibrated" {
+        let refused = certify_ultimate_pit(&meta, &sto_prob, &sto_pit).unwrap_err();
+        assert_eq!(refused.code, "FMINE-REF-205");
+        eprintln!(
+            "synthetic arm={arm} publication={refused:?} elapsed_us={}",
+            start.elapsed().as_micros()
+        );
+        return;
+    }
     let plan_cert = certify_ultimate_pit(&meta, &sto_prob, &sto_pit).expect("seal plancert");
     assert_eq!(plan_cert.color, PlanColor::Validated);
     assert_eq!(plan_cert.saa, Some(eval.sto_saa_gap.clone()));
@@ -414,6 +615,29 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
     let cert_path = tmp.path().join("sto_lom.pcert");
     let cert_bytes = plan_cert.to_bytes().expect("encode");
     fs::write(&cert_path, &cert_bytes).expect("write");
+    let verify = || {
+        std::process::Command::new(env!("CARGO_BIN_EXE_fmine-verify"))
+            .arg("plancert")
+            .arg(&cert_path)
+            .arg("--inputs-dir")
+            .arg(tmp.path())
+            .output()
+            .unwrap()
+            .status
+            .code()
+            .unwrap()
+    };
+    assert_eq!(verify(), 0);
+    let mut changed = design.clone();
+    changed.truth.swap(0, 1);
+    fs::write(tmp.path().join("design.bin"), changed.bytes().unwrap()).unwrap();
+    assert_eq!(verify(), 8);
+    fs::write(tmp.path().join("design.bin"), &design_bytes).unwrap();
+    eprintln!(
+        "synthetic arm={arm} cert={} offline=0 membership_mutation=8 elapsed_us={}",
+        plan_cert.certificate_digest.to_hex(),
+        start.elapsed().as_micros()
+    );
     let verified = verify_plan_cert_file(&cert_path, None).expect("offline verify");
     assert_eq!(verified.certificate_digest, plan_cert.certificate_digest);
     assert_eq!(verified.vss, Some(eval.vss_certificate));
@@ -467,10 +691,7 @@ fn test_bd270_guard_push4_refusals_and_push5_linear_payoff_advisory_control() {
     };
     let eval = evaluate_stochastic_lom_vss(&req).expect("linear control");
     assert!(eval.vss_certificate.vss_oos_lo_scaled <= 0);
-    assert_eq!(
-        eval.policy,
-        StochasticPlanPolicy::DeterministicDefaultStochasticAdvisory
-    );
+    assert!(!eval.positive_interval());
 
     let mut same_set = req.clone();
     same_set.eval_set_id = same_set.opt_set_id.clone();

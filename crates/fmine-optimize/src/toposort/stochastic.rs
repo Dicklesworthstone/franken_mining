@@ -35,13 +35,12 @@ pub struct ReconciliationCalibrationRecord {
     pub applied_factor_bps: u32,
 }
 
-/// Pushback guard `G-PUSH-5` plan-selection policy (plan §15.9).
+/// Pushback guards G-PUSH-5/6 after checking independent outcomes (plan §15.9).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StochasticPlanPolicy {
-    /// `vss_oos_lo > 0`: out-of-sample CI is strictly positive; stochastic plan is recommended.
+    /// Both lower limits are positive at ≥95% and M-PUSH-1 passed.
     StochasticRecommended,
-    /// `vss_oos_lo <= 0`: out-of-sample CI includes `0` or is negative; deterministic baseline is
-    /// the default plan and the stochastic plan is advisory only (`G-PUSH-5`).
+    /// Missing, failed or inconclusive evidence keeps the deterministic baseline.
     DeterministicDefaultStochasticAdvisory,
 }
 
@@ -79,7 +78,8 @@ pub struct StochasticVssRequest {
     pub sto_eval_values_scaled: Vec<i128>,
 }
 
-/// Conditional statistics and G-PUSH-5 policy given the caller's pairing assumption.
+/// Conditional statistics given the caller's pairing assumption. Only a signed
+/// comparison with independent checks can recommend a plan.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StochasticVssEvaluation {
     pub det_plan_id: String,
@@ -94,8 +94,6 @@ pub struct StochasticVssEvaluation {
     pub sto_saa_gap: SaaGap,
     /// Out-of-sample paired VSS certificate (`FMT-PCERT-1` compatible).
     pub vss_certificate: VssCertificate,
-    /// Guard `G-PUSH-5` disposition.
-    pub policy: StochasticPlanPolicy,
     /// Calibration provenance attached to this stochastic evaluation.
     pub calibration_record: Option<ReconciliationCalibrationRecord>,
     /// Bitwise-portable BLAKE3 digest of all inputs and certified bounds.
@@ -103,6 +101,11 @@ pub struct StochasticVssEvaluation {
 }
 
 impl StochasticVssEvaluation {
+    #[must_use]
+    pub fn positive_interval(&self) -> bool {
+        self.vss_certificate.vss_oos_lo_scaled > 0
+    }
+
     /// `INV-002`: stochastic LOM evaluation never authorizes execution or classifies reserves.
     #[must_use]
     pub const fn execution_authorized(&self) -> bool {
@@ -117,6 +120,8 @@ pub struct Draw {
     pub stream: RngKey,
     pub world_sha256: Digest32,
     pub scenario_sha256: Digest32,
+    /// Whole-world observation in the units and scale pinned by support_sha256.
+    pub support_value_scaled: i128,
 }
 
 /// Both plans must commit to this design before their comparison.
@@ -134,6 +139,8 @@ pub struct VssDesign {
     pub eval_set_id: String,
     pub optimization: Vec<Draw>,
     pub evaluation: Vec<Draw>,
+    /// Independent challenge worlds. Empty admits descriptive comparisons only.
+    pub truth: Vec<Draw>,
 }
 
 impl VssDesign {
@@ -146,6 +153,8 @@ impl VssDesign {
             || self.opt_set_id == self.eval_set_id
             || !(2..=MAX_REALIZATIONS).contains(&self.optimization.len())
             || !(MIN_OOS_EVAL_REALIZATIONS..=MAX_REALIZATIONS).contains(&self.evaluation.len())
+            || (!self.truth.is_empty()
+                && !(MIN_OOS_EVAL_REALIZATIONS..=MAX_REALIZATIONS).contains(&self.truth.len()))
             || !(1..10_000).contains(&self.conf_bps)
             || !is_valid_id(&self.calibration.evidence_cut_id)
             || self.calibration.reconciled_periods == 0
@@ -155,8 +164,9 @@ impl VssDesign {
                 "invalid VSS design, calibration or sample counts",
             ));
         }
-        let mut enc = Encoder::new_frame(*b"VDSN", 1);
+        let mut enc = Encoder::new_frame(*b"VDSN", 2);
         enc.put_str("paired-difference/normal-two-sided/outward-rounded/v1");
+        enc.put_str("whole-world/midrank-pit/central80/ks-squared-2/positive95/v1");
         enc.put_str(&self.origin);
         for pin in [
             self.inputs_sha256,
@@ -179,8 +189,9 @@ impl VssDesign {
         let mut streams = BTreeSet::new();
         let mut worlds = BTreeSet::new();
         for (id, rows) in [
-            (&self.opt_set_id, &self.optimization),
-            (&self.eval_set_id, &self.evaluation),
+            (self.opt_set_id.as_str(), &self.optimization),
+            (self.eval_set_id.as_str(), &self.evaluation),
+            ("independent-truth", &self.truth),
         ] {
             enc.put_str(id);
             enc.put_u64(rows.len() as u64);
@@ -203,6 +214,7 @@ impl VssDesign {
                 enc.put_u64(key.brick);
                 enc.put_fixed(draw.world_sha256.as_bytes());
                 enc.put_fixed(draw.scenario_sha256.as_bytes());
+                enc.put_i128(draw.support_value_scaled);
             }
         }
         Ok(enc.finish())
@@ -215,6 +227,62 @@ pub struct PlanPayoffs {
     pub plan_digest: Digest32,
     pub optimization: Vec<(Draw, i128)>,
     pub evaluation: Vec<(Draw, i128)>,
+    pub truth: Vec<(Draw, i128)>,
+}
+
+/// DESIGN (bd-n9k9). Compare a frozen predictive ensemble with independent
+/// whole worlds on the declared support. These are diagnostic thresholds,
+/// never a site calibration claim or a significance test on individual blocks.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct EnsembleCheck {
+    pub worlds: u32,
+    pub covered80: u32,
+    pub pit_distance_bps: u32,
+    pub monitor_passed: bool,
+    pub truth_mean_scaled: i128,
+    pub truth_lo_scaled: i128,
+    pub truth_hi_scaled: i128,
+}
+
+fn challenge(design: &VssDesign, diffs: &[i128]) -> Result<EnsembleCheck, Refusal> {
+    let sorted = |rows: &[Draw]| {
+        let mut values: Vec<_> = rows.iter().map(|d| d.support_value_scaled).collect();
+        values.sort_unstable();
+        values
+    };
+    let predictions = sorted(&design.evaluation);
+    let outcomes = sorted(&design.truth);
+    let (m, n) = (predictions.len() as u128, outcomes.len() as u128);
+    let mut covered = 0;
+    let mut distance = 0;
+    // Midrank PIT uses denominator 2m. Check both sides of every empirical
+    // jump, including ties. All products fit u128 under MAX_REALIZATIONS.
+    for (i, x) in outcomes.iter().enumerate() {
+        let rank = (predictions.partition_point(|v| v < x)
+            + predictions.partition_point(|v| v <= x)) as u128;
+        if (m..=9 * m).contains(&(5 * rank)) {
+            covered += 1;
+        }
+        for j in [i, i + 1] {
+            distance = distance.max((rank * n).abs_diff(2 * m * j as u128));
+        }
+    }
+    // DESIGN. Central coverage in [70%,90%] and D² ≤ 2(1/m + 1/n).
+    // Compare before rounding the displayed distance to basis points.
+    let monitor_passed =
+        (7 * n..=9 * n).contains(&(10 * covered)) && distance * distance <= 8 * m * n * (m + n);
+    let (q, rem, mean, _, se) = mean_and_se_scaled(diffs)?;
+    let z = det::norm_ppf(0.5 + 0.5 * (f64::from(design.conf_bps) / 10_000.0));
+    let (lo, hi) = ci_bounds_scaled(q, rem, mean, z, se, "independent truth")?;
+    Ok(EnsembleCheck {
+        worlds: n as u32,
+        covered80: covered as u32,
+        pit_distance_bps: (distance * 10_000).div_ceil(2 * m * n) as u32,
+        monitor_passed,
+        truth_mean_scaled: mean,
+        truth_lo_scaled: lo,
+        truth_hi_scaled: hi,
+    })
 }
 
 /// Only constructed after checking both sealed plans and every keyed payoff.
@@ -224,6 +292,7 @@ pub struct PlanPayoffs {
 pub struct PairedVss {
     stochastic_plan: Digest32,
     result: StochasticVssEvaluation,
+    check: Option<EnsembleCheck>,
     evidence: Vec<u8>,
 }
 
@@ -276,40 +345,63 @@ impl PairedVss {
                 ));
             }
         }
-        let mut enc = Encoder::new_frame(*b"VPRS", 1);
+        let mut enc = Encoder::new_frame(*b"VPRS", 2);
         enc.put_fixed(design_pin.as_bytes());
         enc.put_fixed(det.certificate_digest.as_bytes());
         enc.put_fixed(sto.certificate_digest.as_bytes());
-        let mut paired = |keys: &[Draw], left: &[(Draw, i128)], right: &[(Draw, i128)]| {
-            if left.len() != keys.len() || right.len() != keys.len() {
-                return Err(push4_refusal("G-PUSH-4: incomplete or extra payoff rows"));
-            }
-            enc.put_u64(keys.len() as u64);
-            for (i, key) in keys.iter().enumerate() {
-                let (a, d) = left[i];
-                let (b, s) = right[i];
-                if a != *key || b != *key {
-                    return Err(push4_refusal(format!("G-PUSH-4: wrong draw at row {i}")));
+        let mut diffs = Vec::with_capacity(design.truth.len());
+        let mut paired =
+            |keys: &[Draw], left: &[(Draw, i128)], right: &[(Draw, i128)], truth: bool| {
+                if left.len() != keys.len() || right.len() != keys.len() {
+                    return Err(push4_refusal("G-PUSH-4: incomplete or extra payoff rows"));
                 }
-                enc.put_i128(d);
-                enc.put_i128(s);
-                enc.put_i128(
-                    s.checked_sub(d)
-                        .ok_or_else(|| numerical("VSS difference overflow"))?,
-                );
-            }
-            Ok(())
-        };
+                enc.put_u64(keys.len() as u64);
+                for (i, key) in keys.iter().enumerate() {
+                    let (a, d) = left[i];
+                    let (b, s) = right[i];
+                    if a != *key || b != *key {
+                        return Err(push4_refusal(format!("G-PUSH-4: wrong draw at row {i}")));
+                    }
+                    enc.put_i128(d);
+                    enc.put_i128(s);
+                    let diff = s
+                        .checked_sub(d)
+                        .ok_or_else(|| numerical("VSS difference overflow"))?;
+                    enc.put_i128(diff);
+                    if truth {
+                        diffs.push(diff);
+                    }
+                }
+                Ok(())
+            };
         paired(
             &design.optimization,
             &baseline.optimization,
             &candidate.optimization,
+            false,
         )?;
         paired(
             &design.evaluation,
             &baseline.evaluation,
             &candidate.evaluation,
+            false,
         )?;
+        paired(&design.truth, &baseline.truth, &candidate.truth, true)?;
+        let check = if design.truth.is_empty() {
+            enc.put_u8(0);
+            None
+        } else {
+            let c = challenge(design, &diffs)?;
+            enc.put_u8(1);
+            enc.put_u32(c.worlds);
+            enc.put_u32(c.covered80);
+            enc.put_u32(c.pit_distance_bps);
+            enc.put_u8(u8::from(c.monitor_passed));
+            enc.put_i128(c.truth_mean_scaled);
+            enc.put_i128(c.truth_lo_scaled);
+            enc.put_i128(c.truth_hi_scaled);
+            Some(c)
+        };
         let values = |rows: &[(Draw, i128)]| rows.iter().map(|r| r.1).collect();
         let result = evaluate_stochastic_lom_vss(&StochasticVssRequest {
             det_plan_id: det.plan_id.clone(),
@@ -327,6 +419,7 @@ impl PairedVss {
         Ok(Self {
             stochastic_plan: sto.certificate_digest,
             result,
+            check,
             evidence: enc.finish(),
         })
     }
@@ -374,6 +467,25 @@ pub struct SignedVss {
 
 impl SignedVss {
     #[must_use]
+    pub fn ensemble_check(&self) -> Option<&EnsembleCheck> {
+        self.paired.check.as_ref()
+    }
+
+    #[must_use]
+    pub fn policy(&self) -> StochasticPlanPolicy {
+        if self.result().sto_saa_gap.conf_bps >= 9_500
+            && self.result().positive_interval()
+            && self
+                .ensemble_check()
+                .is_some_and(|c| c.monitor_passed && c.truth_lo_scaled > 0)
+        {
+            StochasticPlanPolicy::StochasticRecommended
+        } else {
+            StochasticPlanPolicy::DeterministicDefaultStochasticAdvisory
+        }
+    }
+
+    #[must_use]
     pub fn result(&self) -> &StochasticVssEvaluation {
         self.paired.result()
     }
@@ -390,6 +502,13 @@ impl SignedVss {
     }
 
     pub(crate) fn input(&self, plan: Digest32) -> Result<InputDigest, Refusal> {
+        // DESIGN. A calibrated parent must never lend a Validated colour to
+        // missing or failed challenge evidence. Keep the diagnostic available.
+        if !self.ensemble_check().is_some_and(|c| c.monitor_passed) {
+            return Err(push4_refusal(
+                "M-PUSH-1 missing or failed, retain the deterministic baseline",
+            ));
+        }
         if self.paired.stochastic_plan != plan {
             return Err(push4_refusal(
                 "VSS evaluated on a different stochastic plan",
@@ -641,13 +760,6 @@ pub fn evaluate_stochastic_lom_vss(
         .checked_sub(vss_oos_lo_scaled)
         .ok_or_else(|| numerical("VSS optimism upper bound overflowed i128"))?;
 
-    // Guard G-PUSH-5: CI includes 0 (or is negative) -> deterministic baseline is default; stochastic is advisory.
-    let policy = if vss_oos_lo_scaled > 0 {
-        StochasticPlanPolicy::StochasticRecommended
-    } else {
-        StochasticPlanPolicy::DeterministicDefaultStochasticAdvisory
-    };
-
     let n_eval_u32 = u32::try_from(n_eval).map_err(|_| domain("eval_set count overflows u32"))?;
 
     let sto_saa_gap = SaaGap {
@@ -673,7 +785,7 @@ pub fn evaluate_stochastic_lom_vss(
         optimism_scaled,
     };
 
-    let mut enc = Encoder::new_frame(*b"SVSS", 2);
+    let mut enc = Encoder::new_frame(*b"SVSS", 3);
     enc.put_str(&req.det_plan_id);
     enc.put_str(&req.sto_plan_id);
     enc.put_str(&req.opt_set_id);
@@ -702,7 +814,6 @@ pub fn evaluate_stochastic_lom_vss(
     enc.put_i128(vss_oos_lo_scaled);
     enc.put_i128(vss_oos_hi_scaled);
     enc.put_i128(optimism_scaled);
-    enc.put_str(policy.as_str());
     match &req.calibration_record {
         None => enc.put_u8(0),
         Some(cal) => {
@@ -725,7 +836,6 @@ pub fn evaluate_stochastic_lom_vss(
         optimism_scaled,
         sto_saa_gap,
         vss_certificate,
-        policy,
         calibration_record: req.calibration_record.clone(),
         digest_hex,
     })
@@ -767,7 +877,7 @@ mod tests {
         assert_eq!(eval.vss_certificate.vss_oos_hi_scaled, 500);
         assert_eq!(eval.vss_in_sample_scaled, 600);
         assert_eq!(eval.optimism_scaled, 100);
-        assert_eq!(eval.policy, StochasticPlanPolicy::StochasticRecommended);
+        assert!(eval.positive_interval());
         assert!(!eval.execution_authorized());
 
         // Changing calibration cut must alter digest_hex.
@@ -796,10 +906,8 @@ mod tests {
         // Mean diff = +1, SE ~ 0.64 -> 95% CI straddles 0 -> G-PUSH-5 advisory policy!
         let eval = evaluate_stochastic_lom_vss(&base_req).unwrap();
         assert!(eval.vss_certificate.vss_oos_lo_scaled <= 0);
-        assert_eq!(
-            eval.policy,
-            StochasticPlanPolicy::DeterministicDefaultStochasticAdvisory
-        );
+        assert!(!eval.positive_interval());
+        assert!(eval.vss_certificate.vss_oos_hi_scaled > 0);
 
         // G-PUSH-4: eval_set_id == opt_set_id refused with FMINE-REF-205.
         let mut same_set = base_req.clone();
