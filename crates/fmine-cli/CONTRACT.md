@@ -2050,6 +2050,11 @@ fields `model_key`, `family`, `author_role`, `domain`, `horizon`, `site`, `quant
 `outcome_due`. Include `physical_start` for a plant or report target. Use quoted strings and UTC
 `YYYY-MM-DDTHH:MM:SSZ` instants. Empty or repeated obligations refuse. Use anonymous role and site IDs.
 
+DESIGN (bd-2u9x.6). Both plant families require `physical_start`, including corrections. A direct
+`plant-production:<target>:<receipt-sha256>` key requires the original plant operation and a consistent
+retained scope. A generic registration with identical labels cannot supply it. A correction retains its
+own model key and inherits the earlier cutoff. Comparison does not recompute the production worksheets.
+
 DESIGN (bd-2u9x.5). For `technical-report-assumptions/v1`, require `physical_start` and
 `model_key = "technical-report:<source-claim-id>"`. The source Claim belongs to the original admission,
 distinct from the decision card's `claim_id`. Optionally pin the report bytes with

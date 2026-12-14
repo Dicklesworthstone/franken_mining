@@ -5,7 +5,7 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use crate::forecast::{Row, assumption, hex, segments};
+use crate::forecast::{Row, assumption, hex, plant, segments};
 use fmine_calib::ledger::OutcomeKind;
 use fmine_calib::ledger::segments::ForecastSegment;
 use fmine_core::ObjectId;
@@ -199,6 +199,7 @@ pub(crate) struct Target {
     due_ns: i64,
     pub cutoff_ns: i64,
     report_claim: Option<ObjectId>,
+    plant_receipt: bool,
 }
 
 impl Target {
@@ -229,6 +230,8 @@ impl Target {
         } else {
             due_ns
         };
+        let plant_receipt =
+            plant::requires_plant_receipt(&model_key, &metadata.family, cutoff_ns < due_ns)?;
         let source = row
             .optional_string("assumption_source_sha256")?
             .map(hex)
@@ -258,6 +261,7 @@ impl Target {
                 due_ns,
                 cutoff_ns,
                 report_claim,
+                plant_receipt,
             },
             source,
         ))
@@ -317,6 +321,12 @@ pub(crate) fn registrations(
                     due_ns: forecast.freeze_time_ns,
                     cutoff_ns: prospective_until_ns,
                     report_claim: report.as_ref().map(|p| p.claim),
+                    // Only replay of a plant admission binds the model's receipt
+                    // digest and complete physical scope to the frozen projection.
+                    plant_receipt: state
+                        .plant_outcome_scopes
+                        .get(&id)
+                        .is_some_and(Result::is_ok),
                 }),
                 report,
                 due_ns: forecast.freeze_time_ns,

@@ -499,10 +499,8 @@ fn projection_header(
     }
 }
 
-/// Validate legacy v9 or weighted v14 projection and chronology without re-evaluating retained source bytes.
-pub(super) fn registration_start(row: &Row<'_>, operation: &str) -> Result<i64, Refusal> {
-    let model = row
-        .string("model_key")?
+fn model_identity(model_key: &str) -> Result<(Target, &str), Refusal> {
+    let model = model_key
         .strip_prefix("plant-production:")
         .ok_or_else(|| invalid("plant registration requires its receipt-bound model key"))?;
     let (target, digest) = model
@@ -510,6 +508,33 @@ pub(super) fn registration_start(row: &Row<'_>, operation: &str) -> Result<i64, 
         .ok_or_else(|| invalid("plant model key must retain target and receipt digest"))?;
     let target = Target::parse(target)?;
     hex(digest)?;
+    Ok((target, digest))
+}
+
+/// DESIGN (bd-2u9x.6). Corrections retain the plant family and physical start
+/// under a new model key. Only direct plant keys require the original receipt.
+pub(super) fn requires_plant_receipt(
+    model_key: &str,
+    family: &str,
+    has_start: bool,
+) -> Result<bool, Refusal> {
+    let direct = model_key.starts_with("plant-production:");
+    if matches!(family, FAMILY | LEGACY_FAMILY) {
+        if !has_start {
+            return Err(invalid("plant obligations require a physical start"));
+        }
+        if direct {
+            model_identity(model_key)?;
+        }
+    } else if direct {
+        return Err(invalid("plant production keys require a plant family"));
+    }
+    Ok(direct)
+}
+
+/// Validate legacy v9 or weighted v14 projection and chronology without re-evaluating retained source bytes.
+pub(super) fn registration_start(row: &Row<'_>, operation: &str) -> Result<i64, Refusal> {
+    let (target, digest) = model_identity(row.string("model_key")?)?;
     let start_text = row.string("registration_before")?;
     let end_text = row.string("outcome_due")?;
     let start = time(start_text)?;
