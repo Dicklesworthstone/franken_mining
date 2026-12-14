@@ -1078,11 +1078,7 @@ mod tests {
         let first = corrupt.get_mut(&segment_name(1)).unwrap();
         first[40] ^= 1;
         assert_refused_unchanged(&copy_fixture("corrupt-old", &corrupt));
-        let last_name = files
-            .keys()
-            .filter(|name| name.ends_with(".seg"))
-            .last()
-            .unwrap();
+        let last_name = files.keys().rfind(|name| name.ends_with(".seg")).unwrap();
         let mut torn = files.clone();
         torn.get_mut(last_name).unwrap().extend_from_slice(&[12, 0]);
         assert_refused_unchanged(&copy_fixture("torn-tail", &torn));
