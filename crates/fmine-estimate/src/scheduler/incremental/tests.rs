@@ -336,12 +336,12 @@ fn corrupted_summaries_contributions_and_hashes_cannot_be_reused() {
             update_brick_snapshot(&corrupt, old.report().anchor_digest, &before).unwrap_err();
         assert_eq!(
             error.code,
-            RefusalCode::DigestMismatch505,
+            RefusalCode::DigestMismatch505.as_str(),
             "variant {variant}"
         );
     }
     let stale = update_brick_snapshot(&old, blake3_hash(b"wrong-reader"), &before).unwrap_err();
-    assert_eq!(stale.code, RefusalCode::StaleAnchor502);
+    assert_eq!(stale.code, RefusalCode::StaleAnchor502.as_str());
 }
 
 #[test]
@@ -359,7 +359,7 @@ fn interrupted_update_preserves_old_snapshot_and_retry_matches_full_rebuild() {
         ..Budget::UNLIMITED
     });
     let err = update_brick_snapshot(&old, old.report().anchor_digest, &after).unwrap_err();
-    assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109);
+    assert_eq!(err.code, RefusalCode::OutsidePhysicalDomain109.as_str());
     assert_eq!(old.report(), &original);
     after.config.budget = None;
     let retry = update_brick_snapshot(&old, old.report().anchor_digest, &after).unwrap();
