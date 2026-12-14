@@ -10,9 +10,9 @@
 //! children's: the least that lets every child narrow from it. So RANDOM, which no region's row grants, stays with
 //! the process root, and engines get seeds as inputs (INV-010).
 //!
-//! This is the compile-time half. asupersync is not a dependency yet, so no region here runs, supervises or
-//! cancels anything. [`REGIONS`] records each region's supervisor, instances and role for the AppSpec and budget
-//! beads (BD-078, BD-079) and the runtime capability-mask lab test (BD-097).
+//! This module is the compile-time half. [`crate::host::RegionHost`] executes synchronous, budgeted scopes
+//! with these contexts and cooperative cancellation; it is not an asynchronous executor. [`REGIONS`] records
+//! each region's supervisor, instances and role for AppSpec, budgets and the capability-mask lab (BD-097).
 //!
 //! ```
 //! use fmine_runtime::region::{

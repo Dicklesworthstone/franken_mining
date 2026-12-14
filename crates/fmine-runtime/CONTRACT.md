@@ -7,7 +7,7 @@ The runtime owns the host wall clock, the subprocess pipes and the capability mo
 - `process::output_with_input` (BD-076), the synchronous subprocess pipe workers that offline timestamp verification uses. It sends an exact input snapshot while it drains stdout and stderr at the same time. Each captured stream is bounded by a caller-chosen byte limit, plus one byte to detect overflow. All workers are scoped and joined, and a failure kills and reaps the child. This gives a structured process lifetime, not a general executor;
 - `region` (BD-077), the plan §26.6 region tree and its capability sets as types. `CapSet<SPAWN, TIME, RANDOM, IO, REMOTE>` is a type, and a context `Cx<C>` only narrows: `open::<R>()` and `narrow::<D>()` compile only when the new set is within the old one. The clock and the subprocess pipes are reachable through a context only when it holds TIME (`Cx::clock`) or IO (`Cx::run`). Each of the 18 regions is a type, and its set is checked against its parent's when the crate compiles. `REGIONS` records each region's parent, set, supervisor, instances and role, and `profile(role)` gives the tree a node of that role runs.
 - `budget` (BD-078), the plan §26.7 budget table and a meter that spends a budget. `Budget{deadline_ns, poll_quota, cost_quota, priority}` composes by `meet`: the tighter of each limit and the higher priority. `budget_table(&Params)` gives the five rows (ledger writer, telemetry, estimation run, peer session, finance bridge), with what the plan leaves to the run passed in as `Params`. A `Meter` takes every time from its caller, refuses a poll or charge past a limit without recording it, and then stays exhausted, reporting the row's `OnExhaust`.
-- `obligations` (BD-089), the plan §26.7 obligation registry: the eight families (`OB-SYNC-ACK`, `OB-SEAL`, `OB-POST`, `OB-REVIEW`, `OB-EFFECT`, `OB-LAB`, `OB-TARP`, `OB-COMMIT`), each obligation owned by a region. `ObligationRegistry` refuses a region close while that region owns an open obligation, and rebuilds itself from its event journal. `DurableObligationRegistry` keeps the journal in one ledger cell's `FMT-SEG-1` segment through `fmine-ledger`'s `SemanticSegmentWriter`. Each transition is one synced batch: a `Put` of the encoded event (`OBEV` frame, CRC32C) under `ev/<index>`, with the ledger's own `ReserveObligation` or `ResolveObligation` of `ob/<id>`. The registry checks a transition first. A transition the store refuses or fails is taken back. Opening a segment replays the events in order and requires the ledger's set of open obligations to equal the registry's. A torn segment does not open until `fmine repair` has run.
+- `obligations` (BD-089), the plan §26.7 obligation registry: all eight `OB-*` families belong to an owning region. Region close refuses while Open or Indeterminate obligations remain. The durable registry prepares each transition, syncs its event and reservation change through `fmine-ledger`, then publishes it in memory. No rollback of acknowledged state is needed. Events use S0's bounded `OBEV` codec: v1 for the original lifecycle, v2 for Indeterminate. Indeterminate writes retain the L0 reservation; only confirmed resolution or abort releases it. Replay requires the registry and ledger's unresolved sets to agree, and damaged segments require offline repair.
 - `supervise` (BD-079), one `AppSpec` per role (the role's `profile`), compiled to a `CompiledSupervisor` that decides restarts and escalations. The caller reports starts and failures with its own times. A child's own failures restart it with its group under its parent's strategy, up to 5 in any 60 s. The sync region's one-for-all is per peer (§26.6). The sixth escalates. An escalated peer session stops with its transfers, the peer is marked stale and the rest of the node runs on. An escalated ledger writer stops every writer and turns the node read-only: writes refuse with exit 4, and no writer starts again in the process. Any other escalation fails the parent in turn, and one that reaches the process root shuts the node down.
 
 A reading claims no synchronisation, uncertainty bound, monotonicity or authority. The caller decides whether to trust it, under its own policy.
@@ -16,17 +16,20 @@ A reading claims no synchronisation, uncertainty bound, monotonicity or authorit
 - **Layer:** S1
 - **Subsystem:** Bedrock
 - **LOC budget:** 12,000 planned / 14,000 ceiling
-- **Allowed Module Families:** `["budget", "clock", "obligations", "process", "region", "supervise"]`
+- **Allowed Module Families:** `["budget", "clock", "degradation", "host", "obligations", "process", "recovery", "region", "supervise"]`
 
 ## 2. Inputs
 - **The host clock**, through `HostWallClock::now_ns`.
 - **A caller's `Command`, input bytes and output limit**, through `process::output_with_input`. The caller chooses the executable and the environment.
 - **A run's budget parameters and a meter's times and costs**, through `budget_table(&Params)`, `Meter::poll(now_ns)` and `Meter::charge(cost, now_ns)`. The meter reads no clock.
 - **A node's starts and failures with their times**, through `CompiledSupervisor::start(child, now_ns)` and `fail(&child, now_ns)`. The supervisor reads no clock and starts nothing.
-- **An obligation journal segment**, through `DurableObligationRegistry::create` and `open`. It is read and written through `fmine-ledger` (S1, an allowed same-layer edge) and `fmine-core`'s frame codec.
-- **Unix subprocess deadlines.** A caller chooses an elapsed-time budget. `rustix` supplies safe access to nonblocking descriptors and process-group signals. The runtime reads no other files or registries.
+- **An obligation journal segment**, through `DurableObligationRegistry::create` and `open`, or a bounded segment directory through `create_segmented` and `open_segmented`. Both use the same event and ledger formats through `fmine-ledger` (S1, an allowed same-layer edge) and `fmine-core`'s frame codec. `inspect_segmented` verifies the complete chain and obligation lifecycle without creating or repairing files.
+- **Unix subprocess deadlines.** A caller chooses an elapsed-time budget. `rustix` supplies safe access to nonblocking descriptors and process-group signals. Recovery reads only the explicitly supplied chain paths; it does not discover deployment configuration from registries.
+- **Typed synchronous work and recovery inventories (`bd-87xv.1`).** `RegionHost` takes explicit region budget rows, monotonic timestamps, declared costs, and effect closures. Recovery takes the deployment's complete authority-chain directory list, one distinct obligation-chain directory, and optionally a new receipt path. It verifies every supplied chain while retaining directory and file locks.
 
 ## 3. Outputs
+- **`host::{RegionHost, RegionScope}`** executes closures inside lexically borrowed typed scopes. Scope admission and each effect spend one poll on every active ancestor; effects also spend their declared cost. All meters must accept before work runs. `CancellationToken`, draining and close stop new admission; panic cleanup removes child scopes and cancels the host. This is synchronous cooperative execution, with no task executor or preemption.
+- **`recovery::{inspect_recovery, RecoveryAudit, emit_recovery_clearance}`** produces a `CLRN` receipt only from verified chains with zero unresolved obligations in both authority cells and the separate obligation journal. The audit retains shared directory and file locks through exact comparison or publication. `publish` creates a mode-`0600` `.partial`, syncs it, publishes without replacing an existing output, and syncs its parent on Unix. Supported Unix platforms use an atomic no-replace rename; other platforms use a no-replace hard link retaining the partial. The output must lie outside the inspected chains; failures preserve any partial evidence. The receipt supplies no signature or authority.
 - **`WallClock::now_ns() -> Result<i64, ClockError>`**: nanoseconds since the Unix epoch, in 0 to `i64::MAX` inclusive.
 - **`process::output_with_input(&mut Command, &[u8], limit) -> Result<PipedOutput, ProcessError>`**. It replaces stdin, stdout and stderr with owned pipes. `PipedOutput` keeps the exit status and both byte streams. A separate `input_error` lets a consumer tell an early stdin closure from a fully consumed input. Success needs both a successful status and no input error. The one caller is `fmine-io`'s `forecast::timestamp`, which runs OpenSSL directly.
 - **`region`:**
@@ -49,6 +52,29 @@ A reading claims no synchronisation, uncertainty bound, monotonicity or authorit
 - **No Claim and no trusted time.** The one clock caller, `fmine-cli`'s `reliance` module (BD-347), maps a `ClockError` to `FMINE-REF-506`. It builds a `TrustedTime` from the reading only when its access policy sets `trust_host_clock`, and takes the uncertainty from its own header's `max_clock_skew_ns`.
 
 ## 4. Invariants
+- **Degradation survives restart.** `DurableDegradationGate` records node-bound, contiguous `DGRD`
+  events in a separate bounded chain. Severity is monotone from Running through PeerStale,
+  ReadOnlyAuditRequired and Shutdown. PeerStale permits local writes; the latter states do not.
+  Graceful process shutdown does not reset the journal. Only a matching locked recovery inventory
+  permits a durable Recovered event, and persistence errors poison the handle without publishing
+  unacknowledged state. Header-only, torn, reordered and foreign-node journals refuse on reopen.
+- **Recovery has no unlocked handoff.** `prepare_recovery` acquires exclusive guards over every
+  authority chain and the obligation journal without creating successors or writing records.
+  `PreparedRecovery` implements the sealed `VerifiedRecovery` trait, checks the exact receipt and
+  retains the replayed registry. After the gate's recovery event syncs, `into_runtime_stores` moves
+  every lock into writers and the registry with no I/O or fallible replay. A node with no authority
+  cells still binds its complete obligation-chain inventory. The caller must discover and include
+  all configured/persisted authority cells; an omitted unrelated directory cannot be inferred here.
+- **A dropped linear lease remains unresolved.** `DurableObligationRegistry::lease` syncs a reservation
+  before returning its non-Clone, must-use handle. Committed/aborted/indeterminate dispositions consume
+  that handle. Drop and panic unwinding write Indeterminate at the last supplied timestamp; a hard kill
+  leaves the already-durable Open reservation. Indeterminate retains the L0 reservation until explicit
+  reconciliation. Failed writes remain visible through `persistence_error` and block further writes and
+  region close until replay. Transitions prepare one record, persist, then publish memory, so a refused
+  disposition preserves the complete previously acknowledged state without cloning the event history.
+- **Child work cannot renew parent budgets.** `host::tests` executes nested typed work, exhausts deadline/poll/cost budgets before effect closures run, retains ancestor counters across siblings, leaves every counter unchanged on a refused effect, rejects mixed cost units and backward times, and verifies cancellation, drain and panic cleanup. A failed operation retains the usage it consumed.
+- **Recovery observes one locked inventory.** `recovery::tests` issues and verifies receipts over three or more obligation segments, blocks writers while an audit lives, refuses unresolved obligations in either store, stale or missing heads, malformed chains, duplicated logical cells, existing outputs, and outputs inside inspected chains. Receipt flags remain false. Inspection cannot discover an omitted unrelated authority directory: callers must supply the full configured deployment inventory.
+- **Rotating journals retain their complete obligation history (`bd-87xv.1`).** Every segment is verified and replayed from genesis. Semantic lifecycle validation happens under the directory lock before a sealed final segment can cause successor creation. Tests in `obligations::tests` resolve obligations across three or more files, reopen with the same state, compare exact file BLAKE3 roots and logical heads, and refuse oversized events and torn tails without losing acknowledged transitions. Inspection exposes unresolved obligations; it does not resolve them or grant authority.
 - **Exact or refused, never wrapped or clamped.** `nanosecond_conversion_is_exact_and_never_wraps_or_clamps` checks 1.234567890 s, `i64::MAX` ns, `i64::MAX + 1` ns and `Duration::MAX`.
 - **The epoch is 0, and earlier is refused.** `unix_epoch_is_zero_and_pre_epoch_is_refused`.
 - **An injected clock passes its reading or error through unchanged**, with no host clock: `injected_clock_keeps_its_reading_or_failure_without_a_host_clock_dependency`.
@@ -132,11 +158,24 @@ No fixture. The clock tests are known answers at the conversion's edges: the epo
 - **Remaining supervision/runtime gaps:**
   - `fmine-runtime` itself stays synchronous `std`-only per `docs/adr/ADR-RUNTIME-POSTURE-01.md`; `asupersync =0.6.2` `LabRuntime` multi-seed schedule equivalence is verified in the T-layer `fmine-verify` suite (`NB-20.2`, `bd-87xv.2`) rather than making `fmine-runtime` depend on an async executor.
   - `OB-SEAL` staging (`fmine-object`) and chunk receipts (`fmine-sync`) retain their local crash markers in addition to the node-level `RotatingObligationStore` wired in `fmine-service`.
-  - `HostWallClock` and `process::output_with_input` remain public for existing CLI callers; migrating all remaining CLI paths onto `Cx` is later work.
-  - The plan's §26.6 text disagrees with its own rows on REMOTE (`FinanceBridge` row is `CapSet<0,1,0,1,0>` while `Transfer` row is `CapSet<0,1,0,1,1>`); the code follows the rows.
-  - `No clock-quality validator`: a trusted time comes only from the caller's own policy.
-  - No `clock` submodule: the listed family `clock` is the code in `src/lib.rs`.
-  - Synchronous subprocesses manage direct children only (no arbitrary descendant process tree authentication).
+- **Runtime integration remains incomplete.** `RegionHost` executes synchronous typed scopes and enforces admission budgets and cooperative cancellation. It does not schedule asynchronous work, preempt a running effect, undo an external effect, or sandbox arbitrary Rust closures. Callers supply fresh times and truthful costs. The durable gate, linear leases and locked recovery primitives are implemented here; daemon operation coverage and `OB-SEAL`/chunk-receipt integration remain part of `bd-87xv.1`. The gate cannot guarantee persistence when the filesystem refuses all writes; callers must fence the live process and surface that failure. Recovery receipts authenticate no issuer and grant no domain authority.
+- **Supervision rules the plan does not state.** These are this crate's reading:
+  - A child's intensity counts its own failures only, not restarts it shares with a failed sibling.
+  - A restart clears its descendants' histories, because they are fresh instances.
+  - An escalated writer stops every writer, because the node refuses all writes.
+  - A transfer belongs to the peer whose session carries it.
+  - The process root has no strategy, so a failure of the node itself shuts it down.
+  - Read-only mode lasts for the process. The plan's way out (`fmine doctor` verifies the hash chain, then a new process starts) is not here.
+  - The lab is this crate's own seeded schedule, not asupersync's LabRuntime, so there is no DPOR or crash-point chaos.
+- **Budget rules the plan does not state.** §26.7 says budgets compose by `meet` but not what that does to priority. Here it takes the higher, so a child never runs below its parent. The plan gives no poll quota, so every row's is `None`. No scheduler reads priority yet. Only the five §26.7 regions have rows; the others run on their parent's budget.
+- **The capability model binds only code that uses it.** `HostWallClock` and `process::output_with_input` are still public, and `fmine-cli` and `fmine-io` call them directly. `Cx::clock` and `Cx::run` are the capability paths, not the only paths. Moving those callers onto a `Cx` is later work. The `ambient_root` ban is a token check, like `open_child_region`'s. It cannot be dodged by renaming, because an associated function cannot be aliased with `use`.
+- **The plan's §26.6 text disagrees with its own rows on REMOTE.** The peer-session line says "the ONLY REMOTE-capable region besides FinanceBridge". But the finance bridge's row is `CapSet<0,1,0,1,0>` ("local socket only"), and the transfer region's is `CapSet<0,1,0,1,1>` ("CAS chunks over QUIC/ATP"). The code follows the rows, so REMOTE goes to the peer-session and transfer regions. Which is right is the owner's call.
+- **No asupersync.** The workspace pins it as the sole async runtime (`asupersync_pin = "=0.5.0"`), but it is not in `Cargo.lock`, so `check-all` reports INT-AS-001a as `NOT_APPLICABLE`.
+<!-- origin/main expects asupersync_pin "=0.5.0" absent from Cargo.lock; local expects asupersync 0.6.2 LabRuntime equivalence in fmine-verify. -->
+- **Bedrock obligations that name the runtime are not discharged here:** PO-BED-5 (obligation closure on region close) and PO-BED-8 (K/E crates never obtain IO or REMOTE). `check-caps` is the static half of PO-BED-8 only.
+- **No clock-quality validator, synchronisation service or authority ledger.** A trusted time comes only from the caller's own policy.
+- **No `clock` module.** The listed family `clock` is the code in `src/lib.rs`.
+- **Synchronous subprocesses.** The untimed helper joins its pipe workers. The Unix timed helper uses nonblocking pipes in the caller and reaps the child after killing its process group on failure. It drops the pipes even if a subprocess outside that group still holds a descriptor. It does not authenticate program output.
 
 ## 11. Public API
 - `trait WallClock { fn now_ns(&self) -> Result<i64, ClockError>; }`
@@ -147,7 +186,10 @@ No fixture. The clock tests are known answers at the conversion's edges: the epo
 - `region::{Region, RegionKind, RegionSpec, Supervisor, Instances, Role, REGIONS, profile}`, and one unit type per region (`ProcessRegion` … `OperationsRegion`).
 - `region::Cx` with `ambient_root`, `open`, `narrow`, `caps`, `region`, `clock` and `run`.
 - `budget::{Budget, BudgetRow, CostUnit, OnExhaust, FaBuild, Params, BudgetError, Limit, Exhausted, Stop, Meter, budget_table}`.
+- `host::{RegionHost, RegionScope, RegionState, BudgetMeter, CancellationToken, HostRefusal, HostError}`. `RegionHost::node` acquires the node capability inside the runtime; `scope` enforces direct parent edges and compile-time capability narrowing, and `run` admits before executing its closure.
+- `recovery::{inspect_recovery, emit_recovery_clearance, RecoveryAudit, RecoveryError}`; `RecoveryAudit::{clearance, verify_clearance, publish}` retains live inspection locks until the audit drops.
 - `supervise::{AppSpec, CompiledSupervisor, Child, Outcome, Refused, SpecError, RESTARTS, WINDOW_NS}`.
+- `obligations::{DurableObligationRegistry, DurableObligationLease, ObligationRegistry, ObligationInspection, ObligationRecord, ObligationKind, ObligationState, ObligationJournalEvent, ObligationError, ObligationLease, ObligationCounts, RotatingObligationStore}`. The durable registry supports the original single-file `create`/`open` and the directory-based `create_segmented`/`open_segmented`/`inspect_segmented`, with configurable physical segment limits and `segment_count`. `RotatingObligationStore` seals `ob_NNNNNN.seg` segments. `ObligationLease` resolves a generic sink; `DurableObligationLease` borrows the segmented registry.
 
 ## 12. Proof obligations
 - None is discharged here. PO-BED-5's durable-obligation replay holds (`obligations::tests::test_po_bed_5_durable_journal_replays_after_a_crash`); its leak oracle at region close waits on the region runtime. Of PO-BED-8, this crate holds the compile-time half: engine regions' sets are empty or SPAWN alone, and a context cannot widen. The runtime mask test is BD-097's (Known gaps).

@@ -1125,6 +1125,9 @@ pub fn render_markdown(
     out.push_str("The certificate identifies the assessed source ledger. Canonical Claim, disclosure and model digests retain their own stated scopes; rendering adds no certification of source truth. The metric inventory keeps every selected reporting vintage.\n\n## Reading the report\n\nThe verified source inventory and visible identity ledger come first, followed by source values, cross-vintage findings, extraction limits, derived results and complete evidence-challenge packets. The final appendix reports hidden-sheet identities separately.\n\n");
     source_inventory(&mut out, report);
     ledger(&mut out, report);
+    if let Some(pdf) = &report.pdf_tables {
+        out.push_str(&pdf.to_markdown());
+    }
     out.push_str(consolidation_markdown);
     metrics(&mut out, report);
     out.push_str("\n## Issuer consistency and changes across vintages\n\nA changed value does not identify a true vintage. A silent classification means no applicable verified note in registered documents, not absence of disclosure everywhere. An incomplete disclosure registry leaves that question unassessed.\n");

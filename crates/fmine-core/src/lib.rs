@@ -3,19 +3,24 @@
 
 pub mod anchor;
 pub mod cert;
+pub mod clearance;
 pub mod codec;
+pub mod degradation;
 pub mod det;
 pub mod hash;
 pub mod id;
+pub mod obligation_event;
 pub mod outbox;
 pub mod plan_cert;
 pub mod rand;
 
 pub use anchor::{FMT_ANCHOR_V1, LedgerAnchor, SourceAnchor};
 pub use cert::{
-    CertError, Certificate, DeterminismClass, FMT_CERT_MIN_VERSION, FMT_CERT_V1, FMT_CLEARANCE_V1,
-    InputDigest, MAX_CLEARANCE_SEGMENTS, RecoveryClearance, TAG_CERT, TAG_CLEARANCE,
-    VerifiedHeadBinding,
+    CertError, Certificate, DeterminismClass, FMT_CERT_MIN_VERSION, FMT_CERT_V1, InputDigest,
+    MAX_CLEARANCE_SEGMENTS, TAG_CERT, VerifiedHeadBinding,
+};
+pub use clearance::{
+    ClearanceError, FMT_CLEARANCE_V1, RecoveryClearance, RecoverySegmentHead, TAG_CLEARANCE,
 };
 pub use codec::{CodecError, Decoder, Encoder, MAGIC_FMNE, crc32c};
 pub use hash::{Blake3, Digest32, blake3_hash, sha256};

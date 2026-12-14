@@ -446,7 +446,7 @@ pub const VERB_CATALOG: [VerbSpec; 129] = [
         path: "doctor",
         subsystem: "Adit",
         mutates_authority: false,
-        description: "Verify hash chains, high-water marks, foundation pins, LOC budgets, obligations, and Little's-law queues, with optional standalone recovery clearance emission",
+        description: "Verify hash chains and rotating segment directories, high-water marks, foundation pins, LOC budgets, obligations, and Little's-law queues, with optional standalone recovery clearance emission. --emit-clearance writes a new diagnostic receipt after locked chain verification and zero unresolved obligations, without authorizing recovery",
     },
     VerbSpec {
         path: "repair plan",

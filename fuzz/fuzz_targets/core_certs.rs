@@ -9,6 +9,9 @@
 use fmine_core::cert::{
     Certificate, FMT_CERT_V1, FMT_CLEARANCE_V1, RecoveryClearance, TAG_CERT, TAG_CLEARANCE,
 };
+use fmine_core::clearance;
+use fmine_core::degradation::{DegradationEvent, FMT_DEGRADATION_V1, TAG_DEGRADATION};
+use fmine_core::obligation_event::{ObligationEvent, TAG_OBLIGATION_EVENT};
 use fmine_core::outbox::{FaOutboxIntent, split_signed_fa_outbox};
 use fmine_core::plan_cert::{FMT_PLANCERT_V1, PlanCertificate, TAG_PLAN_CERT};
 use fmine_fuzz::shape;
@@ -79,5 +82,51 @@ fuzz_target!(|data: &[u8]| {
                 );
             }
         }
+    }
+    // Exercise both durable event versions independently of the certificate selector.
+    for version in [1, 2] {
+        let bytes = shape(shape_mode, TAG_OBLIGATION_EVENT, version, rest);
+        let first = ObligationEvent::from_bytes(&bytes);
+        assert_eq!(first, ObligationEvent::from_bytes(&bytes));
+        if let Ok(event) = first {
+            assert_eq!(
+                event.to_bytes().expect("accepted OBEV must re-encode"),
+                bytes
+            );
+        }
+    }
+    let bytes = shape(shape_mode, TAG_DEGRADATION, FMT_DEGRADATION_V1, rest);
+    let first = DegradationEvent::from_bytes(&bytes);
+    assert_eq!(first, DegradationEvent::from_bytes(&bytes));
+    if let Ok(event) = first {
+        assert_eq!(
+            event.to_bytes().expect("accepted DGRD must re-encode"),
+            bytes
+        );
+    }
+    // The segment-chain receipt has its own decoder, distinct from the node receipt.
+    let bytes = shape(
+        shape_mode,
+        clearance::TAG_CLEARANCE,
+        clearance::FMT_CLEARANCE_V1,
+        rest,
+    );
+    let first = clearance::RecoveryClearance::from_bytes(&bytes);
+    assert_eq!(first, clearance::RecoveryClearance::from_bytes(&bytes));
+    if let Ok(clearance) = first {
+        assert!(
+            clearance
+                .verify_against_heads(clearance.segment_heads(), clearance.obligation_head())
+                .is_ok()
+        );
+        assert!(!clearance.reserve_disclosure_claim());
+        assert!(!clearance.execution_authorized());
+        assert!(!clearance.geotechnical_signoff());
+        assert!(!clearance.regulatory_compliance_claim());
+        assert_eq!(
+            clearance.to_bytes().expect("accepted CLRN must re-encode"),
+            bytes,
+            "non-canonical CLRN frame accepted"
+        );
     }
 });

@@ -465,6 +465,7 @@ impl LabBook {
                             r.received_at_ns,
                             format!("result '{}' received", r.result_id),
                         )?,
+                        // origin/main resolved Indeterminate like Open; local records ResultAfterLoss.
                         Some(ObligationState::Indeterminate) => {
                             self.record_conflict(LabConflict::ResultAfterLoss {
                                 dispatch_id: r.dispatch_id.clone(),
@@ -510,6 +511,7 @@ impl LabBook {
                 l.declared_at_ns,
                 format!("declared lost ('{loss_id}'): {}", l.finding),
             )?,
+            // origin/main aborted Indeterminate like Open; local records RepeatedLoss.
             Some(ObligationState::Indeterminate) => {
                 self.record_conflict(LabConflict::RepeatedLoss {
                     dispatch_id,
