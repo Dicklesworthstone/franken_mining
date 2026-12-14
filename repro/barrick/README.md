@@ -41,7 +41,10 @@ codesign --verify --strict "$trial/fmine"
 ```
 
 The test runs a separate Q3 control and compares the exact envelope, extraction digests and AISC identity
-keys. State classifications can differ. The restore command verifies the ZIP, binary, registry prefix,
+keys. It reports classification differences separately. **FACT (bd-flsk, December 14 replay).** Of 2,915
+unique identities, 2,489 had the same state. For the other 426 cost-of-sales-per-ounce identities the
+reader refused for lack of an attributable share. The importer classified 343 as consistent and 83 as
+undecidable. The restore command verifies the ZIP, binary, registry prefix,
 seven reader files and workbook bytes before writing the intake directory. Keep its original record intact.
 
 **DESIGN (bd-s9j3.4).** After disclosure, use the restored launcher for both steps. Clear any inherited

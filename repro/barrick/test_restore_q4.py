@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from collections import Counter
 from contextlib import redirect_stderr
 from pathlib import Path
 
@@ -63,13 +64,30 @@ class RestoreQ4(unittest.TestCase):
                 "text": source["text_cells"], "error": source["formula_error_cells"],
                 "digest": source["numeric_digest"],
             }, source["file"])
-        # DESIGN. Compare identity keys. The two readers have different ownership rules for classification.
+        # DESIGN. Check multiplicity before pairing states. Never pair two ambiguous keys by row order.
         keys = {name: [] for name, _ in historical}
-        for file, sheet, column, _, family, _, _ in instances:
-            keys[file].append([sheet, column, reader["AISC_FAMILIES"][family]])
+        states = {}
+        for file, sheet, column, _, family, state, reason in instances:
+            family = reader["AISC_FAMILIES"][family]
+            keys[file].append([sheet, column, family])
+            key = file, sheet, column, family
+            self.assertNotIn(key, states)
+            states[key] = state, reason
         self.assertEqual(len(instances), 2915)
         sealed = [{"file": name, "aisc_identities": items} for name, items in keys.items()]
         self.assertIs(reader["identity_coverage"](payload, sealed, self.rows), True)
+        differences = Counter()
+        for item in payload["instances"]:
+            file, location = item["at"].split(":", 1)
+            sheet, cell = location.rsplit("!", 1)
+            family = item["family"]
+            state, reason = states.pop((file, sheet, cell.rstrip("0123456789"), family))
+            if state != item["state"]:
+                differences[family, state, item["state"], str(reason)] += 1
+        self.assertFalse(states)
+        print(f"Q3 classification agreement {len(instances) - differences.total()}/{len(instances)}")
+        for (family, reader_state, importer_state, reason), count in sorted(differences.items()):
+            print(f"{count} {family} reader={reader_state} importer={importer_state} reason={reason}")
 
     def test_two_row_contract_and_substitutions(self):
         # DESIGN. Only exercise the frozen append contract here. No invented workbook or release.
