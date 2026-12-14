@@ -24,6 +24,8 @@ use fmine_geostat::sim::{
 use fmine_runtime::budget::{Budget, Meter, OnExhaust};
 use fmine_units::{Contained, Dry, Grade, Mass, Qty};
 
+pub mod incremental;
+
 /// Frame tag for canonical scheduled brick-run digest (`FMT` internal commitment).
 const SCHEDULE_DIGEST_TAG: [u8; 4] = *b"STSC";
 const SCHEDULE_DIGEST_VERSION: u16 = 1;
