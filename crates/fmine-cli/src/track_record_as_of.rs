@@ -4,7 +4,7 @@ use std::collections::BTreeSet;
 use std::fmt::Write as _;
 
 use crate::track_record_binding::{NO_CLAIM, OutcomeAssessment, TrackRecordReport};
-use fmine_calib::guidance_scores::claims::{GuidanceTarget, Hit, Side};
+use fmine_calib::guidance_scores::claims::{GuidanceTarget, Hit};
 use fmine_core::Digest32;
 use fmine_evidence::Refusal;
 
@@ -49,11 +49,7 @@ fn position(value: &OutcomeAssessment) -> String {
         return "Unscored".into();
     };
     let s = &c.value;
-    let side = match s.side {
-        Side::Below => "below",
-        Side::Inside => "inside",
-        Side::Above => "above",
-    };
+    let side = s.side.as_str();
     let rounding = match s.hit {
         Hit::CertainHit => "inside throughout the rounding interval",
         Hit::CertainMiss => "outside throughout the rounding interval",
@@ -233,6 +229,7 @@ fn render(report: &TrackRecordReport) -> String {
     for row in &report.rows {
         anchors.extend(row.guidance.anchors.iter());
         for appearance in std::iter::once(&row.original).chain(&row.later) {
+            anchors.extend(appearance.outcome.iter().flat_map(|c| &c.anchors));
             for source in &appearance.source_claims {
                 anchors.extend(source.claim.anchors.iter());
             }

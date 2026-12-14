@@ -447,9 +447,15 @@ fn annual_copper_score_binds_the_in_cut_share_and_retains_the_raw_outcome() {
     let first = operating_reading("2029Q4", "reader-a");
     let both = first.clone() + &operating_reading("2029Q4", "reader-b");
     let run_at = |cut| guidance::track_record::run(&root, ISSUER, None, cut).unwrap();
+    let cohort =
+        |cut| fmine_cli::track_record_binding::run(&root, ISSUER, None, None, cut).unwrap();
     for (text, cut) in [
         (first, AS_OF),
         (both.replace("100%", "80%"), AS_OF),
+        (
+            both.replace("row = \"Copper Mine\"", "row = \"Other Mine\""),
+            AS_OF,
+        ),
         (both.clone(), "2030-02-19"),
     ] {
         write_entries(&root, &format!("{entries}{text}"));
@@ -462,9 +468,16 @@ fn annual_copper_score_binds_the_in_cut_share_and_retains_the_raw_outcome() {
             );
             assert!(row.first_published.operating_share.is_none());
         }
+        let bound = cohort(cut);
+        assert_eq!(bound.rows.len(), 3);
+        for row in &bound.rows {
+            assert_eq!(row.original.score.is_some(), row.metric == "production_kt");
+        }
     }
     write_entries(&root, &format!("{entries}{both}"));
     let report = run_at("2030-02-20");
+    let bound = cohort("2030-02-20");
+    assert_eq!(bound.rows.len(), 3);
     assert_eq!(report.rows.len(), 3);
     for row in &report.rows {
         for outcome in [&row.first_published, &row.latest_registered] {
@@ -479,11 +492,38 @@ fn annual_copper_score_binds_the_in_cut_share_and_retains_the_raw_outcome() {
                     fmine_public::key::OwnershipBasis::Unprinted
                 );
                 cell.claim.check_id().unwrap();
+                let matched = bound.rows.iter().find(|r| r.metric == row.metric).unwrap();
+                let original = &matched.original;
+                assert_eq!(
+                    original.source_claims[0].claim.claim_id,
+                    cell.claim.claim_id
+                );
+                let interpreted = original.outcome.as_ref().expect("checked original share");
+                let score = original.score.as_ref().unwrap();
+                interpreted.check_id().unwrap();
+                score.check_id().unwrap();
+                assert!(interpreted.anchors.contains(proof));
+                assert!(score.anchors.contains(proof));
             }
         }
     }
     assert_eq!(report.to_json().matches("\"operating_share\":").count(), 4);
     assert_eq!(report.digest, run_at("2030-02-20").digest);
+    for flags in [vec![], vec!["--cohort-as-of", "2030-02-20"]] {
+        let args = ["track-record", "--issuer", ISSUER]
+            .into_iter()
+            .chain(flags)
+            .map(String::from)
+            .collect::<Vec<_>>();
+        let (cli, _) = fmine_cli::invoke(&args, &root);
+        assert_eq!(cli.exit_code, 0, "{}", cli.to_json());
+        assert!(cli.rendered_markdown.unwrap().contains("Ownership = 100%"));
+        assert!(cli.payload_json.contains("Ownership = 100%"));
+        for row in &bound.rows {
+            let id = row.original.score.as_ref().unwrap().claim_id;
+            assert!(cli.payload_json.contains(&id.to_string()));
+        }
+    }
     let args = ["track-record", "--issuer", ISSUER, "--as-of", "2030-02-20"].map(String::from);
     let (cli, _) = fmine_cli::invoke(&args, &root);
     assert_eq!(cli.exit_code, 0, "{}", cli.to_json());

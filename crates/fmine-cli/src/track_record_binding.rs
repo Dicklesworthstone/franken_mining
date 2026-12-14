@@ -19,14 +19,18 @@ use fmine_core::{Digest32, blake3_hash, sha256};
 use fmine_evidence::{
     EpistemicStatus, EvidenceClass, KnowledgeState, KuKind, Refusal, RefusalCode,
 };
-use fmine_numerics::exact_feas::{Convention, Interval, Rat};
+use fmine_numerics::exact_feas::{Interval, Rat};
 use fmine_registry::sources::{is_date, is_quarter};
-use fmine_registry::transcriptions::{Accepted, Decimal, Token, parse_token};
+use fmine_registry::transcriptions::{Accepted, parse_token};
 
-use fmine_public::guidance::track_record::{capex_definition, metric_key, row_subject};
+use fmine_public::guidance::track_record::{
+    AnnualShares, capex_definition, guidance_target, metric_key, printed_outcome, release_end,
+    row_subject,
+};
 use fmine_public::key::{
     KeyedCell, OwnershipBasis, PeriodKind, PublicValue, Scope, StatusKind, SubjectStatus,
 };
+use fmine_public::sources::IssuerProfile;
 use fmine_public::transcribe::{TranscriptionReport, load_guidance_transcription_report};
 
 use crate::json_string as js;
@@ -161,12 +165,22 @@ pub struct TrackRecordSnapshot {
 
 /// Uses the same checked interpretation and scoring as dated replay; the unbounded cut is internal only.
 pub fn assess_snapshot(
-    profile: &fmine_public::sources::IssuerProfile,
+    profile: &IssuerProfile,
     transcriptions: &TranscriptionReport,
     claims: &[KeyedCell],
     site: Option<&str>,
 ) -> Result<TrackRecordSnapshot> {
-    let report = assess(TrackRecordInput {
+    snapshot(None, profile, transcriptions, claims, site)
+}
+
+pub(super) fn snapshot(
+    workspace: Option<&Path>,
+    profile: &IssuerProfile,
+    transcriptions: &TranscriptionReport,
+    claims: &[KeyedCell],
+    site: Option<&str>,
+) -> Result<TrackRecordSnapshot> {
+    let input = TrackRecordInput {
         issuer: &profile.issuer,
         site,
         through: profile.through.as_deref(),
@@ -176,7 +190,10 @@ pub fn assess_snapshot(
         claims,
         statuses: &profile.subject_statuses,
         synthetic: profile.issuer == fmine_public::synthetic::SYNTHETIC_ISSUER,
-    })?;
+    };
+    let as_of = input.as_of;
+    let shares = AnnualShares::load(workspace, profile, transcriptions, claims, site, as_of)?;
+    let report = assess_with_shares(input, &shares)?;
     Ok(TrackRecordSnapshot {
         rows: report.rows,
         pending_transcriptions: report.pending_transcriptions,
@@ -210,16 +227,6 @@ fn refusal(code: RefusalCode, what: impl Into<String>) -> Refusal {
 
 fn exact<T, E: std::fmt::Display>(r: std::result::Result<T, E>) -> Result<T> {
     r.map_err(|e| refusal(RefusalCode::NumericalCertificateFailed207, e.to_string()))
-}
-
-fn decimal(d: Decimal) -> Result<Rat> {
-    let den = 10_i128.checked_pow(d.scale).ok_or_else(|| {
-        refusal(
-            RefusalCode::NumericalCertificateFailed207,
-            "decimal scale overflow",
-        )
-    })?;
-    exact(Rat::new(d.mantissa, den))
 }
 
 fn digest(hex: &str) -> Result<[u8; 32]> {
@@ -291,7 +298,7 @@ fn basis(a: &Accepted, metric: &str) -> Result<(String, bool)> {
     ))
 }
 
-fn field(metric: &str, full: bool) -> (&'static str, String) {
+pub(super) fn field(metric: &str, full: bool) -> (&'static str, String) {
     if let Some((_, line)) = capex_definition(metric) {
         return ("usd_m", line.into());
     }
@@ -305,9 +312,10 @@ fn field(metric: &str, full: bool) -> (&'static str, String) {
     }
 }
 
-fn actual_basis(c: &KeyedCell, metric: &str) -> Result<String> {
+fn actual_basis(c: &KeyedCell, metric: &str, share: Option<&SourceAnchor>) -> Result<String> {
     let ownership = match c.key.ownership_basis {
         OwnershipBasis::Consolidated100 => "100%".into(),
+        OwnershipBasis::Unprinted if share.is_some() => "100%".into(),
         OwnershipBasis::Attributable { num, den, .. } if num > 0 && den > 0 && num <= den => {
             let share = exact(Rat::new(i128::from(num), i128::from(den)))?;
             format!("attributable:{}/{}", share.num(), share.den())
@@ -330,7 +338,13 @@ fn additive(metric: &str) -> AdditivityClass {
     }
 }
 
-fn interpreted<T, U>(value: T, tag: &str, metric: &str, source: &Claim<U>) -> Claim<T> {
+fn interpreted<T, U>(
+    value: T,
+    tag: &str,
+    metric: &str,
+    source: &Claim<U>,
+    share: Option<&SourceAnchor>,
+) -> Claim<T> {
     Claim::new(
         metric,
         value,
@@ -344,7 +358,7 @@ fn interpreted<T, U>(value: T, tag: &str, metric: &str, source: &Claim<U>) -> Cl
         source.confidentiality().clone(),
         source.uu_terms.clone(),
         vec![source.claim_id],
-        source.anchors.clone(),
+        source.anchors.iter().chain(share).cloned().collect(),
     )
 }
 
@@ -369,19 +383,7 @@ fn guidance(
             format!("{}: guidance unit does not match {metric}", a.locator),
         ));
     }
-    let target = match a.value {
-        Token::Point(d) => GuidanceTarget::Point(decimal(d)?),
-        Token::AtMost(d) => GuidanceTarget::AtMost(decimal(d)?),
-        Token::AtLeast(d) => GuidanceTarget::AtLeast(decimal(d)?),
-        Token::Range(lo, hi) => {
-            let (lo, hi) = (decimal(lo)?, decimal(hi)?);
-            if lo == hi {
-                GuidanceTarget::Point(lo)
-            } else {
-                GuidanceTarget::Range { lo, hi }
-            }
-        }
-    };
+    let target = guidance_target(a)?;
     let threshold = match target {
         GuidanceTarget::Range { lo, .. } => lo,
         GuidanceTarget::Point(value)
@@ -449,11 +451,15 @@ fn guidance(
             a.locator.to_string(),
         )],
     );
-    let target = interpreted(value, &tag, "guidance.interpreted_target", &source);
+    let target = interpreted(value, &tag, "guidance.interpreted_target", &source, None);
     Ok((source, target))
 }
 
-fn actual(c: &KeyedCell, expected: &SeriesKey) -> Result<Claim<OutcomeValue>> {
+fn actual(
+    c: &KeyedCell,
+    expected: &SeriesKey,
+    share: Option<&SourceAnchor>,
+) -> Result<Claim<OutcomeValue>> {
     c.claim.check_id()?;
     if c.claim.metric_key != c.key.line.label
         || c.claim.value_tag() != fmine_public::key::canonical_value_tag(&c.key, &c.claim.value)
@@ -517,41 +523,23 @@ fn actual(c: &KeyedCell, expected: &SeriesKey) -> Result<Claim<OutcomeValue>> {
             "stale, unknown or failed-calibration outcome",
         ));
     }
-    let Token::Point(d) =
-        parse_token(text).map_err(|e| refusal(RefusalCode::SourceCellUnusable208, e))?
-    else {
-        return Err(refusal(
-            RefusalCode::SourceCellUnusable208,
-            "outcome is not one printed value",
-        ));
-    };
-    let point = decimal(d)?;
-    if expected.metric.starts_with("production_") && point.num() < 0 {
+    let printed = printed_outcome(text)?;
+    if expected.metric.starts_with("production_") && printed.value.num() < 0 {
         return Err(refusal(
             RefusalCode::SourceCellUnusable208,
             "production cannot be negative",
         ));
     }
-    let half = exact(
-        decimal(Decimal {
-            mantissa: 1,
-            scale: d.scale,
-        })?
-        .checked_div(Rat::from_integer(2)),
-    )?;
-    let rounding = Convention::Closed
-        .interval(point, half)
-        .map_err(|e| refusal(RefusalCode::NumericalCertificateFailed207, format!("{e:?}")))?;
     let value = OutcomeValue {
         key: SeriesKey {
             subject: c.key.subject.clone(),
             metric: expected.metric.clone(),
             unit: c.key.unit.clone(),
-            basis: actual_basis(c, &expected.metric)?,
+            basis: actual_basis(c, &expected.metric, share)?,
             year: c.key.valid_period.year,
         },
-        point,
-        rounding,
+        point: printed.value,
+        rounding: printed.interval,
     };
     let tag = value.canonical_tag();
     Ok(interpreted(
@@ -559,6 +547,7 @@ fn actual(c: &KeyedCell, expected: &SeriesKey) -> Result<Claim<OutcomeValue>> {
         &tag,
         "guidance.interpreted_outcome",
         &c.claim,
+        share,
     ))
 }
 
@@ -569,18 +558,6 @@ fn status_reason(statuses: &[SubjectStatus], subject: &str, year: u16) -> Option
         .map(|s| format!("annual support intersects {:?}; no unchanged full-year outcome is established ({})", s.kind, s.evidence))
 }
 
-fn release_visible(release: &str, as_of: &str) -> bool {
-    is_quarter(release)
-        && match release.as_bytes()[5] {
-            b'1' => format!("{}-03-31", &release[..4]),
-            b'2' => format!("{}-06-30", &release[..4]),
-            b'3' => format!("{}-09-30", &release[..4]),
-            _ => format!("{}-12-31", &release[..4]),
-        }
-        .as_str()
-            < as_of
-}
-
 fn appearance(
     g: &Claim<GuidanceValue>,
     kind: &str,
@@ -588,6 +565,7 @@ fn appearance(
     cells: Vec<KeyedCell>,
     reason: Option<String>,
     statuses: &[SubjectStatus],
+    share: Option<&SourceAnchor>,
 ) -> OutcomeAssessment {
     let mut out = OutcomeAssessment {
         kind: kind.into(),
@@ -604,7 +582,9 @@ fn appearance(
         return out;
     }
     let result = match out.source_claims.as_slice() {
-        [one] => actual(one, &g.value.key).and_then(|a| scores::score(g, &a).map(|s| (a, s))),
+        [one] => {
+            actual(one, &g.value.key, share).and_then(|a| scores::score(g, &a).map(|s| (a, s)))
+        }
         [] => Err(refusal(
             RefusalCode::NoClaimInDomain201,
             "original annual outcome is absent; no later comparative is substituted",
@@ -626,6 +606,13 @@ fn appearance(
 
 /// Forms the deterministic projection over supplied checked sources, with no I/O and no inferred timestamps.
 pub fn assess(input: TrackRecordInput<'_>) -> Result<TrackRecordReport> {
+    assess_with_shares(input, &AnnualShares::default())
+}
+
+fn assess_with_shares(
+    input: TrackRecordInput<'_>,
+    shares: &AnnualShares,
+) -> Result<TrackRecordReport> {
     if input.synthetic != (input.issuer == fmine_public::synthetic::SYNTHETIC_ISSUER) {
         return Err(refusal(
             RefusalCode::BasisMismatch105,
@@ -766,7 +753,8 @@ pub fn assess(input: TrackRecordInput<'_>) -> Result<TrackRecordReport> {
                 && c.key.line.label == line
                 && matches!(c.key.scope, Scope::Site)
                 && c.key.reporting_vintage.release >= original_release
-                && release_visible(&c.key.reporting_vintage.release, input.as_of)
+                && release_end(&c.key.reporting_vintage.release)
+                    .is_some_and(|end| end.as_str() < input.as_of)
                 && input
                     .through
                     .is_none_or(|q| c.key.reporting_vintage.release.as_str() <= q)
@@ -792,13 +780,16 @@ pub fn assess(input: TrackRecordInput<'_>) -> Result<TrackRecordReport> {
         } else {
             None
         };
+        let originals = by_release.remove(&original_release).unwrap_or_default();
+        let share = originals.first().and_then(|c| shares.get(a, c));
         let original = appearance(
             &g,
             "first_published",
             &original_release,
-            by_release.remove(&original_release).unwrap_or_default(),
+            originals,
             reason.clone(),
             input.statuses,
+            share,
         );
         let kind = if original.outcome.is_some() {
             "later_comparative"
@@ -807,7 +798,7 @@ pub fn assess(input: TrackRecordInput<'_>) -> Result<TrackRecordReport> {
         };
         let later = by_release
             .into_iter()
-            .map(|(q, cells)| appearance(&g, kind, &q, cells, reason.clone(), input.statuses))
+            .map(|(q, cells)| appearance(&g, kind, &q, cells, reason.clone(), input.statuses, None))
             .collect();
         rows.push(TrackRecordRow {
             site: subject.to_owned(),
@@ -973,7 +964,7 @@ pub fn run(
             "complete two-reader agreement before selecting the guidance population",
         ));
     }
-    let mut report = assess(TrackRecordInput {
+    let input = TrackRecordInput {
         issuer,
         site,
         through,
@@ -983,7 +974,16 @@ pub fn run(
         claims: &claims.claims,
         statuses: &profile.subject_statuses,
         synthetic: false,
-    })?;
+    };
+    let shares = AnnualShares::load(
+        Some(root),
+        &profile,
+        &transcripts,
+        input.claims,
+        site,
+        as_of,
+    )?;
+    let mut report = assess_with_shares(input, &shares)?;
     report.source_refusals = claims.refusals;
     report.body = report_body(
         &report,

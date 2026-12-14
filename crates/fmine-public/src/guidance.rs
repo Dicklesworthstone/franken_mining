@@ -199,7 +199,8 @@ fn request(through: &str, as_of: &str) -> Result<(u16, u8)> {
     Ok((year, quarter * 3))
 }
 
-fn site_key(subject: &str) -> String {
+/// Canonical site spelling shared by guidance quantities and report selectors.
+pub fn site_key(subject: &str) -> String {
     subject
         // The registered Mine Stats header prints Zaldívar; its transcription key is ASCII "zaldivar".
         .replace(['í', 'Í'], "i")

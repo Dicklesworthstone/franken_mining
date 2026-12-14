@@ -862,15 +862,17 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
   `;aisc=issuer-reported-per-sold-oz`, `;aisc=issuer-reported-per-sold-lb`,
   `;tcc=issuer-reported-per-sold-oz` or `;c1=issuer-reported-per-sold-lb`. No ownership, unit or metric
   conversion is implicit. Annual rates are read directly, never summed or averaged.
-  DESIGN (bd-bi9f.20). Retrospective and `--cohort-as-of` reports require ownership on the outcome itself.
-  Only `--as-of` can attach a separate operating share to the original annual cost of sales.
+  DESIGN (bd-bi9f.21). When an eligible original cell omits ownership, all three workspace reports can
+  use the same checked 100% operating heading from the linked filing. The cohort and retrospective views
+  bind its anchor into the interpreted outcome, score and summary. The raw Claim stays `Unprinted`.
+  The operating heading supplies no price or royalty evidence. In-memory projections use printed bases only.
   The original outcome is the corresponding year's Q4 release. Later appearances keep their own Claims
   and scores; they do not fill a missing original. Guidance must precede the annual close, and supplied
   workbook availability must precede the requested cohort date. Each metric, year, canonical basis and guidance
   publication date forms a separate descriptive cohort, so revisions cannot increase the original cohort's member count. Exact
   normalized range positions, printed hits and rounding-aware classifications come from the calibration
   kernel. Missing originals remain in whole-cohort bounds; a boundary-straddling outcome remains explicit.
-  Retrospective cards use this same binder through `assess_snapshot`, with no asserted as-of date.
+  Retrospective cards use this same binder without asserting an as-of date.
   Their per-site, cross-year summaries keep guidance ordinals and comparative populations separate.
   Retrospective and cohort reports include a descriptive FY2023–25 guidance census over selected rows.
   It counts distinct site-years with an original annual outcome and sites present in all three years.
@@ -2869,8 +2871,8 @@ populations, immutable evidence and repeated project contributions.
   The registered-workbook regression uses explicitly hypothetical guidance and synthetic assumed copies
   parented by authenticated workbook Claims, preserving their source anchors, to test real source binding:
   original North Mara production/AISC and Lumwana production, comparative-only FY2023, and the FY2025
-  disposal/withholding exclusions. It does not establish actual issuer guidance history. Lumwana annual
-  AISC's unprinted ownership remains a basis refusal rather than an inferred full-mine assertion.
+  disposal/withholding exclusions. It does not establish actual issuer guidance history. Without the
+  linked operating citation, Lumwana annual AISC's unprinted ownership remains a basis refusal.
 - FACT (`tests/track_record_as_of.rs`): cohort command regressions cover explicit dates, incompatible selectors, deterministic
   synthetic output, false authority flags, absent ledger certificates, valid next actions, readable Markdown and
   machine-readable command discovery. Source binding is checked in `tests/track_record_binding.rs`; numerical

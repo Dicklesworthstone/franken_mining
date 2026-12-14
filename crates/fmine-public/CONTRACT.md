@@ -481,10 +481,12 @@ The public lane of M0 (`fmine assure public`).
   The explicit information-cut mode emits `fmine.guidance.track-record.as-of.v1`, distinct from the CLI's
   retrospective `fmine.guidance.track-record.v1` payload and its workbook-release `--through` selection.
   Both entry paths select all `guidance_` quantities before checking document bytes and reader agreement.
-  DESIGN (bd-bi9f.16, bd-bi9f.17, bd-bi9f.20). The dated runner can cite an agreed operating share for original
+  DESIGN (bd-bi9f.21). All three workspace reports can cite an agreed operating share for original
   full-year copper AISC, C1, cost of sales and Mlb production or Hemlo AISC, TCC and cost of sales.
-  When the workbook omits that share, a scored outcome includes
-  `operating_share` beside the unchanged source Claim. A later comparative cannot borrow this evidence.
+  `AnnualShares` matches the site, metric, unit, annual period and Q4 release. Both readers must agree on
+  100% in the linked filing within the selected cut. The dated report retains `operating_share` beside the
+  source Claim. The cohort and retrospective reports cite it in the interpreted outcome and score.
+  The workbook Claim stays unchanged. A later comparative cannot borrow the original's evidence.
   Unsupported guidance keys remain in scope; optional technical readings cannot block the guidance report.
   Every reader at a selected locator remains, including a conflicting quantity key. Registry syntax and
   document identity validation remain global.

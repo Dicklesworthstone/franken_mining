@@ -143,9 +143,9 @@ FACT. The Q4 2022 and Q1–Q3 2023 MD&As give attributable production in M lbs o
 
 DESIGN. Count one earliest registered range per site. Lumwana's displayed 260 sits at the lower
 bound and its rounding interval crosses that bound. Its Q4 2022 forecast lacks an admitted
-operating share, so the series starts with Q1 2023. The dated run cites the Q4 2023 MD&A
-on PDF page 46 for the annual outcome's 100% interest. The undated run leaves that outcome
-unresolved. Early consolidated copper sales cannot supply the attributable C1 or AISC denominator.
+operating share, so the series starts with Q1 2023. All three reports cite the Q4 2023 MD&A
+on PDF page 46 for the annual outcome's 100% interest. Early consolidated copper sales cannot
+supply the attributable C1 or AISC denominator.
 Keep these production scores separate from the later kt series.
 
 ### Replaying 2024 completion on the release date
@@ -231,9 +231,27 @@ disclosure for each site and year.
 
 DESIGN. The eight FY2025 Hemlo and Tongon disclosures lack full-year outcomes after disposal.
 FY2026 remains open. Four FY2026 Loulo-Gounkoto ranges exclude purchase price allocation and
-stay outside this comparison. Only the dated run uses separate operating-share citations.
+stay outside this comparison.
 Leaving out the original FY2023 workbook keeps all 62 original scores unresolved, even though
 56 later comparisons are available. These are descriptive comparisons of issuer reports.
+
+### Checking the same original outcome across reports
+
+DESIGN (bd-bi9f.21). Use the FY2023 replay and Q4 2024 results release above. To include all
+the annual series and the price evidence, run the transcription command once in a fresh replay.
+
+```sh
+python3 -I scripts/oracle/barrick_guidance.py --workspace "$replay" --include-hemlo --include-lumwana --include-mlb --include-cos --include-prices "$replay/registries/transcriptions/barrick.toml"
+fmine track-record --workspace "$replay" --issuer barrick --site hemlo --as-of 2026-12-13 --json
+fmine track-record --workspace "$replay" --issuer barrick --site hemlo --cohort-as-of 2026-12-13 --json
+fmine track-record --workspace "$replay" --issuer barrick --site hemlo --format markdown
+```
+
+FACT. Hemlo's FY2024 AISC is $1,769/oz at `Barrick_Q4_2024_Mine_Stats.xlsx:YTD!G11`.
+The Q4 results release on PDF page 12 gives the 100% interest. Look for `operating_share`
+in the dated report, `original.outcome.sources` in the cohort and the operating share in the
+retrospective citations. The raw workbook Claim retains its unprinted basis. This citation
+cannot resolve the FY2025 disposal or qualify a price adjustment.
 
 ### Checking the price explanation for an AISC miss
 

@@ -23,7 +23,7 @@ use fmine_public::key::{
 };
 use fmine_public::sources::{IssuerProfile, SourceKind, load_issuer_profile};
 use fmine_public::transcribe::{CheckedDocument, TranscriptionReport};
-use fmine_registry::transcriptions::{Accepted, Agreement, Decimal, Locator, Token, parse_token};
+use fmine_registry::transcriptions::{Accepted, Agreement, Locator, parse_token};
 
 use crate::json_string as js;
 
@@ -108,23 +108,7 @@ fn rule_error(error: impl std::fmt::Display) -> Refusal {
     )
 }
 
-fn decimal(d: Decimal) -> Result<Rat> {
-    let den = 10_i128
-        .checked_pow(d.scale)
-        .ok_or_else(|| rule_error("decimal scale overflow"))?;
-    Rat::new(d.mantissa, den).map_err(rule_error)
-}
-
-pub(super) fn site_key(site: &str) -> String {
-    site
-        // The registered Mine Stats header prints Zaldívar; its transcription key is ASCII "zaldivar".
-        .replace(['í', 'Í'], "i")
-        .to_ascii_lowercase()
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|s| !s.is_empty())
-        .collect::<Vec<_>>()
-        .join("-")
-}
+pub(super) use fmine_public::guidance::site_key;
 
 fn basis(text: &str) -> Result<(bool, Rat)> {
     if text == "100%" {
@@ -191,24 +175,8 @@ pub(super) fn specification(a: &Accepted, name: &str) -> Result<((bool, Rat), St
             ),
         )
     })?)?;
-    let line = match name {
-        "production_koz" => {
-            if ownership.0 {
-                "au_prod_attr_koz"
-            } else {
-                "au_prod_100_koz"
-            }
-        }
-        "production_kt" => {
-            if ownership.0 {
-                "cu_prod_attr_kt"
-            } else {
-                "cu_prod_100_kt"
-            }
-        }
-        cost => cost,
-    };
-    Ok((ownership, format!("summary:{line}")))
+    let (_, line) = crate::track_record_binding::field(name, !ownership.0);
+    Ok((ownership, line))
 }
 
 pub(super) fn limits(a: &Accepted) -> Result<Guidance> {
@@ -218,19 +186,7 @@ pub(super) fn limits(a: &Accepted) -> Result<Guidance> {
             format!("{} token and parsed value differ", a.locator),
         ));
     }
-    match a.value {
-        Token::Point(d) => Ok(Guidance::Point { value: decimal(d)? }),
-        Token::AtMost(d) => Ok(Guidance::AtMost { upper: decimal(d)? }),
-        Token::AtLeast(d) => Ok(Guidance::AtLeast { lower: decimal(d)? }),
-        Token::Range(lo, hi) => {
-            let (lo, hi) = (decimal(lo)?, decimal(hi)?);
-            Ok(if lo == hi {
-                Guidance::Point { value: lo }
-            } else {
-                Guidance::Range { lo, hi }
-            })
-        }
-    }
+    fmine_public::guidance::track_record::guidance_target(a).map(Into::into)
 }
 
 fn comparative_population(profile: &IssuerProfile, year: u16) -> bool {
@@ -251,7 +207,7 @@ fn assess(
     cells: &[KeyedCell],
     site: Option<&str>,
 ) -> Result<TrackRecordReport> {
-    assess_with_price_subject(profile, transcripts, cells, site, None)
+    assess_with_price_subject(profile, transcripts, cells, site, None, None)
 }
 
 fn assess_with_price_subject(
@@ -260,8 +216,10 @@ fn assess_with_price_subject(
     cells: &[KeyedCell],
     site: Option<&str>,
     price_subject: Option<&str>,
+    workspace: Option<&Path>,
 ) -> Result<TrackRecordReport> {
-    let bound = crate::track_record_binding::assess_snapshot(profile, transcripts, cells, site)?;
+    let bound =
+        crate::track_record_binding::snapshot(workspace, profile, transcripts, cells, site)?;
     // The subject registry lists AISC table headers, which need not include copper sites. A canonical
     // site Claim from a registered Mine Stats workbook also establishes a subject; a transcription alone
     // cannot introduce one. Keep regions and company totals out of this site population.
@@ -481,6 +439,10 @@ fn assess_with_price_subject(
         enc.put_str(quarter);
         enc.put_str(sha);
     }
+    for share in rows.iter().filter_map(TrackRecordRow::operating_share) {
+        enc.put_str(&share.locator);
+        enc.put_str(&Digest32(share.artifact_sha256).to_hex());
+    }
     let mut report = TrackRecordReport {
         issuer: profile.issuer.clone(),
         synthetic: profile.issuer == fmine_public::synthetic::SYNTHETIC_ISSUER,
@@ -526,8 +488,14 @@ pub fn run_with_price_subject(
             "complete two-reader agreement before selecting the guidance population",
         ));
     }
-    let mut report =
-        assess_with_price_subject(&profile, &transcripts, &claims.claims, site, price_subject)?;
+    let mut report = assess_with_price_subject(
+        &profile,
+        &transcripts,
+        &claims.claims,
+        site,
+        price_subject,
+        Some(root),
+    )?;
     if let Some(unsupported) = report.unsupported_guidance.first() {
         return Err(failure(
             RefusalCode::NoClaimInDomain201,
@@ -702,6 +670,17 @@ fn score_claim_json(claim: &Claim<RangeScore>) -> String {
 }
 
 impl TrackRecordRow {
+    pub(super) fn operating_share(&self) -> Option<&fmine_core::anchor::SourceAnchor> {
+        let OutcomeBinding::Resolved { cell, .. } = &self.outcome else {
+            return None;
+        };
+        let outcome = self.member.outcome.as_ref()?;
+        outcome
+            .anchors
+            .iter()
+            .find(|a| !cell.claim.anchors.contains(a))
+    }
+
     /// Preserve the published row-level Claim view using the same canonical inputs and score.
     fn claims_json(&self) -> String {
         let guidance = guidance_claim_json(&self.member.guidance);
@@ -753,6 +732,7 @@ impl TrackRecordReport {
             let outcome = match &r.outcome {
                 OutcomeBinding::Resolved { cell, comparative } => {
                     inputs.push(cell.locator.clone());
+                    inputs.extend(r.operating_share().map(|a| a.locator.clone()));
                     format!("{{\"state\":{},\"source\":{}}}", js(if *comparative {
                         "resolved_on_comparative_vintage"
                     } else { "resolved_first_published" }), cell.to_json())

@@ -480,7 +480,14 @@ pub(super) fn render(report: &TrackRecordReport) -> String {
             row.guidance.doc_sha256
         );
         match &row.outcome {
-            OutcomeBinding::Resolved { cell, .. } => source(&mut out, "Selected outcome", cell),
+            OutcomeBinding::Resolved { cell, .. } => {
+                source(&mut out, "Selected outcome", cell);
+                if let Some(proof) = row.operating_share() {
+                    let hash = Digest32(proof.artifact_sha256).to_hex();
+                    let at = text(&proof.locator);
+                    let _ = writeln!(out, "| Operating share | {at} | `{hash}` |");
+                }
+            }
             OutcomeBinding::Unresolved { sources, .. } => {
                 for cell in sources {
                     source(&mut out, "Rejected outcome", cell);

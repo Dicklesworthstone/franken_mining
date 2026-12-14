@@ -7,7 +7,7 @@ use std::fmt::Write as _;
 use std::path::Path;
 
 use fmine_calib::guidance_scores::{
-    self, Guidance, GuidanceScore, GuidanceSummary, PrintedOutcome, ScoringMember,
+    self, GuidanceScore, GuidanceSummary, PrintedOutcome, ScoringMember, claims::GuidanceTarget,
 };
 use fmine_claim::{AdditivityClass, Representation, SpatialSupport};
 use fmine_core::anchor::SourceAnchor;
@@ -251,18 +251,23 @@ fn checked_document<'a>(
     Ok(document)
 }
 
-fn stated_guidance(row: &Accepted) -> Result<Guidance> {
+fn stated_guidance(row: &Accepted) -> Result<guidance_scores::Guidance> {
+    guidance_target(row).map(Into::into)
+}
+
+pub fn guidance_target(row: &Accepted) -> Result<GuidanceTarget> {
     use super::decimal;
+    use GuidanceTarget::{AtLeast, AtMost, Point, Range};
     Ok(match row.value {
-        Token::AtMost(d) => Guidance::AtMost { upper: decimal(d)? },
-        Token::AtLeast(d) => Guidance::AtLeast { lower: decimal(d)? },
-        Token::Point(d) => Guidance::Point { value: decimal(d)? },
+        Token::AtMost(d) => AtMost(decimal(d)?),
+        Token::AtLeast(d) => AtLeast(decimal(d)?),
+        Token::Point(d) => Point(decimal(d)?),
         Token::Range(a, b) => {
             let (lo, hi) = (decimal(a)?, decimal(b)?);
             if lo == hi {
-                Guidance::Point { value: lo }
+                Point(lo)
             } else {
-                Guidance::Range { lo, hi }
+                Range { lo, hi }
             }
         }
     })
@@ -275,6 +280,8 @@ fn checked_source<'a>(
     source: &KeyedCell,
     operating_share: Option<&SourceAnchor>,
 ) -> Result<&'a RegisteredSource> {
+    use KnowledgeState::{Estimated, Known, Stale};
+    use RefusalCode::{CalibrationRequired205, NotObservable202, SupportMismatch102};
     let claim = &source.claim;
     claim.check_id()?;
     let tag = key::canonical_value_tag(&source.key, &claim.value);
@@ -287,24 +294,17 @@ fn checked_source<'a>(
     if !claim.confidentiality().is_public() {
         return Err(refuse(RefusalCode::MnpiWall301, "non-public outcome"));
     }
-    if claim.stale || claim.state == KnowledgeState::Stale {
+    if claim.stale || claim.state == Stale {
         return Err(refuse(RefusalCode::StaleAnchor502, "stale outcome"));
     }
     if claim.calibration_failed {
-        return Err(refuse(
-            RefusalCode::CalibrationRequired205,
-            "failed-calibration outcome",
-        ));
+        return Err(refuse(CalibrationRequired205, "failed-calibration outcome"));
     }
-    if !matches!(
-        claim.state,
-        KnowledgeState::Known | KnowledgeState::Estimated
-    ) || matches!(claim.representation, Representation::Placeholder { .. })
+    if !matches!(claim.state, Known | Estimated)
+        || matches!(claim.representation, Representation::Placeholder { .. })
     {
-        return Err(refuse(
-            RefusalCode::NotObservable202,
-            "outcome is unknown or a placeholder",
-        ));
+        let reason = "outcome is unknown or a placeholder";
+        return Err(refuse(NotObservable202, reason));
     }
     let expected_additivity =
         if metric.starts_with("production_") || capex_definition(metric).is_some() {
@@ -313,10 +313,8 @@ fn checked_source<'a>(
             AdditivityClass::IntensiveWeighted
         };
     if claim.support != SpatialSupport::PeriodAggregate || claim.additivity != expected_additivity {
-        return Err(refuse(
-            RefusalCode::SupportMismatch102,
-            "outcome support or additivity differs from guidance",
-        ));
+        let reason = "outcome support or additivity differs from guidance";
+        return Err(refuse(SupportMismatch102, reason));
     }
     let ownership = if operating_share.is_some() {
         Ownership::Full
@@ -334,12 +332,8 @@ fn checked_source<'a>(
         ));
     }
     let digest = super::sha_bytes(&source.key.reporting_vintage.file_sha256)?;
-    let unbound = || {
-        refuse(
-            RefusalCode::DigestMismatch505,
-            "outcome lacks its registered source binding",
-        )
-    };
+    let reason = "outcome lacks its registered source binding";
+    let unbound = || refuse(RefusalCode::DigestMismatch505, reason);
     let registered = super::workbook(profile, &source.key.reporting_vintage)
         .filter(|s| source.locator.starts_with(&format!("{}:", s.file_name)))
         .ok_or_else(unbound)?;
@@ -353,6 +347,16 @@ fn checked_source<'a>(
         return Err(unbound());
     }
     Ok(registered)
+}
+
+pub fn printed_outcome(text: &str) -> Result<PrintedOutcome> {
+    let Token::Point(point) = parse_token(text).map_err(source_error)? else {
+        return Err(source_error("outcome needs one displayed number"));
+    };
+    Ok(PrintedOutcome {
+        value: super::decimal(point)?,
+        interval: super::token_interval(Token::Point(point), true)?,
+    })
 }
 
 fn score_source(
@@ -370,19 +374,11 @@ fn score_source(
             "outcome is missing, unreadable, withheld or disposed",
         ));
     };
-    let Token::Point(point) = parse_token(text).map_err(source_error)? else {
-        return Err(source_error("outcome needs one displayed number"));
-    };
-    let printed = PrintedOutcome {
-        value: super::decimal(point)?,
-        interval: super::token_interval(Token::Point(point), true)?,
-    };
-    let guidance = stated_guidance(row)?;
+    let printed = printed_outcome(text)?;
+    let guidance = guidance_target(row)?;
+    use GuidanceTarget::{AtLeast, AtMost, Point, Range};
     let threshold = match guidance {
-        Guidance::Range { lo, .. } => lo,
-        Guidance::Point { value } => value,
-        Guidance::AtMost { upper } => upper,
-        Guidance::AtLeast { lower } => lower,
+        Range { lo, .. } | Point(lo) | AtMost(lo) | AtLeast(lo) => lo,
     };
     if metric.starts_with("production_") && (threshold.num() < 0 || printed.value.num() < 0) {
         return Err(refuse(
@@ -390,7 +386,7 @@ fn score_source(
             "production guidance and observed production must be nonnegative",
         ));
     }
-    let score = guidance_scores::score(guidance, printed)
+    let score = guidance_scores::score(guidance.into(), printed)
         .map_err(|e| refuse(RefusalCode::NumericalCertificateFailed207, e.to_string()))?;
     Ok((score, printed))
 }
@@ -409,7 +405,7 @@ fn outcome(
     latest: bool,
     as_of: &str,
     availability: &PublicationCut,
-    shares: &super::OperatingShares,
+    shares: &AnnualShares,
 ) -> OutcomeAssessment {
     let failure = |status, sources, error| OutcomeAssessment {
         status,
@@ -425,12 +421,6 @@ fn outcome(
     };
     let expected = line(metric, ownership);
     let original_release = format!("{year:04}Q4");
-    // DESIGN (bd-bi9f.16). The operating heading describes this original year alone.
-    let share = |c: &KeyedCell| {
-        super::operating_share(c, shares).filter(|_| {
-            c.key.reporting_vintage.release == original_release && row.locator.row == c.key.subject
-        })
-    };
     let candidates: Vec<_> = cells
         .iter()
         .filter(|c| {
@@ -442,22 +432,21 @@ fn outcome(
                 && c.key.reporting_vintage.release >= original_release
                 && release_end(&c.key.reporting_vintage.release)
                     .is_some_and(|end| end.as_str() <= as_of)
-                && checked_source(profile, row, metric, c, share(c))
+                && checked_source(profile, row, metric, c, shares.get(row, c))
                     .map_or(true, |s| availability.includes(&s.file_name))
         })
         .collect();
-    let selected = if latest {
-        candidates
-            .iter()
-            .map(|c| &c.key.reporting_vintage.release)
-            .max()
+    let releases = candidates.iter().map(|c| &c.key.reporting_vintage.release);
+    let original_seen = releases.clone().any(|r| r == &original_release);
+    let (selected, which) = if latest {
+        (releases.max(), "latest registered")
     } else {
-        Some(&original_release)
+        (Some(&original_release), "original-release")
     };
     let mut sources: Vec<_> = candidates
-        .iter()
+        .into_iter()
         .filter(|c| Some(&c.key.reporting_vintage.release) == selected)
-        .map(|c| (*c).clone())
+        .cloned()
         .collect();
     sources.sort_by(|a, b| (&a.key, &a.locator).cmp(&(&b.key, &b.locator)));
     let [source] = sources.as_slice() else {
@@ -467,15 +456,10 @@ fn outcome(
         } else {
             ("ambiguous_outcome", NonIdentifiableAttribution104)
         };
-        let which = if latest {
-            "latest registered"
-        } else {
-            "original-release"
-        };
         let why = format!("{site} {year}FY {metric}: expected one {which} outcome");
         return failure(status, sources, refuse(code, why));
     };
-    let operating_share = share(source);
+    let operating_share = shares.get(row, source);
     if let Err(error) = checked_source(profile, row, metric, source, operating_share) {
         return failure("unusable_outcome", sources, error);
     }
@@ -486,10 +470,7 @@ fn outcome(
     }
     let status = if source.key.reporting_vintage.release == original_release {
         "original_annual_release"
-    } else if candidates
-        .iter()
-        .any(|c| c.key.reporting_vintage.release == original_release)
-    {
+    } else if original_seen {
         "later_comparative"
     } else {
         "comparative_only_original_missing"
@@ -507,7 +488,7 @@ fn outcome(
     }
 }
 
-fn release_end(release: &str) -> Option<String> {
+pub fn release_end(release: &str) -> Option<String> {
     fmine_registry::sources::is_quarter(release).then(|| {
         let quarter = usize::from(release.as_bytes()[5] - b'1');
         let end = ["03-31", "06-30", "09-30", "12-31"][quarter];
@@ -554,8 +535,49 @@ pub fn assess(
     assess_with_workspace(profile, transcripts, cells, site, as_of, None)
 }
 
-/// DESIGN. Both dated callers may supplement unprinted original annual ownership with
-/// the same checked operating summary. In-memory projections retain printed bases only.
+/// DESIGN (bd-bi9f.21). Only the original annual workbook can use its linked operating heading.
+#[derive(Default)]
+pub struct AnnualShares(super::OperatingShares);
+
+impl AnnualShares {
+    fn matches(a: &Accepted, c: &KeyedCell) -> bool {
+        let k = &c.key;
+        a.locator.row == k.subject
+            && a.period == k.valid_period.code()
+            && k.valid_period.kind == PeriodKind::FullYear
+            && k.reporting_vintage.release == format!("{:04}Q4", k.valid_period.year)
+            && metric_key(&a.quantity).is_some_and(|(s, m)| {
+                s == super::site_key(&k.subject)
+                    && line(m, Ownership::Full) == k.line.label
+                    && unit(m) == k.unit
+            })
+    }
+
+    pub fn get(&self, row: &Accepted, c: &KeyedCell) -> Option<&SourceAnchor> {
+        super::operating_share(c, &self.0).filter(|_| Self::matches(row, c))
+    }
+
+    pub fn load(
+        workspace: Option<&Path>,
+        profile: &IssuerProfile,
+        transcripts: &TranscriptionReport,
+        cells: &[KeyedCell],
+        site: Option<&str>,
+        as_of: &str,
+    ) -> Result<Self> {
+        let Some(root) = workspace else {
+            return Ok(Self::default());
+        };
+        let requested = site.map(super::site_key);
+        let guidance = &transcripts.agreement.accepted;
+        super::operating_shares(root, profile, as_of, cells, |c, name| {
+            requested.as_deref().is_none_or(|s| s == name)
+                && guidance.iter().any(|a| Self::matches(a, c))
+        })
+        .map(Self)
+    }
+}
+
 pub fn assess_with_workspace(
     profile: &IssuerProfile,
     transcripts: &TranscriptionReport,
@@ -572,24 +594,7 @@ pub fn assess_with_workspace(
         ));
     }
     let requested = site.map(super::site_key);
-    let shares = if let Some(root) = workspace {
-        super::operating_shares(root, profile, as_of, cells, |c, name| {
-            let period = &c.key.valid_period;
-            requested.as_deref().is_none_or(|s| s == name)
-                && period.kind == PeriodKind::FullYear
-                && c.key.reporting_vintage.release == format!("{:04}Q4", period.year)
-                && (matches!(c.key.unit.as_str(), "usd_per_lb" | "usd_per_oz")
-                    || c.key.line.label == super::COPPER_PRODUCTION_MLB)
-                && transcripts.agreement.accepted.iter().any(|a| {
-                    a.locator.row == c.key.subject
-                        && a.period == period.code()
-                        && metric_key(&a.quantity)
-                            .is_some_and(|(s, m)| s == name && unit(m) == c.key.unit)
-                })
-        })?
-    } else {
-        BTreeMap::new()
-    };
+    let shares = AnnualShares::load(workspace, profile, transcripts, cells, site, as_of)?;
     let mut rows = Vec::new();
     let mut unsupported = Vec::new();
     for a in &transcripts.agreement.accepted {
