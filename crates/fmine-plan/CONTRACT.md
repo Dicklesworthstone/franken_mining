@@ -10,6 +10,12 @@ Pushback planning kernel crate implementing registered blend-window forms (linea
 - **Allowed Module Families:** `["blend", "cutoff", "refractory", "routes", "stochastic"]`
 
 ## 2. Inputs
+- DESIGN (bd-uxg1). `stochastic::compliance` accepts a declared schedule at its decision cut,
+  one complete observation period, remaining block inventories and dated, cited extraction movements.
+  Every quantity uses dry metric tonnes, contained grams of one of Au/Cu/Ag/Sn and 100%-project ownership.
+  Each remaining block is wholly current, opening backlog or unscheduled; obligations cannot overlap.
+  Face availability is a fixed declaration for the entire period. Listed predecessors must finish
+  strictly before extraction; already completed predecessors are omitted from the remaining inventory.
 - Ore and waste/dilution parcel grades + deleterious attributes (`SS`, `CO3`, `TCM`, `As`, `Hg`, `PRI`), Turquoise Ridge CO3 penalty windows (`E180`), and Carlin roaster/autoclave two-sided stoichiometric windows (`Tables 13-7..13-10`, `E172`).
 - Mining/processing/G&A costs in declared `MassBasis::{MetricTonne, ShortTon}` (`E182–E184`), metal prices, royalties, and grade-dependent recovery curves `R(g)`.
 - Four Corners roaster `(g_opt, As_ppm)` feeds (`Table 13-16`, `E661`), Goldstrike roaster exponential recovery moments `(g_hat, sigma_g)` (`Table 13-12`, `E660`), and multi-period Goldstrike autoclave campaign feeds + switching cost (`Tables 13-9..13-14`, `E659`).
@@ -17,6 +23,10 @@ Pushback planning kernel crate implementing registered blend-window forms (linea
 - Dependencies: `fmine-core`, `fmine-units`, `fmine-time`, `fmine-evidence`, `fmine-claim`, `fmine-numerics`, `fmine-calib` (downward-only `K3 → K0/S0`, zero I/O, zero bare `f64` parameters, return types, or public struct/enum fields via `fmine_units::Qty` per `L-6` and `INV-001`).
 
 ## 3. Outputs
+- `stochastic::compliance::ComplianceReport` keeps spatial, volume, metal and sequence compliance
+  distinct, including explicit absent ratios for zero metal/no-work denominators. It retains opening,
+  cleared, new and closing debt, the stripping-debt subset, per-block residual inventories, unavailable
+  face and sequence findings, the canonical input declarations and every source anchor.
 - `DilutedParcelReport`, `TrugCo3PenaltyReport`, `TwoSidedBlendReport` (carrying explicit `BlendWindowForm` for `PlanCertificate`).
 - `FixedPointCutoffReport` and `LaneCutoffReport`.
 - `FourCornersRecoveryReport`, `CurvatureCorrectionReport`, and `AutoclaveCampaignPlanReport`.
@@ -24,6 +34,12 @@ Pushback planning kernel crate implementing registered blend-window forms (linea
 - All outputs permanently carry `reserve_disclosure_claim = false`, `execution_authorized = false`, and `regulatory_compliance_claim = false` (`INV-002`).
 
 ## 4. Invariants
+- DESIGN (bd-uxg1). Compliance uses checked exact arithmetic on each input `Qty`'s shortest round-trip
+  decimal representation. Decimal depletion such as 0.1 + 0.2 = 0.3 is exact, and any actual over-extraction
+  refuses rather than clipping compliance to one. Inputs, support, all time cuts, availability, precedence
+  and citations are committed by the `SCOM` v1 digest. Same-time movements never establish precedence
+  through ID ordering. Blocks, movements and predecessor lists are canonicalized; source records and
+  movement IDs are unique. Closing debt = opening debt − cleared backlog + unmined current obligations.
 - DESIGN (bd-l66s). The descriptive LOM comparison pairs complete rows by position on a single common
   period horizon. SLOM v2 commits every ordered cash flow, candidate identity, baseline flag, discount
   rate, input calibration state and interval bounds. Non-finite reductions refuse with FMINE-REF-207.
@@ -34,6 +50,11 @@ Pushback planning kernel crate implementing registered blend-window forms (linea
 - **No false convergence:** Fixed-point cut-off refuses with `FMINE-REF-207` if iteration fails to converge within tolerance.
 
 ## 5. Refusals
+- Compliance adds `FMINE-REF-101` for extraction exceeding remaining inventory; `102` for unknown block
+  support or a movement outside the physical period; `108` for late schedule approval/availability or
+  inadmissible observation times; `110` for an incomplete/inverted period; and `508` for missing source
+  identity. `109` covers duplicate records, invalid/cyclic precedence, unsupported elements, physical
+  values, missing current denominator and work limits; `207` covers exact arithmetic overflow.
 - `FMINE-REF-105` (`BasisMismatch105`): sulfur passed as weight percent instead of mass fraction (`G-UNIT-4`), or incompatible mass/grade bases.
 - `FMINE-REF-109` (`OutsidePhysicalDomain109`): negative/non-finite tonnages, grades, costs, ownership fractions outside `(0, 1]`, or invalid bounds (`L > U`).
 - `FMINE-REF-207` (`NumericalCertificateFailed207`): non-convergent fixed-point cut-off or infeasible autoclave campaign schedule (no period mode satisfies feed window).
@@ -42,21 +63,38 @@ Pushback planning kernel crate implementing registered blend-window forms (linea
 `BitwisePortable` (plan §29.2): uses exclusively `fmine_core::det::{exp, ln, sqrt}`, deterministic tie-breaking by parcel/period ID, and canonical BLAKE3 framing.
 
 ## 7. Evidence class of outputs
+Compliance outputs remain `Assumed`, uncalibrated declarations. Source anchors bind submitted evidence;
+they do not authenticate an approval, establish observation completeness or certify a site measurement.
+No beta-binomial fit, forecast registration, calibration score or execution authorization follows.
 Modelled uncalibrated (`EvidenceClass::ModelledUncalibrated`) planning math (`INV-006`); never a reserve disclosure (`INV-002`).
 
 ## 8. Validity domain
+- Compliance: at most 10,000 remaining blocks, 100,000 movements, 100,000 predecessor edges and
+  1,000,000 predecessor checks. Quantities and all exact intermediate arithmetic must fit `ExactQty`'s
+  checked i128 rational domain. Physical output quantities must round-trip through their typed decimal
+  representation exactly or refuse `207`; dimensionless ratios are presentation approximations.
+  Whole-block planned obligations allow partial observed extraction;
+  intra-period availability changes, partial planned blocks and corrections/reversals are not represented.
 - Within fitted metallurgical curve ranges (Carlin Tables 13-7..13-16, Pueblo Viejo Tables 15-2..15-8, Turquoise Ridge E180/E182, Cortez E183).
 
 ## 9. Oracles
+- Compliance synthetic known answers cover exact/no-work outcomes, decimal depletion, backlog recovery,
+  substitution with different metal, stripping debt and strict same-time precedence. Source/timing
+  mutations and over-extraction are negative controls; input permutations preserve the entire report.
 - Pueblo Viejo `Table 15-4` / `Table 15-8` (`E664`): at `S = 0.0904` and `P = $0.07912/kWh`, plant `$7.30` + power `$7.45` = `$14.76/t` (`$14.7571/t`).
 - Turquoise Ridge underground fixed-point cut-off (`E182`): `5.665 g/t` at `R = 79.6%`; `CO3` penalty window `3.5–4.3%` (`E180`).
 - Goldstrike roaster curvature inflection (`Table 13-12`, `E660`): `g* = 2 / 12.94 = 0.15456 opt ≈ 5.30 g/t` (convex below, concave above); `a - b/g` gives identically zero curvature.
 - Four Corners roaster affine recovery (`Table 13-16`, `E661`) and Goldstrike autoclave alkaline vs acidic `+8.09` pp recovery uplift (`E659`).
 
 ## 10. Known gaps
+- bd-uxg1 remains partial: deterministic descriptive compliance is available through `fmine plan compliance`;
+  hierarchical beta-binomial fitting, covariates and crew capacity, prospective registration/PIT/coverage,
+  drift monitoring, execution sampling and paired planning-value reversals remain future slices.
 - Multi-period block-precedence scheduling with `fmine-plan::blend` two-sided stoichiometric windows, `toposort::greedy`/`search::improve`, global Lagrangian dual bounds, and `FMT-PCERT-1` sealing is wired in `fmine-optimize::toposort::plan_blend` (`crates/xtask/tests/pushback_plan_optimize.rs`), and Bienstock–Zuckerberg partition-refinement decomposition over certified `pitflow` with TopoSort primal polishing and optional `fmine-plan::blend` auditing is wired in `fmine-optimize::{bz, polish}` (`NB-22.2`). Joint stockpile McCormick envelopes over multi-period precedence graphs remain a downstream Pushback slice.
 
 ## 11. Public API
+- `stochastic::compliance::{BlockDue, PlannedBlock, BlockMovement, ComplianceInput, BlockCompliance,
+  SequenceViolation, ComplianceReport, evaluate_compliance}`
 - `blend::{BlendWindowForm, DeleteriousAttributes, DilutionMixInput, DilutedParcelReport, TrugCo3PenaltyInput, TrugCo3PenaltyReport, ElementWindowSpec, RefractoryFeedParcel, TwoSidedBlendInput, ElementBlendStatus, TwoSidedBlendReport, apply_dilution_preserving_attributes, evaluate_trug_co3_penalty, evaluate_two_sided_blend_window}`
 - `cutoff::{MassBasis, RecoveryCurveModel, FixedPointCutoffInput, FixedPointCutoffReport, LaneCutoffInput, LaneCutoffReport, solve_fixed_point_cutoff, evaluate_lane_cutoffs}`
 - `refractory::{FourCornersInput, FourCornersRecoveryReport, GradeMomentsOpt, CurvatureCorrectionInput, CurvatureCorrectionReport, AutoclaveMode, AutoclavePeriodFeed, AutoclaveCampaignInput, AutoclavePeriodDecision, AutoclaveCampaignPlanReport, evaluate_four_corners_roaster, evaluate_roaster_curvature_correction, optimize_autoclave_campaign_modes}`

@@ -23,6 +23,8 @@ use fmine_units::Qty;
 
 use crate::{Fraction, RatePerYear, Usd};
 
+pub mod compliance;
+
 fn domain_err(msg: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::OutsidePhysicalDomain109, msg.into())
 }
