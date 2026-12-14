@@ -535,6 +535,10 @@ The results are descriptive arithmetic. None identifies an operational cause, fo
   multiplication. Exact arithmetic overflow remains a refusal.
 - **Derived Claims keep their provenance and never gain strength.** `derived_claims_preserve_provenance_and_never_upgrade_evidence`, `derived_claims_keep_uncertainty_confidentiality_and_source_identity`, `ordering_is_deterministic_and_evidence_cannot_be_strengthened`, `fit_and_both_models_preserve_every_registered_venture_and_wall`, `summation_preserves_source_identity_weaker_metadata_and_unknown_terms`, `arithmetic_inherits_the_weakest_evidence_state_and_strongest_confidentiality` and `canonical_claims_preserve_issuer_evidence_and_complete_ancestry`.
 - **A roll-forward identity binds only agreeing members (BD-340.S5, BD-331.S7).** Units, basis, member periods, raw-token precision, distinct reader identities, page bounds and source hashes must agree. Shared cells within a document are solved jointly by `exact_feas`; each feasible witness and infeasible certificate is checked again before emission. Different documents remain separate vintages.
+- DESIGN (BD-070). An explicit `opening_from` adds an equality named `<later-id>:opening` to
+  the joint solve. Both filing locators retain their own tokens and rounding intervals. If
+  either roll-forward cannot bind, the equality has its own refusal and complete identities
+  still run. Matching printed figures alone never create a link.
 - DESIGN (bd-e8e1). A contained-metal check binds agreed dry kilotonnes, grade and contained
   metal on one period and basis. Positive tonnage and an isolated grade cell allow exact ratio
   elimination, with the gold troy-ounce factor or copper percentage factor. Shared contained metal

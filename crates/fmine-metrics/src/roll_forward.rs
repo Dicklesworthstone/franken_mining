@@ -657,9 +657,12 @@ fn assess_inner(
         });
         return report;
     }
-    let mut groups: BTreeMap<String, Vec<(xf::Identity, Vec<SourceCell>)>> = BTreeMap::new();
+    let mut bound_rows = Vec::new();
+    let mut stocks = BTreeMap::new();
+    let mut group = BTreeMap::new();
     let mut movements = BTreeSet::new();
     for definition in &report.definitions {
+        group.insert(&definition.doc, &definition.doc);
         let bound = (|| {
             if let Some(replacement) = &definition.replacement {
                 let selected: Vec<_> = metrics
@@ -690,19 +693,17 @@ fn assess_inner(
         match bound {
             Ok((identity, sources)) => {
                 if definition.kind == IdentityKind::RollForward {
-                    movements.extend(
-                        definition
-                            .terms
-                            .iter()
-                            .zip(&sources[1..])
-                            .filter(|(term, _)| term.role.is_movement())
-                            .map(|(_, source)| source.cell.locator.clone()),
-                    );
+                    for (term, source) in definition.terms.iter().zip(&sources[1..]) {
+                        let locator = source.cell.locator.clone();
+                        if term.role == TermRole::Opening {
+                            let close = sources[0].cell.locator.clone();
+                            stocks.insert(&definition.id, (&definition.doc, locator, close));
+                        } else if term.role.is_movement() {
+                            movements.insert(locator);
+                        }
+                    }
                 }
-                groups
-                    .entry(definition.doc.clone())
-                    .or_default()
-                    .push((identity, sources));
+                bound_rows.push((&definition.doc, identity, sources));
             }
             Err(reason) => report.refused.push(IdentityRefusal {
                 identity: definition.id.clone(),
@@ -713,8 +714,50 @@ fn assess_inner(
         }
     }
     report.metric_definitions.sort_by(|a, b| a.id.cmp(&b.id));
+    // DESIGN. Keep both source variables and both rounding boxes. Join only explicitly linked
+    // filings, then let the solver partition by shared cells, including the extra equality.
+    for d in &report.definitions {
+        let Some(prior) = &d.opening_from else {
+            continue;
+        };
+        let id = format!("{}:opening", d.id);
+        let (Some((doc, _, a)), Some((_, b, _))) = (stocks.get(prior), stocks.get(&d.id)) else {
+            report.refused.push(IdentityRefusal {
+                identity: id,
+                doc: d.doc.clone(),
+                reason: format!("continuity requires both {} and {} to bind", prior, d.id),
+                evidence: selected_readings(d, readings),
+            });
+            continue;
+        };
+        let (from, to) = (group[&d.doc], group[*doc]);
+        for key in group.values_mut().filter(|key| **key == from) {
+            *key = to;
+        }
+        let equality = xf::Identity {
+            id,
+            family: d.family.clone(),
+            closure: xf::Closure::Definitional,
+            kind: xf::IdentityKind::Equal {
+                a: a.clone(),
+                b: b.clone(),
+            },
+        };
+        bound_rows.push((&d.doc, equality, Vec::new()));
+    }
+    let mut groups = BTreeMap::new();
+    for (doc, identity, sources) in bound_rows {
+        groups
+            .entry(group[doc])
+            .or_insert_with(Vec::new)
+            .push((doc, identity, sources));
+    }
     for (doc, bound) in groups {
-        let definitions: Vec<_> = report.definitions.iter().filter(|d| d.doc == doc).collect();
+        let definitions: Vec<_> = report
+            .definitions
+            .iter()
+            .filter(|d| group[&d.doc] == doc)
+            .collect();
         let Some(first) = definitions.first() else {
             continue;
         };
@@ -722,21 +765,23 @@ fn assess_inner(
         for definition in &definitions {
             rules = rules.with(&definition.family, construction(&definition.construction));
         }
-        let identities: Vec<_> = bound.iter().map(|(id, _)| id.clone()).collect();
-        let sources: BTreeMap<_, _> = bound
+        let mut sources = BTreeMap::new();
+        let (origins, identities): (Vec<_>, Vec<_>) = bound
             .into_iter()
-            .flat_map(|(_, sources)| sources)
-            .map(|s| (s.cell.locator.clone(), s))
-            .collect();
+            .map(|(doc, id, cells)| {
+                sources.extend(cells.into_iter().map(|s| (s.cell.locator.clone(), s)));
+                (doc, id)
+            })
+            .unzip();
         let cells: Vec<_> = sources.values().map(|s| s.cell.clone()).collect();
         report.cells.extend(sources.into_values());
         let components = match xf::solve(&cells, &identities, &rules) {
             Ok(components) => components,
             Err(error) => {
-                for identity in identities {
+                for (source_doc, identity) in origins.into_iter().zip(identities) {
                     report.refused.push(IdentityRefusal {
                         identity: identity.id,
-                        doc: doc.clone(),
+                        doc: source_doc.clone(),
                         reason: error.to_string(),
                         evidence: Vec::new(),
                     });
@@ -944,6 +989,10 @@ pub(crate) fn source_cell_json(s: &SourceCell) -> String {
 }
 
 pub(crate) fn definition_json(d: &TableIdentity) -> String {
+    let link = d
+        .opening_from
+        .as_ref()
+        .map_or_else(String::new, |id| format!(",\"opening_from\":{}", js(id)));
     let replacement = d.replacement.as_ref().map_or_else(|| "null".into(), |r| format!(
         "{{\"definition\":{},\"numerator_unit\":{},\"denominator_unit\":{},\"factor\":{},\"price_deck\":{}}}",
         js(&r.definition), js(&r.numerator_unit), js(&r.denominator_unit), r.factor, js(&r.price_deck)
@@ -974,7 +1023,7 @@ pub(crate) fn definition_json(d: &TableIdentity) -> String {
         .collect::<Vec<_>>()
         .join(",");
     format!(
-        "{{\"id\":{},\"doc\":{},\"family\":{},\"kind\":{},\"total\":{},\"total_period\":{},\"unit\":{},\"basis\":{},\"construction\":{},\"convention\":{},\"replacement\":{replacement}{cost_rate}{contained_metal},\"terms\":[{}]}}",
+        "{{\"id\":{},\"doc\":{},\"family\":{},\"kind\":{},\"total\":{},\"total_period\":{},\"unit\":{},\"basis\":{},\"construction\":{},\"convention\":{},\"replacement\":{replacement}{cost_rate}{contained_metal}{link},\"terms\":[{}]}}",
         js(&d.id),
         js(&d.doc),
         js(&d.family),

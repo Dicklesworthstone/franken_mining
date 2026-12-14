@@ -599,11 +599,39 @@ and decimal places. Omit dashes and N/A from the arithmetic.
 | Depletion | `fy24_gold_depletion_2020` through `fy24_gold_depletion_2024` | `fy24_gold_depletion_total` |
 | Net change | `fy24_gold_net_2020` through `fy24_gold_net_2024` | `fy24_gold_net_total` |
 
-DESIGN (BD-070). Check for a single joint component with eight identities, a checked witness and zero
-refusals. Compare its 2024 closing cell to the opening in the FY2025 MD&A on p. 71 in
-[`e698_roll_forwards.toml`](e698_roll_forwards.toml). Both print 89 Moz. Keep the two source locators
-and the Fourmile cross-check separate. The cut applies to the declared tables only when used with
-`assure public --table-as-of`.
+FACT (FY2024 MD&A p. 77 and FY2025 MD&A p. 71). Both filings print 89 Moz for 2024. The FY2025
+balance also needs the divestiture magnitude on p. 19, described below.
+
+DESIGN (BD-070). Set `opening_from = "gold_balance_2024"` on the FY2025 MD&A identity to require
+one underlying balance at both locators. From the repository root, assemble the two declarations
+from the existing recipes. Set `FMINE_PAGES` to the workspace containing the registered PDFs and
+agreed readings, including the 21 historical cells above. The first run excludes the later investor
+deck. The second includes the deck as a separate cross-check.
+
+```sh
+pages=${FMINE_PAGES:-"$PWD"}
+work=$(mktemp -d) || exit 1
+for mode in filed with_deck; do
+  awk -v mode="$mode" '
+    NR == FNR { print; next }
+    /^\[\[identity\]\]/ { ++n }
+    mode == "filed" && /^\[\[reserve_row\]\]/ { exit }
+    n >= (mode == "filed" ? 2 : 1) { print }
+    /^id = "e698_fy2025_mda_gold_balance"$/ { print "opening_from = \"gold_balance_2024\"" }
+  ' repro/barrick/fy2024_gold_roll_forward.toml repro/barrick/e698_roll_forwards.toml >> "$work/$mode.toml"
+done
+fmine --workspace "$pages" check tables --issuer barrick \
+  --definitions "$work/filed.toml" --as-of 2026-02-05 --format markdown
+fmine --workspace "$pages" check tables --issuer barrick \
+  --definitions "$work/with_deck.toml" --as-of 2026-04-16 --format json
+```
+
+TARGET (two filed pages plus the p. 19 adjustment). Look for 26 cells, zero refusals and one
+checked witness covering eight historical identities, the FY2025 balance and
+`e698_fy2025_mda_gold_balance:opening`. Check `checks.refused` even on exit zero. Either filing
+can still have a result when the other lacks readings. The Fourmile component adds five cells and one identity.
+With `assure public`, use the same definitions and pass the date as `--table-as-of`. That date
+applies only to the declared tables.
 
 INFERENCE (same two filings, pp. 77 and 71, and FY2025 MD&A p. 19). A way to check continuity without
 choosing a rounding tie is to start at 71.1 Moz in 2019 and use 11.8 Moz for the 2022 net change.

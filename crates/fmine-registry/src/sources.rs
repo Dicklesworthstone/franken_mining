@@ -733,7 +733,7 @@ impl<'a> Fields<'a> {
     }
 
     /// Like [`Self::string`], for a key that may be absent.
-    fn optional_string(&self, key: &str) -> Result<Option<String>, SourcesError> {
+    pub(crate) fn optional_string(&self, key: &str) -> Result<Option<String>, SourcesError> {
         if self.fields.iter().any(|f| f.key == key) {
             self.string(key).map(|(s, _)| Some(s))
         } else {

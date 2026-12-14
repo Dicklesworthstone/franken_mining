@@ -440,20 +440,18 @@ fn document_markdown(
     );
     out.push_str("## Declared identities\n\n| Identity / document | Family / kind | Total (period) | Signed members (period, role) | Unit / basis | Construction / convention |\n|---|---|---|---|---|---|\n");
     for d in &report.definitions {
-        let terms = d
+        let mut terms = d
             .terms
             .iter()
             .map(|t| {
-                format!(
-                    "{} × {} ({}, {})",
-                    t.sign,
-                    t.quantity,
-                    t.period,
-                    t.role.as_str()
-                )
+                let role = t.role.as_str();
+                format!("{} × {} ({}, {role})", t.sign, t.quantity, t.period)
             })
             .collect::<Vec<_>>()
             .join("; ");
+        if let Some(id) = &d.opening_from {
+            let _ = write!(terms, ". Opening equals the close of {id}");
+        }
         let _ = writeln!(
             out,
             "| {} / {} | {} / {} | {} ({}) | {} | {} / {} | {} / {} |",

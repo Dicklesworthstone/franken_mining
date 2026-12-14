@@ -45,6 +45,7 @@
             kind: IdentityKind::Sum,
             total: total.into(),
             total_period: period.into(),
+            opening_from: None,
             unit: "moz".into(),
             basis: "attributable;contained".into(),
             construction: "rounded_once".into(),

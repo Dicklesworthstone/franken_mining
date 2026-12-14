@@ -161,6 +161,8 @@ pub struct TableIdentity {
     pub construction: String,
     /// `closed`, `half_up`, `half_down`, `half_even` or `truncate`; one convention per document.
     pub convention: String,
+    /// Explicit equality between this opening and a prior filed roll-forward's close.
+    pub opening_from: Option<String>,
     /// Explicit interpretation of a reserve-replacement ratio; absent for every other identity kind.
     pub replacement: Option<Replacement>,
     pub terms: Vec<Term>,
@@ -244,27 +246,21 @@ impl Replacement {
                 "replacement and both cumulative operands require the same three-year YYYY-YYYY window",
             );
         }
-        if identity.construction != "rounded_once"
-            || identity.terms.len() != 2
-            || identity
-                .terms
-                .iter()
-                .filter(|t| t.role == TermRole::Numerator)
-                .count()
-                != 1
-            || identity
-                .terms
-                .iter()
-                .filter(|t| t.role == TermRole::Denominator)
-                .count()
-                != 1
-        {
+        if !rounded_ratio(identity) {
             return Err(
                 "replacement needs rounded_once and exactly one numerator and one denominator",
             );
         }
         Ok(())
     }
+}
+
+fn rounded_ratio(identity: &TableIdentity) -> bool {
+    let has = |role| identity.terms.iter().any(|t| t.role == role);
+    identity.construction == "rounded_once"
+        && identity.terms.len() == 2
+        && has(TermRole::Numerator)
+        && has(TermRole::Denominator)
 }
 
 fn validate_cost_rate(identity: &TableIdentity) -> Result<(), &'static str> {
@@ -275,21 +271,7 @@ fn validate_cost_rate(identity: &TableIdentity) -> Result<(), &'static str> {
     if identity.unit != rate.unit {
         return Err("cost-rate output unit must match the explicitly selected sold-metal scale");
     }
-    if identity.construction != "rounded_once"
-        || identity.terms.len() != 2
-        || identity
-            .terms
-            .iter()
-            .filter(|t| t.role == TermRole::Numerator)
-            .count()
-            != 1
-        || identity
-            .terms
-            .iter()
-            .filter(|t| t.role == TermRole::Denominator)
-            .count()
-            != 1
-    {
+    if !rounded_ratio(identity) {
         return Err("cost rate needs rounded_once and exactly one numerator and one denominator");
     }
     if identity
@@ -325,21 +307,25 @@ fn validate_contained_metal(
             "contained metal needs rounded_once, one grade and one tonnage with the same period and signs +1",
         );
     }
-    let grade_cell = grade_cell.ok_or("contained metal needs one grade and one dry tonnage")?;
-    if identities.iter().any(|other| {
-        other.doc == identity.doc
-            && other.id != identity.id
-            && ((other.total == grade_cell.quantity && other.total_period == grade_cell.period)
-                || other
-                    .terms
-                    .iter()
-                    .any(|t| t.quantity == grade_cell.quantity && t.period == grade_cell.period))
-    }) {
+    let grade = grade_cell.ok_or("contained metal needs one grade and one dry tonnage")?;
+    if reused(identities, identity, &grade.quantity, &grade.period) {
         return Err(
             "the quoted grade cannot be reused in another identity; shared-grade bilinear checks are unsupported",
         );
     }
     Ok(())
+}
+
+fn reused(all: &[TableIdentity], d: &TableIdentity, quantity: &str, period: &str) -> bool {
+    all.iter().any(|other| {
+        other.doc == d.doc
+            && other.id != d.id
+            && ((other.total == quantity && other.total_period == period)
+                || other
+                    .terms
+                    .iter()
+                    .any(|t| t.quantity == quantity && t.period == period))
+    })
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -674,6 +660,50 @@ impl TableIdentityRegistry {
             if documents.iter().filter(|d| d.file == identity.doc).count() != 1 {
                 return Err(bad("document must name exactly one registered document"));
             }
+            if let Some(id) = &identity.opening_from {
+                let Some(prior) = self.identities.iter().find(|d| d.id == *id) else {
+                    return Err(bad("opening_from must name a declared closing balance"));
+                };
+                let filed = |d: &TableIdentity| {
+                    documents.iter().find(|doc| {
+                        doc.file == d.doc
+                            && matches!(doc.kind.as_str(), "mda" | "aif")
+                            && crate::sources::is_date(&doc.published_at)
+                    })
+                };
+                let (Some(before), Some(after)) = (filed(prior), filed(identity)) else {
+                    return Err(bad("opening_from requires two dated issuer filings"));
+                };
+                let Ok(year @ 1001..=9998) = prior.total_period.parse::<u16>() else {
+                    return Err(bad("opening_from requires annual YYYY balances"));
+                };
+                let annual = |d: &TableIdentity, close: u16| {
+                    let opening = (close - 1).to_string();
+                    d.kind == IdentityKind::RollForward
+                        && d.total_period == close.to_string()
+                        && d.terms.iter().all(|t| match t.role {
+                            TermRole::Opening => t.period == opening,
+                            _ => t.period == d.total_period,
+                        })
+                };
+                let wrong_stock =
+                    |t: &Term| t.role == TermRole::Opening && t.quantity != prior.total;
+                if before.published_at >= after.published_at
+                    || !annual(prior, year)
+                    || !annual(identity, year + 1)
+                    || before.published_at < format!("{year}-12-31")
+                    || after.published_at < format!("{}-12-31", year + 1)
+                    || before.sha256 == after.sha256
+                    || prior.family != identity.family
+                    || prior.basis != identity.basis
+                    || prior.unit != identity.unit
+                    || prior.convention != identity.convention
+                    || identity.construction != "rounded_once"
+                    || identity.terms.iter().any(wrong_stock)
+                {
+                    return Err(bad("opening_from requires a matching earlier filed close"));
+                }
+            }
             if identity.unit.trim().is_empty()
                 || identity.basis.trim().is_empty()
                 || identity.total_period.trim().is_empty()
@@ -723,78 +753,55 @@ impl TableIdentityRegistry {
                         "terms need unique quantity/period pairs, explicit periods and signs of -1 or 1",
                     ));
                 }
-                if !matches!(
-                    (identity.kind, term.role),
-                    (IdentityKind::Sum, TermRole::Member)
-                        | (
-                            IdentityKind::RollForward,
-                            TermRole::Opening
-                                | TermRole::Move
-                                | TermRole::MoveExAd
-                                | TermRole::AcquisitionsAndDivestments
-                        )
-                        | (
-                            IdentityKind::ReserveReplacement
-                                | IdentityKind::GoldCostPerSoldOunce
-                                | IdentityKind::CopperCostPerSoldPound,
-                            TermRole::Numerator | TermRole::Denominator
-                        )
-                        | (
-                            IdentityKind::GoldContainedFromGrade
-                                | IdentityKind::CopperContainedFromGrade,
-                            TermRole::Tonnage | TermRole::Grade
-                        )
-                ) || (term.role == TermRole::Opening && term.sign != 1)
-                {
+                use IdentityKind as Kind;
+                use TermRole::{Denominator, Grade, Member, Numerator, Opening, Tonnage};
+                let valid = match identity.kind {
+                    Kind::Sum => term.role == Member,
+                    Kind::RollForward => {
+                        term.role.is_movement() || (term.role == Opening && term.sign == 1)
+                    }
+                    Kind::GoldContainedFromGrade | Kind::CopperContainedFromGrade => {
+                        matches!(term.role, Tonnage | Grade)
+                    }
+                    Kind::ReserveReplacement
+                    | Kind::GoldCostPerSoldOunce
+                    | Kind::CopperCostPerSoldPound => {
+                        matches!(term.role, Numerator | Denominator)
+                    }
+                };
+                if !valid {
                     return Err(bad("term role does not match the declared identity kind"));
                 }
             }
             if identity.kind == IdentityKind::RollForward {
-                let mut opening_count = 0;
-                let mut acquisitions_and_divestments_count = 0;
-                let mut has_movement = false;
-                let mut has_ex_ad = false;
-                for term in &identity.terms {
-                    opening_count += usize::from(term.role == TermRole::Opening);
-                    has_movement |= term.role.is_movement();
-                    has_ex_ad |= term.role == TermRole::MoveExAd;
-                    acquisitions_and_divestments_count +=
-                        usize::from(term.role == TermRole::AcquisitionsAndDivestments);
-                    if matches!(
-                        term.role,
-                        TermRole::MoveExAd | TermRole::AcquisitionsAndDivestments
-                    ) && term.period != identity.total_period
-                    {
-                        return Err(bad("ex-A&D and A&D movements must use the closing period"));
-                    }
+                let terms = &identity.terms;
+                let count = |role| terms.iter().filter(|t| t.role == role).count();
+                use TermRole::{AcquisitionsAndDivestments, MoveExAd};
+                if terms.iter().any(|t| {
+                    matches!(t.role, MoveExAd | AcquisitionsAndDivestments)
+                        && t.period != identity.total_period
+                }) {
+                    return Err(bad("ex-A&D and A&D movements must use the closing period"));
                 }
-                if opening_count != 1 || !has_movement {
+                if count(TermRole::Opening) != 1 || !terms.iter().any(|t| t.role.is_movement()) {
                     return Err(bad(
                         "a roll-forward needs one positive opening and at least one movement",
                     ));
                 }
-                if has_ex_ad && acquisitions_and_divestments_count == 0 {
+                let ad = count(TermRole::AcquisitionsAndDivestments);
+                if count(TermRole::MoveExAd) > 0 && ad == 0 {
                     return Err(bad(
                         "ex-A&D movements require a declared acquisitions and divestments movement",
                     ));
                 }
-                if acquisitions_and_divestments_count > 1 {
+                if ad > 1 {
                     return Err(bad(
                         "declare one signed acquisitions and divestments movement",
                     ));
                 }
             }
-            let quoted_rate_reused = || {
-                self.identities.iter().any(|other| {
-                    other.doc == identity.doc
-                        && other.id != identity.id
-                        && ((other.total == identity.total
-                            && other.total_period == identity.total_period)
-                            || other.terms.iter().any(|t| {
-                                t.quantity == identity.total && t.period == identity.total_period
-                            }))
-                })
-            };
+            let d = identity;
+            let quoted_rate_reused = || reused(&self.identities, d, &d.total, &d.total_period);
             match (&identity.replacement, identity.kind) {
                 (Some(replacement), IdentityKind::ReserveReplacement) => {
                     replacement.validate(identity).map_err(bad)?;
@@ -929,13 +936,6 @@ pub fn parse_table_identities(
                     "gold_price_quantity",
                     "copper_price_quantity",
                 ])?;
-                let optional = |name: &str| {
-                    if row.get(name).is_some() {
-                        f.string(name).map(|(s, _)| Some(s))
-                    } else {
-                        Ok(None)
-                    }
-                };
                 let (year, line) = f.positive_int("reserve_year")?;
                 let reserve_year = u16::try_from(year).map_err(|_| SourcesError {
                     line,
@@ -955,10 +955,10 @@ pub fn parse_table_identities(
                     support: f.string("support")?.0,
                     convention: f.string("convention")?.0,
                     deck: f.string("deck")?.0,
-                    deck_period: optional("deck_period")?,
-                    deck_basis: optional("deck_basis")?,
-                    gold_price_quantity: optional("gold_price_quantity")?,
-                    copper_price_quantity: optional("copper_price_quantity")?,
+                    deck_period: f.optional_string("deck_period")?,
+                    deck_basis: f.optional_string("deck_basis")?,
+                    gold_price_quantity: f.optional_string("gold_price_quantity")?,
+                    copper_price_quantity: f.optional_string("copper_price_quantity")?,
                 });
             }
             "identity" => {
@@ -969,6 +969,7 @@ pub fn parse_table_identities(
                     "kind",
                     "total",
                     "total_period",
+                    "opening_from",
                     "unit",
                     "basis",
                     "construction",
@@ -1031,6 +1032,7 @@ pub fn parse_table_identities(
                     kind,
                     total: f.string("total")?.0,
                     total_period: f.string("total_period")?.0,
+                    opening_from: f.optional_string("opening_from")?,
                     unit: f.string("unit")?.0,
                     basis: f.string("basis")?.0,
                     construction: f.string("construction")?.0,

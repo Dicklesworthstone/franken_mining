@@ -74,6 +74,12 @@ Validated `RegistryCatalog`, `SiteCalendars`, `MetricRegistry`, `SourcesRegistry
   within the same period, unknown documents/fields, orphan terms, missing periods and invalid signs/roles
   refuse. One construction applies per family and one tie convention
   per document, preventing selection of a rounding rule per instance. `validate` rechecks caller-built structs.
+  DESIGN (BD-070). Optional `opening_from` names a roll-forward in an earlier MD&A or AIF. Both
+  filings must have distinct hashes and increasing publication dates on or after their respective
+  year ends. Each opens at the preceding year end and takes movements from its own closing year.
+  Closing years must be consecutive. The earlier total and the later opening must name
+  the same quantity and period. Both declarations share a family, unit, basis, tie convention and
+  `rounded_once` construction. An investor deck cannot supply either side.
   DESIGN (bd-e8e1). The gold and copper contained-metal kinds declare fixed dry kilotonne, grade and
   contained scales. Each requires one `tonnage` and one `grade` term with sign +1, the total's period,
   and `rounded_once`. The same document, quantity and period grade cell may appear in only one identity.

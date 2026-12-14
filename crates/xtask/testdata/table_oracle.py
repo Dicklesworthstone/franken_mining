@@ -558,6 +558,96 @@ def assert_refusal(root, code, exit_code):
 
 
 class TableScenarios(unittest.TestCase):
+    def test_filed_balance_continuity_uses_both_fully_constrained_stocks(self):
+        root = reserve_workspace("continuity")
+        declarations = root / DEFINITIONS
+        registry = root / "registries/transcriptions/table_test.toml"
+        header = 'schema = "fmine.table-identities.v1"\nissuer = "table_test"\n'
+        entries = registry.read_text()
+        balances = []
+        for year, doc, tokens in ((2024, "Earlier.pdf", ("90.00", "9.70", "100")),
+                                  (2025, "Later.pdf", ("100", "5.00", "105.30"))):
+            sha = digest((root / "documents" / doc).read_bytes())
+            balance = (
+                f'\n[[identity]]\nid = "stock_{year}"\ndoc = "{doc}"\nfamily = "gold"\n'
+                f'kind = "roll_forward"\ntotal = "pp"\ntotal_period = "{year}"\n'
+                'unit = "Moz"\nbasis = "attributable_gold"\nconstruction = "rounded_once"\nconvention = "closed"\n'
+            )
+            for token, (quantity, period, role) in zip(tokens, (
+                ("pp", year - 1, "opening"), ("change", year, "move"), ("pp", year, None)
+            ), strict=True):
+                if role:
+                    balance += (
+                        f'\n[[term]]\nidentity = "stock_{year}"\nquantity = "{quantity}"\nperiod = "{period}"\n'
+                        f'sign = 1\nrole = "{role}"\n'
+                    )
+                for reader in ("a", "b"):
+                    entries += (
+                        f'\n[[entry]]\ndoc = "{doc}"\ndoc_sha256 = "{sha}"\npage = 1\ntable = "Gold"\n'
+                        f'row = "{quantity}"\ncol = "{period}"\ntoken = "{token}"\nquantity = "{quantity}"\n'
+                        f'unit = "Moz"\nbasis = "attributable_gold"\nperiod = "{period}"\nreader = "{reader}"\n'
+                    )
+            balances.append(balance)
+        first, second = balances
+        registry.write_text(entries)
+        declarations.write_text(header + first + second)
+        separate = successful(root)[0]["payload"]["checks"]
+        self.assertEqual([c["verdict"] for c in separate["components"]], ["feasible", "feasible"])
+        # Both print 100, yet the old close must lie in [99.69,99.71] and the new opening in [100.29,100.31].
+        linked = second.replace('kind = "roll_forward"', 'kind = "roll_forward"\nopening_from = "stock_2024"')
+        declarations.write_text(header + first + linked)
+        conflict, = successful(root)[0]["payload"]["checks"]["components"]
+        self.assertEqual((conflict["verdict"], conflict["checked"]), ("infeasible", True))
+        self.assertTrue(conflict["certificate_digest"])
+        self.assertIn("stock_2025:opening", conflict["identities"])
+
+        registry.write_text(entries.replace('token = "105.30"', 'token = "104.70"'))
+        checked = successful(root)[0]["payload"]["checks"]
+        joint, = checked["components"]
+        self.assertEqual((joint["verdict"], joint["checked"]), ("feasible", True))
+        self.assertEqual(len(joint["witness"]), 6)
+        balances = [w["value"] for w in joint["witness"] if w["locator"].endswith(":pp/2024")]
+        self.assertEqual(len(balances), 2)
+        self.assertEqual(balances[0], balances[1])
+        self.assertEqual(checked["definitions"][1]["opening_from"], "stock_2024")
+        self.assertIn(r"Opening equals the close of stock\_2024", binary(root, BASE, "markdown").stdout)
+        declarations.write_text(header + first + second)
+        self.assertNotEqual(checked["digest"], successful(root)[0]["payload"]["checks"]["digest"])
+        declarations.write_text(header + linked + first)
+        self.assertEqual(checked, successful(root)[0]["payload"]["checks"])
+        for old, new in (("Earlier.pdf", "Presentation.pdf"), ("Earlier.pdf", "Later.pdf"),
+                         ('unit = "Moz"', 'unit = "koz"'), ("attributable_gold", "other"),
+                         ("closed", "half_up"), ("rounded_once", "component_sum"),
+                         ('total_period = "2024"', 'total_period = "2023"'), ('total = "pp"', 'total = "other"'),
+                         ("stock_2024", "unknown")):
+            with self.subTest(new=new):
+                declarations.write_text(header + first.replace(old, new) + linked)
+                self.assertEqual(invoke(root)[0]["refusal"]["code"], "FMINE-REF-202")
+        for old, new in (('total_period = "2025"', 'total_period = "2026"'),
+                         ('\nperiod = "2025"', '\nperiod = "2023"'),
+                         ('\nperiod = "2023"', '\nperiod = "2022"')):
+            with self.subTest(new=new):
+                declarations.write_text(header + (first + linked).replace(old, new))
+                self.assertEqual(invoke(root)[0]["refusal"]["code"], "FMINE-REF-202")
+        declarations.write_text(header + first + linked)
+        sources = root / "registries/sources/table_test.toml"
+        original = sources.read_text()
+        for old, new in (('kind = "mda"', 'kind = "investor_deck"'), ("2025-02-01", "2026-02-02"),
+                         ("2026-02-01", "2025-12-30")):
+            with self.subTest(new=new):
+                sources.write_text(original.replace(old, new))
+                self.assertEqual(invoke(root)[0]["refusal"]["code"], "FMINE-REF-202")
+        sources.write_text(original)
+        registry.write_text(entries.rsplit("[[entry]]", 1)[0])
+        partial = successful(root)[0]["payload"]["checks"]
+        self.assertCountEqual([r["identity"] for r in partial["refused"]], ["stock_2025", "stock_2025:opening"])
+        self.assertEqual([c["identities"] for c in partial["components"]], [["stock_2024"]])
+        start = entries.rindex("[[entry]]", 0, entries.index('token = "9.70"'))
+        registry.write_text(entries[:start] + entries[entries.index("[[entry]]", start + 1):])
+        partial = successful(root)[0]["payload"]["checks"]
+        self.assertCountEqual([r["identity"] for r in partial["refused"]], ["stock_2024", "stock_2025:opening"])
+        self.assertEqual([c["identities"] for c in partial["components"]], [["stock_2025"]])
+
     def test_comparative_columns_share_keys_with_exact_period_binding(self):
         root = workspace("comparative")
         definitions = 'schema = "fmine.table-identities.v1"\nissuer = "table_test"\n'

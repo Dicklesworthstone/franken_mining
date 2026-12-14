@@ -2998,6 +2998,9 @@ None: every failure is a usage error or a typed refusal.
   document's bytes, even when its values have no readings, and selects only the declared quantities while
   retaining all readers at their locators. It delegates exact arithmetic, joint consistency, checked
   certificates and correction sets to `fmine-metrics::roll_forward`; it selects no corrected value.
+  DESIGN (BD-070). A filed roll-forward may name a prior close with `opening_from`. Markdown names
+  the earlier identity and JSON binds the declaration, both sources and the `:opening` equality
+  in the checks digest. The publication cut applies to both filings.
   DESIGN (BD-070). When a hypothetical movement reversal improves one printed gap and worsens
   another, a checked joint rejection appears separately from successful sign trials. Markdown
   reports the signed gaps for each affected identity. JSON also carries the trial certificate.

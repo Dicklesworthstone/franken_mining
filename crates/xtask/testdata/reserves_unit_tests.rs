@@ -477,6 +477,7 @@ fn registry_refusal_fingerprint_includes_identities_and_preserves_duplicates_and
             kind: IdentityKind::Sum,
             total: "total".into(),
             total_period: "2030FY".into(),
+            opening_from: None,
             unit: "moz".into(),
             basis: "gold;full;contained".into(),
             construction: "rounded_once".into(),
