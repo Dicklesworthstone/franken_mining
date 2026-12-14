@@ -15,7 +15,7 @@ pub struct VerbSpec {
 }
 
 /// Every registered CLI verb, in registry order.
-pub const VERB_CATALOG: [VerbSpec; 129] = [
+pub const VERB_CATALOG: [VerbSpec; 130] = [
     VerbSpec {
         path: "decide card",
         subsystem: "Helm",
@@ -765,6 +765,12 @@ pub const VERB_CATALOG: [VerbSpec; 129] = [
         subsystem: "Strata",
         mutates_authority: false,
         description: "Execute deterministic Strata belief estimation with as-of-decision assay cuts, multi-realization tonnage-grade certificates, optional --octant-max/--per-hole-max/--vecchia-m controls, --cos-mode dgm|uc|luc (--hermite-order), --multivar ilr|maf|ppmt, and QP replay verification",
+    },
+    VerbSpec {
+        path: "strata update",
+        subsystem: "Strata",
+        mutates_authority: false,
+        description: "Update declared Strata brick snapshots across source-bound data vintages, report affected neighborhoods and reused bricks, and optionally verify exact full-rebuild equivalence",
     },
     VerbSpec {
         path: "explore portfolio",

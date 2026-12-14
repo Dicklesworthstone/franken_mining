@@ -1,0 +1,66 @@
+# Synthetic declared inventory for bd-o7rb; no site observations or calibrated model.
+schema = "fmine.strata-bricks.v1"
+spec_hash = "1111111111111111111111111111111111111111111111111111111111111111"
+code_revision = "synthetic-fixed-recipe-v1"
+support_id = "SMU:1m3"
+crs = "synthetic-local-metre-grid"
+coordinate_unit = "m"
+grade_unit = "g_per_t"
+as_of_ns = 1_900_000_000_000_000_000
+partition = 1
+domain = 1
+var_group = 1
+seed_root = 314159
+n_lines = 8
+model_shape = "spherical"
+nugget = "0.1"
+sill = "0.9"
+model_ranges_m_csv = "20,20,20"
+model_angles_deg_csv = "0,0,0"
+search_radii_m_csv = "8,8,8"
+search_angles_deg_csv = "0,0,0"
+min_samples = 0
+max_samples = 1
+prior_mean = "0"
+origin_m_csv = "0,0,0"
+spacing_m_csv = "1,1,1"
+realizations = 2
+tile_bricks = 1
+dry_density_t_per_m3 = "2.7"
+cutoffs_gpt_csv = "0.5,2"
+transform_gpt_csv = "0.5,1,2,3,4,5"
+tail_min_gpt = "0"
+tail_max_gpt = "6"
+dependency_complete = "true"
+
+[[brick]]
+x = 0
+y = 0
+z = 0
+
+[[brick]]
+x = 10
+y = 0
+z = 0
+
+[[sample]]
+id = "hole-a/interval-1"
+page_id = "synthetic-assays/page-a"
+domain = 1
+x_m = "0.5"
+y_m = "0.5"
+z_m = "0.5"
+grade_gpt = "1.2"
+available_ns = 1_899_000_000_000_000_000
+recorded_ns = 1_899_000_000_000_000_001
+
+[[sample]]
+id = "hole-remote/interval-1"
+page_id = "synthetic-assays/page-remote"
+domain = 1
+x_m = "80.5"
+y_m = "0.5"
+z_m = "0.5"
+grade_gpt = "2.4"
+available_ns = 1_899_000_000_000_000_000
+recorded_ns = 1_899_000_000_000_000_001

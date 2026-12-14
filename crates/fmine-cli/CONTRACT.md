@@ -16,6 +16,25 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
 - **Layer:** U
 - **Subsystem:** Adit
 
+- DESIGN (bd-o7rb, plan §13.7, PO-STRATA-7). Run
+  `strata update --before <worksheet.toml> --after <worksheet.toml> [--verify-full]`
+  on complete, explicitly declared active sample inventories in one hard domain. The
+  `fmine.strata-bricks.v1` examples in `tests/strata/update_before.toml` and
+  `update_after.toml` specify metre coordinates, physical g/t grades, the fixed normal-score
+  transform, covariance/search/grid recipe, realization count, source pages and data cutoff.
+  Assays unavailable or unrecorded at their worksheet's cutoff refuse. Unknown fields and
+  tables refuse. The after cutoff cannot precede the before cutoff.
+  - The adapter binds the exact SHA-256 of both worksheets, constructs an immutable before
+    snapshot, and invokes the incremental engine. The report retains old/new anchors, affected
+    sample/page IDs and causes, removed coordinates, rebuilt/reused counts and physical
+    cutoff summaries. Declared code/specification identities are inputs, not authentication
+    of a compiler or a geological interpretation.
+  - `--verify-full` independently invokes fresh generation on the after inventory and refuses
+    any mismatch in the complete snapshot report. Results remain ModelledUncalibrated.
+  - This bounded read-only command reconstructs its baseline in memory. It does not persist a
+    brick cache or establish the 100-million-block, out-of-core or performance gates.
+    Page IDs name declared source dependencies; they are not measured disk reads.
+
 - DESIGN (BD-345). Registered HTML disclosure lint uses the printed attributable company perimeter for
   Total Gold AISC and sales and supported Total Copper AISC, C1 and production equalities. It retains
   source Claim IDs and ownership-label anchors without inventing a scalar ownership fraction. Company

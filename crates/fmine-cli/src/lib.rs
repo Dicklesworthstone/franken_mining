@@ -267,6 +267,8 @@ pub enum CliCommand {
     StrataKrige(strata::StrataOptions),
     /// Strata belief estimation, tonnage-grade certificate, and QP replay (`BD-9VSU`, `NB-21.1`).
     StrataEstimate(strata::StrataOptions),
+    /// Rebuild affected Strata bricks from two source-bound, declared data vintages.
+    StrataUpdate(strata::update::Options),
     /// Lodestar public-basis drill-portfolio optimization & MCMC diagnostics (`BD-9VSU`).
     ExplorePortfolio(explore::ExploreOptions),
     /// Adit in-memory 3D voxel mesh & GLB 2.0 / static HTML digests (`BD-9VSU`).
@@ -863,6 +865,7 @@ fn verb_hint(args: &[String]) -> &'static str {
                         "--format" | "--workspace" => next += 2,
                         "--json" => next += 1,
                         "estimate" => return strata::ESTIMATE_VERB,
+                        "update" => return strata::update::VERB,
                         _ => return strata::KRIGE_VERB,
                     }
                 }
@@ -1520,6 +1523,7 @@ pub fn parse_args(
             | ops::PLAN_VERB
             | strata::KRIGE_VERB
             | strata::ESTIMATE_VERB
+            | strata::update::VERB
             | explore::VERB
             | view::VERB
             | acct::VERB
@@ -1589,6 +1593,7 @@ pub fn parse_args(
             ops::PLAN_VERB => CliCommand::PlanRefractory(ops::parse_plan(&words)?),
             strata::KRIGE_VERB => CliCommand::StrataKrige(strata::parse_krige(&words)?),
             strata::ESTIMATE_VERB => CliCommand::StrataEstimate(strata::parse_estimate(&words)?),
+            strata::update::VERB => CliCommand::StrataUpdate(strata::update::parse(&words)?),
             explore::VERB => CliCommand::ExplorePortfolio(explore::parse(&words)?),
             view::VERB => CliCommand::ViewExport(view::parse(&words)?),
             acct::VERB => CliCommand::AcctCheck(acct::parse(&words)?),
@@ -3275,6 +3280,7 @@ fn execute_command_with_counts(
         CliCommand::PlanRefractory(input) => ops::execute_plan(input, workspace_root),
         CliCommand::StrataKrige(input) => strata::execute_krige(input, workspace_root),
         CliCommand::StrataEstimate(input) => strata::execute_estimate(input, workspace_root),
+        CliCommand::StrataUpdate(input) => strata::update::execute(input, workspace_root),
         CliCommand::ExplorePortfolio(input) => explore::execute(input, workspace_root),
         CliCommand::ViewExport(input) => view::execute(input, workspace_root),
         CliCommand::AcctCheck(input) => acct::execute(input, workspace_root),
@@ -3776,6 +3782,7 @@ fn execute_command_with_counts(
                 ops::PLAN_USAGE,
                 strata::KRIGE_USAGE,
                 strata::ESTIMATE_USAGE,
+                strata::update::USAGE,
                 explore::USAGE,
                 view::USAGE,
                 acct::USAGE,
@@ -3935,6 +3942,8 @@ fn execute_command_with_counts(
             payload.push_str(route_blend::ROBOT_DOCS_JSON);
             payload.push_str(",\"plan_schedule\":");
             payload.push_str(schedule::ROBOT_DOCS_JSON);
+            payload.push_str(",\"strata_update\":");
+            payload.push_str(strata::update::ROBOT_DOCS_JSON);
             payload.push_str(",\"plan_schedule_omf\":");
             payload.push_str(fmine_io::omf::scheduling::ROBOT_DOCS_JSON);
             payload.push_str(",\"plan_shells\":");
