@@ -785,7 +785,30 @@ if not through and case in ("comparatives", "unbound_comparative", "mixed_curren
                 by_state={"unchanged":5, "first_registered":2})}),
     }
 exit_code = False if not through and case == "boolean_receipt_exit" else 0
-print(json.dumps(dict(status="ok", exit_code=exit_code, certificate=root, anchor_id=anchor, payload=payload)))
+flags = dict(reserve_disclosure_claim=False, execution_authorized=False,
+             geotechnical_signoff=False, regulatory_compliance_claim=False)
+envelope = dict(schema_version="fmine.env.v1", verb="assure public", status="ok", exit_code=exit_code,
+                certificate=root, anchor_id=anchor, flags=flags, refusal=None, payload=payload)
+if through and case == "authority_grant":
+    flags["execution_authorized"] = True
+if not through and case == "numeric_flag":
+    flags["reserve_disclosure_claim"] = 0
+if through and case == "missing_flag":
+    del flags["geotechnical_signoff"]
+if not through and case == "extra_flag":
+    flags["unexpected"] = False
+if not through and case == "wrong_verb":
+    envelope["verb"] = "check tables"
+if through and case == "wrong_schema":
+    envelope["schema_version"] = "fmine.env.v2"
+if not through and case == "simultaneous_refusal":
+    envelope["refusal"] = {"code": "FMINE-REF-506"}
+encoded = json.dumps(envelope)
+if not through and case == "duplicate_flag":
+    key = '"regulatory_compliance_claim": '
+    assert encoded.count(key) == 1
+    encoded = encoded.replace(key, key + "true, " + key)
+print(encoded)
 if not through and case == "registry_changed":
     source = workspace / "registries/sources/barrick.toml"
     source.write_text(source.read_text().replace("2026/q2/AISC_Q2_2026.xlsx", "2026/archive/AISC_Q2_2026.xlsx"))
@@ -1323,6 +1346,20 @@ boolean_receipt_exit_refused() {
     "$out" == *'"stage":"fmine_exit","mode":"all","exit":0'* && "$out" != *'"stage":"diff"'* ]]
 }
 check boolean_receipt_exit_cannot_qualify 'a false Boolean is not a successful receipt exit code' boolean_receipt_exit_refused
+
+invalid_envelope_refused() {
+  [[ $code -eq 1 && "$err" == *"$1"* && "$out" != *'"stage":"diff"'* && "$out" != *'"stage":"census"'* ]]
+}
+for scenario in authority_grant numeric_flag missing_flag extra_flag; do
+  rehearse "$scenario"
+  check "$scenario" "exit $code: $err" invalid_envelope_refused "four false authority flags"
+done
+for scenario in wrong_verb wrong_schema simultaneous_refusal; do
+  rehearse "$scenario"
+  check "$scenario" "exit $code: $err" invalid_envelope_refused "assure public v1 envelope"
+done
+rehearse duplicate_flag
+check duplicate_flag "exit $code: $err" invalid_envelope_refused "duplicate JSON field"
 
 rehearse cited_counts
 cited_counts_match() {

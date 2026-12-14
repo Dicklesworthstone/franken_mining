@@ -33,6 +33,8 @@ AISC_FAMILIES = {
     "TCC/oz": "tcc_per_oz", "AISC/oz": "aisc_per_oz",
 }
 AISC_STATES = ("i", "ii", "iii", "iv", "v", "np")
+AUTHORITY_FLAGS = {"reserve_disclosure_claim", "execution_authorized",
+                   "geotechnical_signoff", "regulatory_compliance_claim"}
 
 
 def line(**kw):
@@ -541,6 +543,13 @@ def check_invocation_log(log, seal):
 
 
 def read_run_receipt(dir_, mode, sha):
+    def unique_fields(pairs):
+        # DESIGN. A later false flag must never hide an earlier grant in the same receipt.
+        obj = dict(pairs)
+        if len(obj) != len(pairs):
+            refuse(f"duplicate JSON field in the {mode} run receipt", 1)
+        return obj
+
     try:
         with open(os.path.join(dir_, f"run_{mode}.json"), "rb") as h:
             contents = h.read()
@@ -549,7 +558,7 @@ def read_run_receipt(dir_, mode, sha):
     if sha is not None and hashlib.sha256(contents).hexdigest() != sha:
         refuse(f"the {mode} run receipt differs from its logged SHA-256", 1)
     try:
-        receipt = json.loads(contents)
+        receipt = json.loads(contents, object_pairs_hook=unique_fields)
     except (json.JSONDecodeError, UnicodeDecodeError):
         refuse(f"the {mode} run receipt is not valid JSON", 1)
     if not isinstance(receipt, dict):
@@ -958,6 +967,13 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None, record=None):
         code = v.get("exit_code")
         if v.get("status") != "ok" or type(code) is not int or code != 0:
             refuse("the fmine run on %s reported %s (exit %s)" % (k, v.get("status"), code), 1)
+        if (v.get("schema_version") != "fmine.env.v1" or v.get("verb") != "assure public"
+                or "refusal" not in v or v["refusal"] is not None):
+            refuse(f"the {k} receipt must be a successful assure public v1 envelope without a refusal", 1)
+        flags = v.get("flags")
+        if (not isinstance(flags, dict) or flags.keys() != AUTHORITY_FLAGS
+                or any(flag is not False for flag in flags.values())):
+            refuse(f"the {k} receipt must carry exactly four false authority flags (INV-002)", 1)
         if p.get("issuer") != "barrick" or p.get("lane") != "public":
             refuse("the fmine run on %s is outside the Barrick public lane" % k, 1)
         through = bound if k == "through" else None
