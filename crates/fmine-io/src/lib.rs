@@ -81,7 +81,8 @@ fn html_refusal(reason: impl Into<String>) -> fmine_evidence::Refusal {
 
 /// One source cell, not one expanded slot. Coordinates and spans are one-based and positive.
 /// Raw HTML and its byte range preserve the original spelling. Text decodes entities once and
-/// separates distinct text runs; annotations and split runs never become numeric assertions.
+/// preserves inline words and separates block text; annotations and split runs never become
+/// numeric assertions even when their concatenated text resembles a number.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HtmlSourceCell {
     row: usize,
@@ -325,17 +326,23 @@ struct HtmlOpenCell {
 impl HtmlOpenCell {
     fn text(&mut self, raw: &str) -> HtmlResult<()> {
         let text = html_entities(raw)?;
-        let separator = usize::from(self.runs > 0 && !text.trim().is_empty());
-        if self.text.len() + text.len() + separator > HTML_MAX_CELL_BYTES {
+        if self.text.len() + text.len() > HTML_MAX_CELL_BYTES {
             return Err(html_refusal("decoded cell exceeds the byte limit"));
         }
         if !text.trim().is_empty() {
-            if separator != 0 {
-                self.text.push(' ');
-            }
             self.runs += 1;
         }
         self.text.push_str(&text);
+        Ok(())
+    }
+
+    fn text_boundary(&mut self) -> HtmlResult<()> {
+        if self.text.chars().last().is_some_and(|c| !c.is_whitespace()) {
+            if self.text.len() >= HTML_MAX_CELL_BYTES {
+                return Err(html_refusal("decoded cell exceeds the byte limit"));
+            }
+            self.text.push(' ');
+        }
         Ok(())
     }
 }
@@ -893,6 +900,11 @@ fn html_tables(html: &str) -> HtmlResult<Vec<HtmlSourceTable>> {
                 }
             }
             _ => {
+                if let Some(cell) = table.cell.as_mut()
+                    && matches!(tag.name.as_str(), "p" | "div" | "br")
+                {
+                    cell.text_boundary()?;
+                }
                 if let Some(cell) = table.cell.as_mut()
                     && !matches!(
                         tag.name.as_str(),
@@ -1685,6 +1697,40 @@ mod tests {
             assert!(cell.number().is_none(), "{raw}");
             assert!(matches!(cell.value(), CellValue::Text(_)), "{raw}");
         }
+    }
+
+    #[test]
+    fn html_inline_label_runs_preserve_words_without_admitting_split_numbers() {
+        // Invented markup with the inline word splitting used by filed operating statistics.
+        // Text joins reflect inline markup; numeric admission still requires one text run.
+        let html = "<table><tr>\
+            <th><font>G</font><font>old production</font><font> (000 </font><span>ounces</span><font>)</font></th>\
+            <th><div>Quarter</div><div>ended<br>Sep</div><p>2026</p></th>\
+            <td><span>9</span><span>1</span></td><td><font>91</font></td>\
+            <td><p>9</p><p>1</p></td></tr></table>";
+        let document = HtmlDocument::from_bytes("inline.html", html.as_bytes()).expect("table");
+        let table = &document.tables()[0];
+        assert_eq!(
+            table.cell(1, 1).expect("label").text(),
+            "Gold production (000 ounces)"
+        );
+        assert_eq!(
+            table.cell(1, 2).expect("period").text(),
+            "Quarter ended Sep 2026"
+        );
+        for (column, text) in [(3, "91"), (5, "9 1")] {
+            let cell = table.cell(1, column).expect("split number");
+            assert_eq!(cell.text(), text);
+            assert!(cell.number().is_none());
+            assert!(matches!(cell.value(), CellValue::Text(_)));
+        }
+        let amount = table.cell(1, 4).expect("single-run number");
+        assert_eq!(amount.number().expect("exact amount").value.mantissa, 91);
+        for cell in table.cells() {
+            let (start, end) = cell.byte_range();
+            assert_eq!(cell.raw_html(), &html[start..end]);
+        }
+        assert_eq!(document.sha256(), sha256(html.as_bytes()).0);
     }
 
     #[test]

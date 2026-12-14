@@ -253,6 +253,11 @@ Table indices are zero-based in the API; row and column coordinates are one-base
 Defined legacy C1 numeric character references follow the HTML Standard mapping before text
 classification. A bullet or currency sign retains the original HTML bytes and decoded text.
 Undefined controls continue to refuse.
+Inline `font` and `span` runs preserve the source's spelling, including a word split across tags.
+Paragraphs, divisions and line breaks separate text. This text assembly never promotes a number
+split across multiple runs: numeric admission still requires one unannotated run. Original HTML,
+byte ranges and file hashes remain unchanged. The focused synthetic control is
+`html_inline_label_runs_preserve_words_without_admitting_split_numbers`.
 
 A reliance journal's header registers a release role and SHA-256 commitment to a private, raw 32-byte key.
 The key is never written to the journal or exposed by Debug. Possession is a local release capability, not

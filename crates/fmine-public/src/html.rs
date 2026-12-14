@@ -140,6 +140,8 @@ struct Mapping {
     cell: String,
     accounting_close_cell: Option<String>,
     period_year: Option<(String, String)>,
+    period_ending: Option<(String, String)>,
+    period_month: Option<(String, String)>,
     labels: Vec<(String, String)>,
     line: usize,
 }
@@ -217,7 +219,8 @@ fn mappings(text: &str, issuer: &str, profile: &IssuerProfile) -> Result<Vec<Map
         only(&row.fields, |key| {
             ["id", "file", "table", "cell", "accounting_close_cell"].contains(&key)
                 || key.rsplit_once('_').is_some_and(|(role, suffix)| {
-                    (role == "period_year" || ROLES.contains(&role))
+                    (["period_year", "period_ending", "period_month"].contains(&role)
+                        || ROLES.contains(&role))
                         && matches!(suffix, "cell" | "label")
                 })
         })?;
@@ -263,10 +266,22 @@ fn mappings(text: &str, issuer: &str, profile: &IssuerProfile) -> Result<Vec<Map
             .get("accounting_close_cell")
             .map(|_| cell_field("accounting_close_cell"))
             .transpose()?;
-        let period_year = (row.get("period_year_cell").is_some()
-            || row.get("period_year_label").is_some())
-        .then(|| label_pair("period_year"))
-        .transpose()?;
+        let optional_label = |role: &str| {
+            (row.get(&format!("{role}_cell")).is_some()
+                || row.get(&format!("{role}_label")).is_some())
+            .then(|| label_pair(role))
+            .transpose()
+        };
+        let period_year = optional_label("period_year")?;
+        let period_ending = optional_label("period_ending")?;
+        let period_month = optional_label("period_month")?;
+        if (period_ending.is_some() || period_month.is_some())
+            && !(period_year.is_some() && period_ending.is_some() && period_month.is_some())
+        {
+            return Err(invalid(
+                "a stacked reporting period requires year, ending and month label pairs",
+            ));
+        }
         let labels = ROLES
             .into_iter()
             .map(label_pair)
@@ -278,6 +293,8 @@ fn mappings(text: &str, issuer: &str, profile: &IssuerProfile) -> Result<Vec<Map
             cell,
             accounting_close_cell,
             period_year,
+            period_ending,
+            period_month,
             labels,
             line: row.line,
         });
@@ -358,6 +375,38 @@ fn ownership(label: &str) -> Result<OwnershipBasis, Refusal> {
     })
 }
 
+/// A single-site row may print the name and its attributable share together. A numerical
+/// footnote marker stays in the cited label; it supplies neither another share nor a definition.
+fn combined_site_label(label: &str) -> Result<Option<(&str, OwnershipBasis)>, Refusal> {
+    let Some((subject, suffix)) = label.rsplit_once(" - ") else {
+        return Ok(None);
+    };
+    let lower = suffix.to_ascii_lowercase();
+    let Some(attributable) = lower.strip_prefix("attributable ") else {
+        return Ok(None);
+    };
+    let (percent, footnote) = attributable
+        .split_once('%')
+        .ok_or_else(|| invalid("combined site attribution requires a printed percentage"))?;
+    let footnote = footnote.trim();
+    if !footnote.is_empty()
+        && !footnote
+            .strip_prefix('(')
+            .and_then(|text| text.strip_suffix(')'))
+            .is_some_and(|number| {
+                !number.is_empty()
+                    && number.len() <= 3
+                    && number.bytes().all(|digit| digit.is_ascii_digit())
+            })
+    {
+        return Err(invalid(
+            "combined site attribution permits only one numerical footnote marker after the share",
+        ));
+    }
+    let basis = ownership(&format!("Attributable ({percent}%)"))?;
+    Ok(Some((subject, basis)))
+}
+
 fn company_ownership(label: &str) -> bool {
     matches!(
         label.to_ascii_lowercase().as_str(),
@@ -387,6 +436,13 @@ fn metric_unit(metric: &str, unit: &str) -> Result<(&'static str, &'static str),
             "unsupported metric/unit labels {metric:?} / {unit:?}"
         ))
     };
+    if metric == unit {
+        match metric.as_str() {
+            "gold production (000 ounces)" => return Ok(("html:gold_production_koz", "koz")),
+            "gold sold (000 ounces)" => return Ok(("html:gold_sales_koz", "koz")),
+            _ => {}
+        }
+    }
     if matches!(unit.as_str(), "us$/oz sold" | "usd/oz sold") {
         let rate = match metric.strip_prefix("gold ").unwrap_or(&metric) {
             "aisc" | "all-in sustaining costs" => "html:aisc_usd_per_oz_sold",
@@ -492,6 +548,38 @@ fn header_above(header: &HtmlSourceCell, amount: &HtmlSourceCell) -> bool {
         && amount.column() + amount.column_span() <= header.column() + header.column_span()
 }
 
+fn row_header_for(header: &HtmlSourceCell, amount: &HtmlSourceCell) -> bool {
+    header.row() <= amount.row()
+        && amount.row() + amount.row_span() <= header.row() + header.row_span()
+        && header.column() + header.column_span() <= amount.column()
+}
+
+fn stacked_period(
+    duration: &str,
+    ending: &str,
+    month: &str,
+    year: &str,
+) -> Option<crate::key::Period> {
+    if !ending.eq_ignore_ascii_case("ended") {
+        return None;
+    }
+    let quarter = match month.to_ascii_lowercase().as_str() {
+        "mar" | "march" => 1,
+        "jun" | "june" => 2,
+        "sep" | "september" => 3,
+        "dec" | "december" => 4,
+        _ => return None,
+    };
+    let suffix = match duration.to_ascii_lowercase().as_str() {
+        "quarter" | "three months" => format!("Q{quarter}"),
+        "six months" if quarter == 2 => "H1".into(),
+        "nine months" if quarter == 3 => "9M".into(),
+        "year" | "twelve months" if quarter == 4 => "FY".into(),
+        _ => return None,
+    };
+    parse_period_code(&format!("{year}{suffix}"))
+}
+
 fn project(
     profile: &IssuerProfile,
     source: &HtmlSourceRow,
@@ -511,9 +599,12 @@ fn project(
         }
         labels.push(found);
     }
-    let subject = &labels[0].text;
-    let scope = scope_for(profile, subject, &source.release);
-    if !profile.subjects.contains(subject)
+    let combined_subject = combined_site_label(&labels[0].text)?;
+    let subject = combined_subject
+        .map_or(labels[0].text.as_str(), |(subject, _)| subject)
+        .to_owned();
+    let scope = scope_for(profile, &subject, &source.release);
+    if !profile.subjects.contains(&subject)
         || !(scope == Scope::Site
             || (scope == Scope::Company
                 && matches!(subject.as_str(), "Total Gold" | "Total Copper")))
@@ -523,8 +614,17 @@ fn project(
         )));
     }
     let (value_source, source_cell) = citation(document, mapping.table, &mapping.cell)?;
+    if combined_subject.is_some() {
+        let (_, subject_cell) = citation(document, mapping.table, &mapping.labels[0].0)?;
+        if scope != Scope::Site || !row_header_for(subject_cell, source_cell) {
+            return Err(invalid(
+                "combined site attribution must label the selected amount's own row",
+            ));
+        }
+    }
     let period_label = &labels[1].text;
-    let (period, year_source) = if let Some((at, expected)) = &mapping.period_year {
+    let mut period_sources = Vec::new();
+    let period = if let Some((at, expected)) = &mapping.period_year {
         let (year, year_cell) = citation(document, mapping.table, at)?;
         let (_, period_cell) = citation(document, mapping.table, &mapping.labels[1].0)?;
         if year.text != *expected
@@ -536,13 +636,38 @@ fn project(
                 mapping.id, value_source.requested_locator
             )));
         }
-        let period = parse_period_header(period_label, &year.text).ok_or_else(|| {
-            invalid(format!(
-                "unsupported split reporting period {period_label:?} / {:?}",
-                year.text
-            ))
-        })?;
-        (period, Some(year))
+        let period = if let (Some((ending_at, ending_label)), Some((month_at, month_label))) =
+            (&mapping.period_ending, &mapping.period_month)
+        {
+            let (ending, ending_cell) = citation(document, mapping.table, ending_at)?;
+            let (month, month_cell) = citation(document, mapping.table, month_at)?;
+            if ending.text != *ending_label
+                || month.text != *month_label
+                || !header_above(ending_cell, source_cell)
+                || !header_above(month_cell, source_cell)
+                || period_cell.row() + period_cell.row_span() > ending_cell.row()
+                || ending_cell.row() + ending_cell.row_span() > month_cell.row()
+                || month_cell.row() + month_cell.row_span() > year_cell.row()
+            {
+                return Err(invalid(
+                    "stacked period labels must match duration, ended, month and year in order above the selected amount",
+                ));
+            }
+            let period = stacked_period(period_label, &ending.text, &month.text, &year.text)
+                .ok_or_else(|| invalid("unsupported explicit stacked calendar period"))?;
+            period_sources.push(("period_ending", ending));
+            period_sources.push(("period_month", month));
+            period
+        } else {
+            parse_period_header(period_label, &year.text).ok_or_else(|| {
+                invalid(format!(
+                    "unsupported split reporting period {period_label:?} / {:?}",
+                    year.text
+                ))
+            })?
+        };
+        period_sources.push(("period_year", year));
+        period
     } else {
         let period = parse_period_code(period_label)
             .or_else(|| parse_sheet_period(period_label).ok())
@@ -551,21 +676,38 @@ fn project(
                     "unsupported explicit period label {period_label:?}"
                 ))
             })?;
-        (period, None)
+        period
     };
     let (metric, unit) = metric_unit(&labels[2].text, &labels[3].text)?;
     let company = scope == Scope::Company;
     let basis = if company {
-        if !company_metric(subject, metric) || !company_ownership(&labels[4].text) {
+        if !company_metric(&subject, metric) || !company_ownership(&labels[4].text) {
             return Err(invalid(format!(
                 "company {subject} requires an explicit attributable perimeter and a supported metric in its own metal and native unit; no scalar ownership fraction is inferred"
             )));
         }
         OwnershipBasis::Unprinted
     } else {
-        ownership(&labels[4].text)?
+        let basis = match combined_site_label(&labels[4].text)? {
+            Some((owner_subject, basis)) => {
+                let (_, owner_cell) = citation(document, mapping.table, &mapping.labels[4].0)?;
+                if owner_subject != subject || !row_header_for(owner_cell, source_cell) {
+                    return Err(invalid(
+                        "combined ownership must name the same site on the selected amount's row",
+                    ));
+                }
+                basis
+            }
+            None => ownership(&labels[4].text)?,
+        };
+        if combined_subject.is_some_and(|(_, printed)| printed != basis) {
+            return Err(invalid(
+                "the combined site label and selected ownership label disagree",
+            ));
+        }
+        basis
     };
-    let status = crate::key::subject_status_for(&profile.subject_statuses, subject, &period);
+    let status = crate::key::subject_status_for(&profile.subject_statuses, &subject, &period);
     let (exact_number, accounting_close) = if let Some(at) = &mapping.accounting_close_cell {
         let value_at = coordinates(&mapping.cell)?;
         let close_at = coordinates(at)?;
@@ -590,7 +732,11 @@ fn project(
     let mut mapping_source = definitions_anchor.clone();
     mapping_source.locator = format!("claim:{}:line:{}", mapping.id, mapping.line);
     let mut context: Vec<_> = labels.iter().map(|label| label.anchor.clone()).collect();
-    context.extend(year_source.as_ref().map(|year| year.anchor.clone()));
+    context.extend(
+        period_sources
+            .iter()
+            .map(|(_, source)| source.anchor.clone()),
+    );
     context.extend(accounting_close.as_ref().map(|close| close.anchor.clone()));
     context.push(mapping_source.clone());
     context.push(registry_anchor.clone());
@@ -655,17 +801,15 @@ fn project(
         },
         source: labels[0].clone(),
     });
-    for (role, source) in [
-        ("period_year", year_source),
-        ("accounting_close", accounting_close),
-    ] {
-        if let Some(source) = source {
-            interpretations.push(HtmlInterpretation {
-                role,
-                value: source.text.clone(),
-                source,
-            });
-        }
+    for (role, source) in period_sources
+        .into_iter()
+        .chain(accounting_close.map(|source| ("accounting_close", source)))
+    {
+        interpretations.push(HtmlInterpretation {
+            role,
+            value: source.text.clone(),
+            source,
+        });
     }
     Ok(HtmlClaim {
         definition_id: mapping.id.clone(),

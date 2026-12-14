@@ -2587,6 +2587,21 @@ set `period_cell` and `period_label` to that heading and add the separate year, 
 column above its row. The Claim cites both cells. The same layout supports Q1 through Q4, half-year,
 nine-month and full-year calendar periods with explicit duration and end date.
 
+When a filing prints `Quarter`, `ended`, `Sep` and `2026` in four stacked cells, map
+`period_cell`/`period_label` to the duration and add the exact `period_ending_cell`/
+`period_ending_label`, `period_month_cell`/`period_month_label` and `period_year_cell`/
+`period_year_label` pairs. All four cells must cover the selected amount's columns, appear
+above it and occur in duration/ending/month/year order. The report cites every piece;
+a month by itself never identifies a quarter or cumulative period.
+
+A site row such as `Kibali - Attributable 45%(1)` can supply both the subject and ownership
+labels when it names a registered site and labels the amount's own row. Its exact name,
+percentage and numerical footnote marker remain in the receipt. The marker does not
+establish a footnote definition or an independent reading. The combined headings
+`Gold production (000 ounces)` and `Gold sold (000 ounces)` can each supply both the
+metric and unit labels; their native unit is koz. Words split across inline HTML font/span
+runs retain their spelling, while numbers split across runs remain unusable as amounts.
+
 When a filing splits a negative amount like `(1,250.50)` across two cells, keep `cell` on the opening
 fragment and add `accounting_close_cell = "C3"` if C3 holds the adjacent closing parenthesis. Both cells
 must originate in the same row. The report keeps both byte ranges and locators, and its exact number
@@ -2595,7 +2610,7 @@ retains the sign and the two printed decimal places.
 The optional publication cut excludes later mapped sources **before opening their files** and lists those
 exclusions. Earlier releases and later comparatives keep separate Claims. These dates are the cited registry
 dates, not independently authenticated timestamps. Inputs stay inside the selected workspace; HTML files
-are bounded to 8 MiB and mapping files to 1 MiB. Extraction is offline and uses no browser, unit conversion
+are bounded to 32 MiB and mapping files to 1 MiB. Extraction is offline and uses no browser, unit conversion
 or inferred table layout. HTML metric keys remain separate from workbook definitions, so importing a TCC or
 GEO figure does not establish its credit treatment or price-deck equivalence.
 
