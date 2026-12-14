@@ -74,6 +74,7 @@ pub struct Assessment {
     tolerance: ExactQty,
     readings: BTreeMap<Channel, Reading>,
     digest: String,
+    lots: TwoLots,
     bounds: Option<Bounds>,
     outcome: Result<Claim<ExactQty>, Box<InvestigationTrigger<Residuals>>>,
 }
@@ -82,6 +83,30 @@ impl Assessment {
     /// DESIGN. An infeasible joint balance has no physical witnesses.
     pub fn bounds(&self) -> Option<&Bounds> {
         self.bounds.as_ref()
+    }
+
+    /// DESIGN. Condition the feasible set on the actual dry quantity used.
+    /// Costing also fixes opening and both posted movements to their declared
+    /// dry readings. The belt remains an independent check in either case.
+    pub fn bounds_at_close(&self, fix_posted_flows: bool) -> Result<Bounds, ReconError> {
+        self.closing_dry_tonnes()?;
+        let mut rows = self.readings.clone();
+        let mut lots = self.lots.clone();
+        let zero = ExactQty::from_integer(0);
+        if fix_posted_flows {
+            lots.max_dispatch_offset_t = zero;
+        }
+        for (channel, row) in &mut rows {
+            if *channel == Channel::ClosingSurvey
+                || (fix_posted_flows && *channel != Channel::BeltReclaim)
+            {
+                row.dry_error_tonnes = zero;
+            }
+        }
+        lots.solve(&rows)?
+            .ok_or_else(|| ReconError::ConservationGrossError {
+                detail: "no feasible allocation at the requested stockpile quantities".into(),
+            })
     }
 
     pub fn state(&self) -> KnowledgeState {
@@ -286,14 +311,19 @@ impl StockpileCut<'_> {
                 DispatchReceipt | DispatchReclaim => "dispatch",
                 BeltReclaim => "belt",
             };
-            if row.roots.is_empty()
-                || row.roots.iter().any(|r| {
-                    !named(r) || instruments.insert(r, family).is_some_and(|f| f != family)
-                })
-            {
+            if row.roots.is_empty() || row.roots.iter().any(|r| !named(r)) {
                 return Err(ReconError::NonIdentifiable {
-                    detail: "unknown or shared instrument ancestry".into(),
+                    detail: format!("unknown {family} instrument ancestry"),
                 });
+            }
+            for root in &row.roots {
+                if let Some(other) = instruments.insert(root, family)
+                    && other != family
+                {
+                    return Err(ReconError::NonIdentifiable {
+                        detail: format!("{other} and {family} share instrument {root}"),
+                    });
+                }
             }
             let dry = row.dry_tonnes()?;
             anchors.push(row.source.clone());
@@ -388,6 +418,7 @@ impl StockpileCut<'_> {
             } else {
                 "closing survey outside jointly feasible interval"
             };
+            let q = |v: ExactQty| format!("{}/{}", v.num(), v.den());
             Err(Box::new(InvestigationTrigger {
                 case_key,
                 site_id: self.site.into(),
@@ -396,14 +427,19 @@ impl StockpileCut<'_> {
                 ownership_basis: "100% project".into(),
                 class: residuals,
                 summary: format!(
-                    "{} {reason} in dry tonnes, tolerance {tolerance:?} {residuals:?} evidence {digest}",
-                    self.pile
+                    "{} {reason} in dry tonnes, tolerance {}, dispatch minus survey {}, belt minus survey {}, dispatch minus belt reclaim {}, evidence {digest}",
+                    self.pile,
+                    q(tolerance),
+                    q(residuals.dispatch_minus_survey),
+                    q(residuals.belt_minus_survey),
+                    q(residuals.dispatch_minus_belt_reclaim)
                 ),
                 source_e_ids: vec![],
             }))
         };
         Ok(Assessment {
             bounds,
+            lots: self.lots.clone(),
             residuals,
             tolerance,
             readings,

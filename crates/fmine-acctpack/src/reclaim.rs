@@ -9,6 +9,8 @@ use fmine_units::{ExactQty, Qty};
 
 use super::arithmetic;
 
+pub mod stockpile;
+
 const RECOVERY_SCALE: i128 = 1_000_000_000;
 
 #[derive(Debug, Clone, PartialEq)]

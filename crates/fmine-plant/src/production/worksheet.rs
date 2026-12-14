@@ -10,7 +10,7 @@ use crate::grinding::{GrindingReceipt, GrindingScope};
 use fmine_claim::{AdditivityClass, Claim, Confidentiality, Representation, SpatialSupport};
 use fmine_core::{anchor::SourceAnchor, hash::sha256};
 use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState, Refusal, RefusalCode};
-use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
+use fmine_registry::toml_subset::{TomlField, TomlRow, TomlValue, parse_subset};
 use fmine_time::ValidTime;
 use fmine_units::ExactQty;
 use std::collections::BTreeMap;
@@ -40,6 +40,7 @@ pub const ROBOT_DOCS_JSON: &str = concat!(
     "\"calculation\":\"Within each shared state, processed dry tonnes are the minimum of declared available feed and grinding throughput times scheduled hours. Feed is present before processing starts; curtailment shortens exposure at unchanged operating throughput, utilization, grade, P80 and recovery\",",
     "\"output\":\"Operating throughput retains its v1 capacity meaning. Each scenario separately exposes available and capacity tonnes, processed tonnes, unused feed/capacity, used scheduled hours, effective throughput over scheduled exposure and the binding constraint. No arrival curve, storage model or downstream bottleneck is inferred\",",
     "\"compatibility\":\"V1 input, result and receipt encodings retain their original meaning and bytes; v2 emits a separate result schema and receipt frame\",",
+    "\"stockpile\":\"With supply_basis NS-10 append one stockpile and its reading rows. Every scenario must use that admitted source quantity and a feasible grade at that quantity.\",",
     "\"example\":\"tests/plant/production_supply_limited.toml\"}}"
 );
 
@@ -158,6 +159,20 @@ pub fn evaluate(
     grinding: &GrindingReceipt,
     recovery: &RecoveryEnsembleReceipt,
 ) -> Result<WorksheetResult, Refusal> {
+    evaluate_with_stockpile(text, source, grinding, recovery, |_, _, _| {
+        Err(bad(1, "NS-10 requires stockpile admission"))
+    })
+}
+
+/// DESIGN. The caller provides the cross-domain stockpile admission.
+/// Retain the complete original worksheet through admission and replay.
+pub fn evaluate_with_stockpile(
+    text: &str,
+    source: &SourceAnchor,
+    grinding: &GrindingReceipt,
+    recovery: &RecoveryEnsembleReceipt,
+    admit: impl FnOnce(&[TomlRow], &ProductionInputs, &ProductionSupply) -> Result<(), Refusal>,
+) -> Result<WorksheetResult, Refusal> {
     if text.len() as u64 > MAX_BYTES {
         return Err(bad(1, "worksheet exceeds 1 MiB"));
     }
@@ -168,15 +183,8 @@ pub fn evaluate(
         ));
     }
     let doc = parse_subset(text).map_err(|e| bad(e.line, e.reason))?;
-    if doc.rows.is_empty() || doc.rows.len() > 256 {
-        return Err(bad(1, "requires 1..256 complete scenario rows"));
-    }
-    let supply_limited = doc.top.iter().any(|field| {
-        field.key == "schema"
-            && matches!(&field.value, TomlValue::Str(value) if value == SUPPLY_SCHEMA)
-    });
+    let supply_limited = matches!(doc.top_get("schema").map(|f| &f.value), Some(TomlValue::Str(s)) if s == SUPPLY_SCHEMA);
     let mut top_fields = vec![
-        "schema",
         "boundary",
         "circuit",
         "blend",
@@ -185,68 +193,64 @@ pub fn evaluate(
         "element",
         "start_ns",
         "end_ns",
-        "grade_unit",
-        "duration_unit",
         "coupling_basis",
         "grade_coordinate",
         "product_size_coordinate",
     ];
-    if supply_limited {
-        top_fields.extend([
-            "supply_basis",
-            "supply_unit",
-            "supply_timing",
-            "curtailment_policy",
-        ]);
-    }
-    let top = fields(&doc.top, &top_fields, 1)?;
-    for (key, expected) in [
-        (
-            "schema",
-            if supply_limited {
-                SUPPLY_SCHEMA
-            } else {
-                SCHEMA
-            },
-        ),
+    let schema = if supply_limited {
+        SUPPLY_SCHEMA
+    } else {
+        SCHEMA
+    };
+    let mut required = vec![
+        ("schema", schema),
         ("grade_unit", "g_per_dry_t"),
         ("duration_unit", "hours"),
-    ] {
-        let value = get(&top, key)?;
-        if value.0 != expected {
-            return Err(bad(value.1, format!("{key} must be {expected}")));
-        }
-    }
+    ];
     if supply_limited {
-        for (key, expected) in [
+        top_fields.push("supply_basis");
+        required.extend([
             ("supply_unit", "dry_metric_tonnes"),
             ("supply_timing", "available_at_start"),
             (
                 "curtailment_policy",
                 "reduce_exposure_at_declared_operating_point",
             ),
-        ] {
-            let value = get(&top, key)?;
-            if value.0 != expected {
-                return Err(bad(value.1, format!("{key} must be {expected}")));
-            }
+        ]);
+    }
+    top_fields.extend(required.iter().map(|&(key, _)| key));
+    let top = fields(&doc.top, &top_fields, 1)?;
+    for (key, expected) in required {
+        let value = get(&top, key)?;
+        if value.0 != expected {
+            return Err(bad(value.1, format!("{key} must be {expected}")));
         }
+    }
+    let (rows, extra) = doc.rows.split_at(
+        doc.rows
+            .iter()
+            .take_while(|r| r.table == "scenario")
+            .count(),
+    );
+    if rows.is_empty() || rows.len() > 256 {
+        return Err(bad(1, "requires 1..256 complete scenario rows"));
+    }
+    let ns10 = supply_limited && get(&top, "supply_basis")?.0 == "NS-10";
+    if !ns10 && !extra.is_empty() {
+        return Err(bad(1, "unexpected rows after production scenarios"));
     }
     let interval = ValidTime {
         start_ns: time(get(&top, "start_ns")?)?,
         end_ns: time(get(&top, "end_ns")?)?,
     };
     let circuit = get(&top, "circuit")?.0.to_owned();
-    let mut scenarios = Vec::with_capacity(doc.rows.len());
+    let mut scenarios = Vec::with_capacity(rows.len());
     let mut supplied = Vec::new();
     let mut row_fields = vec!["id", "weight", "grade_g_per_dry_t", "scheduled_hours"];
     if supply_limited {
         row_fields.push("available_dry_tonnes");
     }
-    for row in &doc.rows {
-        if row.table != "scenario" {
-            return Err(bad(row.line, format!("unsupported table {}", row.table)));
-        }
+    for row in rows {
         let values = fields(&row.fields, &row_fields, row.line)?;
         scenarios.push(ProductionScenario {
             id: get(&values, "id")?.0.to_owned(),
@@ -281,21 +285,7 @@ pub fn evaluate(
         scenarios,
     };
     let tag = value.canonical_tag();
-    let inputs = Claim::new(
-        super::INPUT_METRIC,
-        value,
-        &tag,
-        Representation::Deterministic,
-        SpatialSupport::PeriodAggregate,
-        AdditivityClass::NonAdditive,
-        EvidenceClass::Assumed,
-        EpistemicStatus::KnownKnown,
-        KnowledgeState::Known,
-        Confidentiality::internal(),
-        vec![],
-        vec![],
-        vec![source.clone()],
-    );
+    let inputs = bound(super::INPUT_METRIC, value, &tag, source);
     let receipt = if supply_limited {
         let value = ProductionSupply {
             grinding_scope: inputs.value.grinding_scope.clone(),
@@ -306,21 +296,10 @@ pub fn evaluate(
             scenarios: supplied,
         };
         let tag = value.canonical_tag();
-        let supply = Claim::new(
-            super::SUPPLY_METRIC,
-            value,
-            &tag,
-            Representation::Deterministic,
-            SpatialSupport::PeriodAggregate,
-            AdditivityClass::NonAdditive,
-            EvidenceClass::Assumed,
-            EpistemicStatus::KnownKnown,
-            KnowledgeState::Known,
-            Confidentiality::internal(),
-            vec![],
-            vec![],
-            vec![source.clone()],
-        );
+        if ns10 {
+            admit(extra, &inputs.value, &value)?;
+        }
+        let supply = bound(super::SUPPLY_METRIC, value, &tag, source);
         super::evaluate_supply_limited(grinding, recovery, &inputs, &supply)?
     } else {
         super::evaluate(grinding, recovery, &inputs)?
@@ -330,4 +309,22 @@ pub fn evaluate(
         source: source.clone(),
         receipt,
     })
+}
+
+fn bound<T>(key: &str, value: T, tag: &str, source: &SourceAnchor) -> Claim<T> {
+    Claim::new(
+        key,
+        value,
+        tag,
+        Representation::Deterministic,
+        SpatialSupport::PeriodAggregate,
+        AdditivityClass::NonAdditive,
+        EvidenceClass::Assumed,
+        EpistemicStatus::KnownKnown,
+        KnowledgeState::Known,
+        Confidentiality::internal(),
+        vec![],
+        vec![],
+        vec![source.clone()],
+    )
 }

@@ -219,7 +219,7 @@ pub(super) fn validate_fit_evidence_time(
     if evidence_cut_ns.is_some_and(|cut| cut > registration_earliest_ns) {
         return Err(Refusal::new(
             RefusalCode::LateRegistration206,
-            "plant correction fit evidence cut must not exceed the registration clock's earliest possible time",
+            "plant correction fit or stockpile evidence cut must not exceed the registration clock's earliest possible time",
         ));
     }
     Ok(())
@@ -249,7 +249,11 @@ pub(super) fn prepare(registration: &Registration<'_>, root: &Path) -> Result<Pr
         registration.recovery,
         root,
     )?;
-    from_receipt(registration, loaded.receipt(), &loaded.to_json())
+    let mut prepared = from_receipt(registration, loaded.receipt(), &loaded.to_json())?;
+    prepared.fit_evidence_cut_ns = prepared
+        .fit_evidence_cut_ns
+        .max(loaded.shift.as_ref().map(|s| s.decision_ns));
+    Ok(prepared)
 }
 
 fn from_receipt(
@@ -673,7 +677,10 @@ pub(super) fn verify(
         snapshot(retained_field(sources, "grinding")?, false)?,
         snapshot(retained_field(sources, "recovery")?, false)?,
     )?;
-    validate_fit_evidence_time(fit_evidence_cut(loaded.receipt()), registration_earliest_ns)?;
+    validate_fit_evidence_time(
+        fit_evidence_cut(loaded.receipt()).max(loaded.shift.as_ref().map(|s| s.decision_ns)),
+        registration_earliest_ns,
+    )?;
     let recalculated = loaded.to_json();
     let mismatch = |what| {
         Refusal::new(

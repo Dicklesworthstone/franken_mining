@@ -3,6 +3,7 @@
 
 use std::path::Path;
 
+use fmine_acctpack::stockpile::Shift;
 use fmine_core::anchor::SourceAnchor;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_plant::{
@@ -13,6 +14,7 @@ use fmine_plant::{
 use crate::{Envelope, json_string as quoted, worksheet_input};
 
 pub(crate) struct LoadedProduction {
+    pub(crate) shift: Option<Shift>,
     result: worksheet::WorksheetResult,
     grinding_text: String,
     grinding_source: SourceAnchor,
@@ -37,15 +39,22 @@ impl LoadedProduction {
             )
         };
         format!(
-            "{{\"schema\":\"fmine.plant-production-command.v1\",\"sources\":{{\"grinding\":{},\"recovery\":{}}},\"production\":{}}}",
+            "{{\"schema\":\"fmine.plant-production-command.v1\",\"sources\":{{\"grinding\":{},\"recovery\":{}}},\"production\":{}{}}}",
             source(&self.grinding_text, &self.grinding_source),
             source(&self.recovery_text, &self.recovery_source),
             self.result.to_json(),
+            self.shift
+                .as_ref()
+                .map_or_else(String::new, Shift::json_field),
         )
     }
 
     pub(crate) fn to_markdown(&self) -> String {
         self.result.to_markdown()
+            + &self
+                .shift
+                .as_ref()
+                .map_or_else(String::new, Shift::markdown)
     }
 }
 
@@ -95,8 +104,19 @@ pub(crate) fn from_snapshots(
             "plant production requires a complete declared recovery scenario population",
         )
     })?;
-    let result = worksheet::evaluate(&text, &source, grinding_result.receipt(), ensemble)?;
+    let mut shift = None;
+    let result = worksheet::evaluate_with_stockpile(
+        &text,
+        &source,
+        grinding_result.receipt(),
+        ensemble,
+        |rows, inputs, supply| {
+            shift = Some(Shift::for_supply(rows, inputs, supply)?);
+            Ok(())
+        },
+    )?;
     Ok(LoadedProduction {
+        shift,
         result,
         grinding_text,
         grinding_source,

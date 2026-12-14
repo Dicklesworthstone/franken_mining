@@ -713,6 +713,284 @@ fn production_admission_refuses_capacity_substitution_wrong_scope_and_mutated_op
 }
 
 #[test]
+fn stockpile_dispute_blocks_supply_cost_and_journal_without_rewriting_the_shift() {
+    // DESIGN. Two 100 dry t lots at 1 and 4 g/t, then a 100 t reclaim.
+    // From 125 wet t × 0.8 and 100 t on the belt, the closing mass is
+    // 100 dry t for every split. Retaining either entire lot gives 100 or
+    // 400 grams. Issuing 250 grams is one feasible intermediate split.
+    let mut shift = String::from(
+        r#"
+[[stockpile]]
+site = "synthetic-plant/v1"
+pile = "synthetic-shift-blend"
+element = "Au"
+from_ns = 10
+to_ns = 20
+decision_ns = 30
+receipt_ns = 12
+reclaim_ns = 15
+policy = "synthetic-tolerance-v1"
+tolerance_dry_t = "1"
+max_dispatch_offset_t = "1"
+opening_g_per_t = "1"
+receipt_g_per_t = "4"
+cutoff_g_per_t = "2"
+"#,
+    );
+    for (channel, boundary, root, from, to, wet, moisture) in [
+        (
+            "opening",
+            "synthetic-shift-blend",
+            "survey",
+            10,
+            10,
+            100,
+            "0",
+        ),
+        ("receipt", "receipt", "trucks", 10, 20, 125, "0.2"),
+        ("reclaim", "reclaim", "trucks", 10, 20, 125, "0.2"),
+        ("belt", "reclaim", "belt", 10, 20, 100, "0"),
+        (
+            "closing",
+            "synthetic-shift-blend",
+            "survey",
+            20,
+            20,
+            100,
+            "0",
+        ),
+    ] {
+        shift.push_str(&format!(
+            r#"
+[[reading]]
+id = "{channel}"
+channel = "{channel}"
+site = "synthetic-plant/v1"
+boundary = "{boundary}"
+roots = "{root}"
+from_ns = {from}
+to_ns = {to}
+collected_ns = {to}
+available_ns = 21
+recorded_ns = 21
+wet_t = "{wet}"
+moisture = "{moisture}"
+error_dry_t = "0"
+"#
+        ));
+    }
+    let stock = r#"schema = "fmine.stock-value.v1"
+site = "synthetic-plant/v1"
+element = "Au"
+currency = "USD"
+ownership = "project_total"
+start_ns = 10
+end_ns = 20
+[[opening]]
+id = "synthetic-shift-blend"
+class = "stockpile"
+dry_t = "100"
+water_t = "0"
+contained_kg = "0.1"
+opening_usd = "1000"
+[[movement]]
+id = "haul"
+route = "receipt"
+from = "pit"
+to = "synthetic-shift-blend"
+at_ns = 12
+dry_t = "100"
+water_t = "25"
+contained_kg = "0.4"
+receipt_usd = "2000"
+[[movement]]
+id = "feed"
+route = "issue"
+from = "synthetic-shift-blend"
+to = "mill"
+at_ns = 15
+dry_t = "100"
+water_t = "25"
+contained_kg = "0.25"
+"#;
+    let production = include_str!("../../../tests/plant/production_supply_limited.toml").replace(
+        "SYNTHETIC 100 dry metric tonnes of the named blend available before this scheduled shift in each state","NS-10");
+    let fixture = Fixture::with_sources(
+        "period-throughput",
+        "total-non-water-dry-matter/v1",
+        &format!("{production}{shift}"),
+        HOUR,
+    );
+    let saved = fs::read_to_string(fixture.root.join("production.toml")).unwrap();
+    let coupling = saved.strip_suffix(&shift).unwrap();
+    let journal = fs::read(fixture.root.join("journal")).unwrap();
+    let verify = || fixture.native_reader(&["verify-plant", "--forecast", "prediction"]);
+    let prior = verify();
+    let invoke = |is_plant: bool, evidence: &str, expected: i32| {
+        let prefix = if is_plant { coupling } else { stock };
+        fs::write(
+            fixture.root.join("candidate.toml"),
+            format!("{prefix}{evidence}"),
+        )
+        .unwrap();
+        let mut command = Process::new(binary());
+        if is_plant {
+            command.args([
+                "plant",
+                "production",
+                "--grinding",
+                "grinding.toml",
+                "--recovery",
+                "recovery.toml",
+            ]);
+        } else {
+            command.args(["metrics", "stock-value"]);
+        }
+        let out = command
+            .current_dir(&fixture.root)
+            .args(["--input", "candidate.toml", "--json"])
+            .output()
+            .unwrap();
+        assert_eq!(
+            out.status.code(),
+            Some(expected),
+            "{}",
+            String::from_utf8_lossy(&out.stdout)
+        );
+        parse(&out.stdout).unwrap()
+    };
+    let book = invoke(false, &shift, 0);
+    assert_eq!(
+        field(&book, &["payload", "closing_cost_minor"]).as_str(),
+        Some("15000000")
+    );
+    let report = |json: &Json| field(json, &["payload", "stockpile"]).clone();
+    let base = report(&book);
+    assert_eq!(base, report(&invoke(true, &shift, 0)));
+    assert_eq!(field(&base, &["closing_dry_t"]).as_str(), Some("100/1"));
+    assert_eq!(field(&base, &["evidence"]).as_str(), Some("assumed"));
+    for key in [
+        "dispatch_minus_survey_t",
+        "belt_minus_survey_t",
+        "dispatch_minus_belt_reclaim_t",
+    ] {
+        assert_eq!(field(&base, &[key]).as_str(), Some("0/1"));
+    }
+    assert_eq!(field(&base, &["routing_ambiguous"]).as_bool(), Some(true));
+    let witnesses = field(&base, &["margin_extrema"]).as_array().unwrap();
+    assert_eq!(
+        witnesses
+            .iter()
+            .map(|w| field(w, &["contained_g"]).as_str().unwrap())
+            .collect::<Vec<_>>(),
+        ["100/1", "400/1"]
+    );
+    let last = shift.rsplit_once("[[reading]]").unwrap().1;
+    let disputed = shift.replace(last, &last.replace("wet_t = \"100\"", "wet_t = \"103\""));
+    let missing = shift.replacen("moisture = \"0.2\"", "", 1);
+    let copied = shift.replace("roots = \"belt\"", "roots = \"belt,trucks\"");
+    let correlated = invoke(true, &copied, 3);
+    assert_eq!(
+        field(&correlated, &["refusal", "code"]).as_str(),
+        Some("FMINE-REF-104")
+    );
+    assert!(
+        field(&correlated, &["refusal", "what"])
+            .as_str()
+            .unwrap()
+            .contains("trucks")
+    );
+    let same_route = shift.replace("cutoff_g_per_t = \"2\"", "cutoff_g_per_t = \"0.9\"");
+    for plant in [false, true] {
+        let clear = report(&invoke(plant, &same_route, 0));
+        assert_eq!(field(&clear, &["routing_ambiguous"]).as_bool(), Some(false));
+    }
+    // A receipt after reclaim cannot supply the opening draw. The only
+    // remaining lot then grades 4 g/t, excluding the 1 g/t supply state.
+    let reversed = shift.replace("receipt_ns = 12", "receipt_ns = 17");
+    assert_eq!(
+        field(&invoke(true, &reversed, 3), &["refusal", "code"]).as_str(),
+        Some("FMINE-REF-101")
+    );
+    let mut case = None;
+    for plant in [false, true] {
+        let denied = invoke(plant, &disputed, 3);
+        assert_eq!(denied, invoke(plant, &disputed, 3));
+        assert_eq!(
+            field(&denied, &["refusal", "code"]).as_str(),
+            Some("FMINE-REF-101")
+        );
+        let why = field(&denied, &["refusal", "what"]).as_str().unwrap();
+        assert!(why.contains("INV-STOCK:") && why.contains("-3"), "{why}");
+        assert_eq!(case.get_or_insert_with(|| why.to_owned()), why);
+        assert_eq!(
+            field(&invoke(plant, &missing, 3), &["refusal", "code"]).as_str(),
+            Some("FMINE-REF-107")
+        );
+    }
+    fs::write(
+        fixture.root.join("production.toml"),
+        format!("{coupling}{disputed}"),
+    )
+    .unwrap();
+    let registration = fixture.command(
+        "register-plant",
+        &[
+            "--input",
+            "production.toml",
+            "--grinding",
+            "grinding.toml",
+            "--recovery",
+            "recovery.toml",
+            "--id",
+            "disputed",
+            "--target",
+            "period-throughput",
+            "--author-role",
+            "synthetic-model-role",
+            "--time-basis",
+            "utc-unix-ns",
+        ],
+    );
+    let refused = fixture.refuse(&registration, &NoClock);
+    assert_eq!(refused.refusal.unwrap().code, "FMINE-REF-101");
+    let clock = fixture.start - 20 * NS;
+    let future = shift.replace("decision_ns = 30", &format!("decision_ns = {clock}"));
+    fs::write(
+        fixture.root.join("production.toml"),
+        format!("{coupling}{future}"),
+    )
+    .unwrap();
+    let late = fixture.refuse(&registration, &Clock(clock));
+    assert_eq!(late.refusal.unwrap().code, "FMINE-REF-206");
+    let corrected = format!(
+        "{disputed}[[reading]]{}",
+        last.replace(
+            "id = \"closing\"",
+            "id = \"revision\"\nsupersedes = \"closing\""
+        )
+        .replace("_ns = 21", "_ns = 30")
+    );
+    let early = corrected.replace("decision_ns = 30", "decision_ns = 29");
+    invoke(true, &early, 3);
+    let revised = report(&invoke(true, &corrected, 0));
+    assert_eq!(revised, report(&invoke(false, &corrected, 0)));
+    assert_ne!(field(&base, &["digest"]), field(&revised, &["digest"]));
+    for key in [
+        "OpeningSurvey",
+        "DispatchReceipt",
+        "DispatchReclaim",
+        "BeltReclaim",
+        "ClosingSurvey",
+    ] {
+        let source = |report: &Json| field(report, &["reading_sha256", key]).clone();
+        assert_eq!(source(&base) == source(&revised), key != "ClosingSurvey");
+    }
+    assert_eq!(verify(), prior);
+    assert_eq!(fs::read(fixture.root.join("journal")).unwrap(), journal);
+}
+
+#[test]
 fn elapsed_period_throughput_forecasts_and_scores_the_same_feed_basis() {
     let production = include_str!("../../../tests/plant/production_supply_limited.toml");
     let mut fixture = Fixture::with_sources(

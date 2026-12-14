@@ -14,7 +14,7 @@ use fmine_units::{Currency, ExactQty, Money, UnitsError};
 pub mod heap;
 mod reclaim;
 
-pub use reclaim::{ReclaimEstimate, ReclaimRecovery};
+pub use reclaim::{ReclaimEstimate, ReclaimRecovery, stockpile};
 
 pub const TERMS_METRIC: &str = "bullion.stock_valuation_terms/1";
 pub const OUTPUT_METRIC: &str = "bullion.stock_valuation/1";

@@ -6,7 +6,9 @@ use std::path::{Path, PathBuf};
 
 use fmine_acctpack::{
     NrvCheck, NrvRecovery, NrvTerms, PriceBasis, ReclaimRecovery, SaleableMetal, StockValuation,
-    ValuationTerms, value_stocks,
+    ValuationTerms,
+    stockpile::{Fields, Shift},
+    value_stocks,
 };
 use fmine_calib::record::format_utc;
 use fmine_claim::{
@@ -14,10 +16,9 @@ use fmine_claim::{
 };
 use fmine_core::{anchor::SourceAnchor, hash::sha256};
 use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState, Refusal, RefusalCode};
-use fmine_flow::balance::ExtensiveQuantities;
 use fmine_metalacct::{AccountOpening, Movement, Route, StockBasis, StockClass, StockInput};
 use fmine_recon::stockpile::{MetallurgicalStateRequest, SulfurDegradationCard};
-use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
+use fmine_registry::toml_subset::parse_subset;
 use fmine_time::NS_PER_SEC;
 use fmine_units::{Currency, ExactQty, Money, Qty};
 
@@ -31,6 +32,7 @@ const SCALE: ExactQty = ExactQty::from_integer(Money::SCALE);
 const MAX_RECLAIM_OPTIONS: usize = 32;
 pub(crate) const ROBOT_DOCS_JSON: &str = concat!(
     r#"{"schema":"fmine.stock-value.v1","command":"metrics stock-value --input <worksheet.toml>","input":"One UTF-8 TOML worksheet up to 1 MiB. One declared element and USD. UTC Unix nanoseconds are integer timestamps. Quantities, USD and fractions are quoted exact decimals.","fields":["schema","site","element","currency","start_ns","end_ns","ownership"],"ownership":"project_total or attributable with explicit interest fraction; all quantities and costs already use this basis","opening":["id","class","dry_t","water_t","contained_kg","opening_usd"],"movement":["id","route","from","to","at_ns","dry_t","water_t","contained_kg"],"routes":"receipt, transfer or issue; only receipt requires receipt_usd. Preserve posting order for ties.","#,
+    r#""stockpile_check":"Optional NS-10 project-total close. Append one stockpile and its reading rows, as specified in fmine-cli/CONTRACT.md. Conflicts withhold costing and return one investigation key.","#,
     r#""valuation":["account","policy_revision","price_basis","price_usd_per_kg","completion_usd","selling_usd","recovery"],"price_basis":"expected_selling or policy_long_term_stockpile","declared_recovery":["recoverable_kg"],"scheduled_recovery":["reclaim_at_ns","card_id","ore_type","stot_pct_mean","stot_pct_sd","sulfide_s_pct_mean","corg_pct_mean","exposure_days","oxidation_rate_per_day","l1_max_stot_pct","l2_max_stot_pct","recovery_l1","recovery_l2","recovery_l3","oxidation_penalty_per_unit"],"#,
     r#""reclaim_option":{"fields":["id","account","reclaim_at_ns"],"rules":"Up to 32 separate options with unique IDs and unique instants per account, each differing from its scheduled baseline. Each option varies that account's time against the same close, card, prices and costs. A date that precedes the close, exceeds the card domain or fails exact valuation or comparison returns status refused without values. Check status on each row."},"output":"Exact amounts with 10,000 minor units per USD, whole custody close before costing, optional NRV, outward-rounded reclaim bounds and carrying-cost coverage, source hash and claim IDs","carrying_cost_coverage":["covers_carrying_cost","below_carrying_cost","coverage_uncertain"],"example":"tests/stocks/reclaim_value.toml"}"#,
 );
@@ -52,102 +54,6 @@ pub(crate) fn parse(words: &[String]) -> Result<PathBuf, String> {
 
 fn invalid(what: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::UndeclaredUnitBasisOrTz107, what)
-}
-
-struct Fields<'a> {
-    label: String,
-    entries: BTreeMap<&'a str, &'a TomlValue>,
-}
-
-impl<'a> Fields<'a> {
-    fn new(label: String, entries: &'a [TomlField]) -> Self {
-        Self {
-            label,
-            entries: entries
-                .iter()
-                .map(|field| (field.key.as_str(), &field.value))
-                .collect(),
-        }
-    }
-
-    fn bad_field(&self, key: &str, expected: &str) -> Refusal {
-        invalid(format!("{} requires {key} as {expected}", self.label))
-    }
-
-    fn text(&mut self, key: &str) -> Result<&'a str, Refusal> {
-        match self.entries.remove(key) {
-            Some(TomlValue::Str(text))
-                if !text.is_empty()
-                    && text.trim() == text
-                    && !text.chars().any(char::is_control) =>
-            {
-                Ok(text)
-            }
-            _ => Err(self.bad_field(key, "a nonblank quoted string")),
-        }
-    }
-
-    fn instant(&mut self, key: &str) -> Result<i64, Refusal> {
-        match self.entries.remove(key) {
-            Some(TomlValue::Int(ns)) => Ok(*ns),
-            _ => Err(self.bad_field(key, "an integer UTC Unix nanosecond")),
-        }
-    }
-
-    fn quantity(&mut self, key: &str) -> Result<ExactQty, Refusal> {
-        ExactQty::from_decimal_str(self.text(key)?)
-            .map_err(|_| self.bad_field(key, "an exact decimal"))
-    }
-
-    fn model_input(&mut self, key: &str, maximum: Option<i128>) -> Result<ExactQty, Refusal> {
-        let exact = self.quantity(key)?;
-        let projected = exact.to_f64();
-        if !projected.is_finite() || exact.signum() < 0 || (exact.signum() != 0 && projected == 0.0)
-        {
-            return Err(self.bad_field(key, "a representable model parameter"));
-        }
-        if let Some(maximum) = maximum {
-            let order = exact
-                .checked_cmp(ExactQty::from_integer(maximum))
-                .map_err(|_| self.bad_field(key, "a model parameter within numeric range"))?;
-            if order.is_gt() {
-                return Err(
-                    self.bad_field(key, "a model parameter inside its exact physical bounds")
-                );
-            }
-        }
-        Ok(exact)
-    }
-
-    fn money(&mut self, key: &str) -> Result<Money, Refusal> {
-        let minor = self
-            .quantity(key)?
-            .checked_mul(SCALE)
-            .map_err(|_| self.bad_field(key, "a representable USD amount"))?;
-        if minor.den() != 1 || minor.signum() < 0 {
-            return Err(self.bad_field(key, "nonnegative USD in exact 0.0001 units"));
-        }
-        Ok(Money::from_minor(Currency::USD, minor.num()))
-    }
-
-    fn masses(&mut self, element: &str) -> Result<ExtensiveQuantities, Refusal> {
-        ExtensiveQuantities::new(
-            self.quantity("dry_t")?,
-            self.quantity("water_t")?,
-            BTreeMap::from([(element.into(), self.quantity("contained_kg")?)]),
-        )
-        .map_err(|error| error.to_refusal())
-    }
-
-    fn finish(self) -> Result<(), Refusal> {
-        if let Some(key) = self.entries.keys().next() {
-            return Err(invalid(format!(
-                "{} has unsupported field {key}",
-                self.label
-            )));
-        }
-        Ok(())
-    }
 }
 
 fn stock_class(value: &str) -> Result<StockClass, Refusal> {
@@ -234,6 +140,7 @@ fn bound<T>(metric: &str, value: T, tag: &str, source: SourceAnchor, coverage: &
 
 #[derive(Debug)]
 struct WorksheetValuation {
+    shift: Option<Shift>,
     element: String,
     claim: Claim<StockValuation>,
     reclaim_options: Vec<ReclaimOptionResult>,
@@ -426,7 +333,13 @@ fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetValuation, Ref
     let mut receipt_costs = BTreeMap::new();
     let mut nrv_by_account = BTreeMap::new();
     let mut reclaim_options = Vec::new();
-    for section in &doc.rows {
+    let split = doc
+        .rows
+        .iter()
+        .position(|r| r.table == "stockpile")
+        .unwrap_or(doc.rows.len());
+    let (terms_rows, shift_rows) = doc.rows.split_at(split);
+    for section in terms_rows {
         let mut row = Fields::new(
             format!("{} line {}", section.table, section.line),
             &section.fields,
@@ -518,6 +431,11 @@ fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetValuation, Ref
         }
         row.finish()?;
     }
+    let shift = if shift_rows.is_empty() {
+        None
+    } else {
+        Some(Shift::for_stock(shift_rows, &stock, element)?)
+    };
     let tag = stock.canonical_tag();
     let stock = bound(
         fmine_metalacct::INPUT_METRIC,
@@ -551,6 +469,7 @@ fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetValuation, Ref
         source,
     )?;
     Ok(WorksheetValuation {
+        shift,
         element: element.into(),
         claim,
         reclaim_options,
@@ -771,7 +690,11 @@ fn render(worksheet: &WorksheetValuation, source: &SourceAnchor, source_bytes: u
             exact_json(account.carrying_minor)
         ));
     }
-    let options = render_reclaim_options(&worksheet.reclaim_options, &mut markdown);
+    let mut options = render_reclaim_options(&worksheet.reclaim_options, &mut markdown);
+    if let Some(shift) = &worksheet.shift {
+        options.push_str(&shift.json_field());
+        markdown.push_str(&shift.markdown());
+    }
     let _ = writeln!(
         &mut markdown,
         "\nClosing cost is USD {}. Issued cost is USD {}.\n\nSource SHA-256 `{}`.\n\n{BOUNDARY}",

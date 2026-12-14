@@ -7,7 +7,7 @@ use fmine_numerics::exact_feas::{LinearMaximumError, maximize_nonnegative};
 
 /// DESIGN. Grades are conditional inputs, not inferred from the survey.
 /// Positive offset means both dispatch totals read high by the same dry tonnes.
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TwoLots {
     pub source: SourceAnchor,
     pub receipt_ns: i64,
