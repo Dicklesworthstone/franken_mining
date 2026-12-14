@@ -187,7 +187,7 @@ class CapitalStabilityScenarios(unittest.TestCase):
             observation = information["observations"][state] if information["information_candidate"] in initial else None
             return candidate in initial or candidate in dict(branches)[observation]
 
-        empty = definite = possible = 0
+        empty = tied = definite = possible = 0
         for index, replicate in enumerate(result["replicates"]):
             self.assertEqual(replicate["index"], index)
             counts = replicate["state_counts"]
@@ -199,6 +199,7 @@ class CapitalStabilityScenarios(unittest.TestCase):
             self.assertEqual(replicate["feasible_winners"], sorted(winners), (index, counts))
             self.assertEqual(replicate["risk_feasible_alternatives"], len(admitted))
             empty += not winners
+            tied += len(winners) > 1
             definite += bool(winners and nominal and not winners & nominal)
             possible += bool(nominal and winners - nominal)
             for name in admitted:
@@ -210,6 +211,16 @@ class CapitalStabilityScenarios(unittest.TestCase):
                 bounds[0] += bool(membership) and all(membership)
                 bounds[1] += any(membership)
         self.assertEqual(result["no_feasible_replicates"], empty)
+        self.assertEqual(result["tied_replicates"], tied)
+        self.assertEqual(result["resampling_unit"], "complete_joint_state")
+        review = report["selection_review"]
+        self.assertEqual(review["qualified"], bool(nominal) and empty < replications)
+        if review["qualified"]:
+            self.assertEqual(review["scope"], "nominal_selection_only")
+            self.assertEqual(review["problem_tag"], result["problem_tag"])
+        else:
+            self.assertEqual(review["scope"], "descriptive_only")
+            self.assertEqual(review["code"], "FMINE-REF-201")
         for field, count in (("definite_flip_frequency", definite), ("possible_flip_frequency", possible)):
             self.assertEqual(None if result[field] is None else F(result[field]),
                              F(count, replications) if nominal else None)
@@ -231,6 +242,8 @@ class CapitalStabilityScenarios(unittest.TestCase):
             row = candidates[key]
             self.assertEqual(row["certain_replicates"], lower)
             self.assertEqual(row["possible_replicates"], upper)
+            self.assertEqual(row["replicate_denominator"], replications)
+            self.assertEqual(row["ambiguous_replicates"], upper - lower)
             self.assertEqual(F(row["frequency_lower"]), F(lower, replications))
             self.assertEqual(F(row["frequency_upper"]), F(upper, replications))
 

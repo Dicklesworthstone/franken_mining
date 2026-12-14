@@ -102,6 +102,11 @@ impl EvaluatedRecourseProgram {
             ratio(baseline.policy.tail_mass),
             limit.map_or_else(|| "unbounded".into(), |v| value(Some(v), per_share)),
         );
+        let _ = writeln!(
+            out,
+            "\n{}",
+            crate::render::selection_note(self.decision_stability())
+        );
         let secondary_limits = baseline
             .entity_valuations
             .iter()
@@ -255,19 +260,19 @@ impl EvaluatedRecourseProgram {
             }
         }
         if let Some(stability) = &summary.selection_stability {
-            let fragile: Vec<_> = stability
-                .alternatives
-                .iter()
-                .filter(|row| row.fragile)
-                .map(|row| row.alternative_id.clone())
-                .collect();
+            super::stability_brief(&mut out, "adaptive policies", stability, |ids| {
+                listed(ids, ", ", "none")
+            });
+        }
+        if let Some(stability) = &baseline.selection_stability {
             let _ = writeln!(
                 out,
-                "\n**Conditional resampling**\n\n{} of {} replicates had no feasible policy. Nominal co-winners below 4/5 selection frequency {}.",
-                stability.no_feasible_replicates,
-                stability.design.replicates,
-                listed(&fragile, ", ", "none")
+                "\n**Precommitted comparison** {}",
+                crate::render::selection_note(self.static_program().decision_stability())
             );
+            super::stability_brief(&mut out, "precommitted choices", stability, |ids| {
+                names(baseline, ids)
+            });
         }
         let _ = writeln!(
             out,
@@ -296,6 +301,39 @@ mod tests {
             EvaluatedModel::Recourse(program) => program,
             other => panic!("expected staged program, got {}", other.mode()),
         }
+    }
+
+    #[test]
+    fn policy_and_precommitment_keep_separate_selection_laws() {
+        let design = include_str!("../../../../../tests/capital/selection_stability.toml")
+            .split_once("[[selection_stability]]")
+            .unwrap()
+            .1
+            .split_once("[[uu]]")
+            .unwrap()
+            .0;
+        let program = report(&format!("{CASE}\n[[selection_stability]]{design}"));
+        let adaptive = program.decision_stability().unwrap();
+        let baseline = program.static_program().decision_stability().unwrap();
+        assert_ne!(adaptive.problem_tag, baseline.problem_tag);
+        assert_eq!(
+            adaptive.nominal_winners,
+            report(CASE).summary().feasible_winners
+        );
+        let brief = program.to_brief().unwrap();
+        for s in [adaptive, baseline] {
+            assert!(brief.contains(&s.problem_tag));
+            assert_eq!(s.replicates.len(), 200);
+        }
+        for scope in [
+            "initial | —",
+            r"realized\_state | cleared",
+            r"realized\_state | pending",
+            "static | —",
+        ] {
+            assert_eq!(brief.matches(scope).count(), 2, "{scope}");
+        }
+        assert_eq!(program.to_json().matches("\"qualified\":true").count(), 2);
     }
 
     #[test]

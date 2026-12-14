@@ -652,6 +652,8 @@ fn static_equity_brief_reports_the_primary_actual_share_objective() {
     let brief = String::from_utf8(run("--brief")).expect("equity brief");
     for expected in [
         "# Static equity capital brief",
+        "**Descriptive only.**",
+        "selection frequency unavailable",
         "Expected ΔNAV per actual share of Invented parent company (Invented ordinary shares).",
         "| All nominal tail caps | issue + project | 1/2 USD/share |",
         "**Invented parent company** Inclusive cap **1/4 USD/share**.",
@@ -693,6 +695,7 @@ fn kpi_brief_shows_the_first_value_gain_and_matches_the_full_comparison() {
     for expected in [
         "| Original eligibility | growth | 100 USD |",
         "| All declared KPI limits | efficient | 80 USD |",
+        "selection frequency unavailable under KPI constraints",
         "**Expected value given up** 20 USD.",
         "inclusive cap of **3/2 USD/oz_t_au**",
         "**First higher-value limit** 2 USD/oz_t_au. Co-winners: growth. Expected value 100 USD.",
@@ -736,12 +739,23 @@ fn actual_capital_brief_names_the_current_choice_and_next_exact_limit() {
     for name in ["gb30", "production_investments"] {
         let report = parse(run(name, "--json").as_bytes()).expect("comparison JSON");
         let payload = report.get("payload").expect("payload");
+        let review = payload
+            .get("program")
+            .and_then(|p| p.get("selection_review"))
+            .expect("selection review");
+        assert_eq!(review.get("qualified"), Some(&Json::Bool(false)));
+        assert_eq!(
+            review.get("code").and_then(Json::as_str),
+            Some("FMINE-REF-201")
+        );
         let digest = payload
             .get("program")
             .and_then(|p| p.get("digest"))
             .and_then(Json::as_str)
             .expect("program digest");
         let brief = run(name, "--brief");
+        assert!(brief.contains("**Descriptive only.**"));
+        assert!(!brief.contains("Candidate inclusion bounds"));
         assert!(brief.contains(digest), "{name}");
         if name == "production_investments" {
             assert!(
@@ -757,7 +771,21 @@ fn actual_capital_brief_names_the_current_choice_and_next_exact_limit() {
     }
     let stress = run("wasserstein", "--brief");
     assert!(stress.contains("scenario-weight stress") && stress.contains("every stressed law"));
-    assert!(run("selection_stability", "--brief").contains("Conditional resampling"));
+    let brief = run("selection_stability", "--brief");
+    for text in [
+        "Conditional resampling",
+        "weighted_multinomial uses 5 complete joint states per replicate with seed 229",
+        "**expansion** selected in ",
+        "of 200 replicates",
+        "Runner-up steady",
+        "| expansion | static | — |",
+        "0 had tied winners",
+        "do not establish calibrated odds",
+    ] {
+        assert!(brief.contains(text), "missing {text}\n{brief}");
+    }
+    assert!(!brief.contains("Descriptive only"));
+    assert!(!brief.contains("Every resample"));
 }
 
 #[test]

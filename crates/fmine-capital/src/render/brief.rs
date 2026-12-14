@@ -13,6 +13,45 @@ use crate::{
 
 mod recourse;
 
+fn stability_brief(
+    out: &mut String,
+    heading: &str,
+    s: &crate::stability::SelectionStabilitySummary,
+    choices: impl Fn(&[String]) -> String,
+) {
+    let frequency = |f: Option<Rat>| f.map_or_else(|| "unavailable".into(), ratio);
+    let design = &s.design;
+    let _ = writeln!(
+        out,
+        "\n## Conditional resampling of {heading}\n\n{} uses {} complete joint states per replicate with seed {}. Sampling basis {}. These frequencies depend on the declared law and do not establish calibrated odds of optimality.\n\n{} of {} replicates had no feasible choice and remain in the denominator. Runner-up {}. Frequency of a choice outside the nominal winners, definite {} and possible {}.",
+        md(&design.method),
+        design.draws_per_replicate,
+        design.seed,
+        md(&design.sampling_basis),
+        s.no_feasible_replicates,
+        design.replicates,
+        choices(&s.nominal_runner_up),
+        frequency(s.definite_flip_frequency),
+        frequency(s.possible_flip_frequency)
+    );
+    for row in s.alternatives.iter().filter(|row| row.nominal_winner) {
+        let _ = writeln!(
+            out,
+            "\n**{}** selected in {} of {} replicates ({}){}.",
+            choices(std::slice::from_ref(&row.alternative_id)),
+            row.co_winner_replicates,
+            design.replicates,
+            ratio(row.selection_frequency),
+            if row.fragile {
+                ", **fragile** below 4/5"
+            } else {
+                ""
+            },
+        );
+    }
+    s.write_candidate_frequencies(out);
+}
+
 struct TailStep<'a> {
     limit: Rat,
     mean: Rat,
@@ -235,6 +274,11 @@ fn equity_brief(program: &EvaluatedProgram, primary: &EquityBasis) -> Result<Str
     );
     let _ = writeln!(
         out,
+        "\n{}",
+        super::selection_note(program.decision_stability())
+    );
+    let _ = writeln!(
+        out,
         "\n## Nominal tail limits by entity\n\nTail loss averages signed losses over the worst {} of declared scenario mass. Each step varies one cap subject to the other caps and structural constraints.",
         ratio(summary.policy.tail_mass),
     );
@@ -275,8 +319,13 @@ fn equity_brief(program: &EvaluatedProgram, primary: &EquityBasis) -> Result<Str
             out.push_str("  No higher primary value from loosening this cap alone.\n");
         }
     }
-    if summary.robustness.is_some() || summary.selection_stability.is_some() {
-        out.push_str("\nThe full comparison includes the declared scenario-weight stress or resampling results.\n");
+    if summary.robustness.is_some() {
+        out.push_str(
+            "\nThe full comparison includes the declared scenario-weight stress results.\n",
+        );
+    }
+    if let Some(s) = &summary.selection_stability {
+        stability_brief(&mut out, "equity choices", s, |ids| names(summary, ids));
     }
     let _ = writeln!(
         out,
@@ -316,6 +365,11 @@ impl EvaluatedKpiProgram {
             names(original, &result.constrained_winners),
             value(result.constrained_objective),
             value(result.opportunity_cost),
+        );
+        let _ = writeln!(
+            out,
+            "\n{}",
+            super::selection_note(self.decision_stability())
         );
         out.push_str("\n## Decision thresholds\n\nEach step varies one limit subject to every other declared constraint.\n");
         // Evaluation builds both in the same canonical constraint order.
@@ -420,6 +474,11 @@ impl EvaluatedProgram {
             ratio(s.policy.tail_mass),
             limit.map_or_else(|| "unbounded".into(), usd)
         );
+        let _ = writeln!(
+            out,
+            "\n{}",
+            super::selection_note(self.decision_stability())
+        );
         if let Some(limit) = limit {
             if let Some(cost) = s.expected_value_cost_of_risk_limit {
                 let _ = writeln!(
@@ -509,19 +568,7 @@ impl EvaluatedProgram {
             }
         }
         if let Some(stability) = &s.selection_stability {
-            let fragile = stability
-                .alternatives
-                .iter()
-                .filter(|row| row.fragile)
-                .map(|row| row.alternative_id.clone())
-                .collect::<Vec<_>>();
-            let _ = writeln!(
-                out,
-                "\n**Conditional resampling**\n\n{} of {} replicates had no feasible package. Nominal co-winners below 4/5 selection frequency {}.",
-                stability.no_feasible_replicates,
-                stability.design.replicates,
-                names(s, &fragile)
-            );
+            stability_brief(&mut out, "static choices", stability, |ids| names(s, ids));
         }
         let _ = writeln!(
             out,
@@ -541,6 +588,48 @@ mod tests {
     use fmine_core::{anchor::SourceAnchor, hash::sha256};
 
     const GB30: &str = include_str!("../../../../tests/capital/gb30.toml");
+    const STABILITY: &str = include_str!("../../../../tests/capital/selection_stability.toml");
+
+    #[test]
+    fn only_rankable_resampling_qualifies_the_original_choice() {
+        let (model, design) = STABILITY.split_once("[[selection_stability]]").unwrap();
+        let (_, uu) = design.split_once("[[uu]]").unwrap();
+        let original = program(&format!("{model}[[uu]]{uu}"));
+        assert_eq!(
+            original.decision_stability().unwrap_err().code,
+            "FMINE-REF-201"
+        );
+        assert!(
+            original
+                .to_brief()
+                .unwrap()
+                .contains("Declare [[selection_stability]]")
+        );
+        assert!(
+            original
+                .to_json()
+                .contains("\"scope\":\"descriptive_only\"")
+        );
+        let ranked = program(STABILITY);
+        let result = ranked.decision_stability().unwrap();
+        assert_eq!(original.summary().feasible_winners, result.nominal_winners);
+        assert_eq!(ranked.summary().choices, original.summary().choices);
+        let brief = ranked.to_brief().unwrap();
+        assert!(brief.contains(&result.problem_tag));
+        assert!(brief.contains("Runner-up steady"));
+        assert!(brief.contains("**fragile** below 4/5"));
+        assert!(ranked.to_json().contains("\"qualified\":true"));
+        let rejected =
+            program(&STABILITY.replace("max_tail_loss = \"5\"", "max_tail_loss = \"-1000\""));
+        let refusal = rejected.decision_stability().unwrap_err();
+        assert_eq!(refusal.code, "FMINE-REF-201");
+        assert!(refusal.what.contains("no resample has a feasible choice"));
+        assert!(rejected.to_json().contains("\"qualified\":false"));
+        let brief = rejected.to_brief().unwrap();
+        assert!(brief.contains("Descriptive only"));
+        assert!(brief.contains("200 of 200 replicates had no feasible choice"));
+        assert!(brief.contains("definite unavailable and possible unavailable"));
+    }
 
     fn program(text: &str) -> EvaluatedProgram {
         let anchor = SourceAnchor::new(

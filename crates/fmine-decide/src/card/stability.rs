@@ -243,6 +243,8 @@ pub struct SelectionReplicate {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SelectionStabilitySummary {
+    /// Canonical law, constraints, eligible choices and selection masks actually resampled.
+    pub problem_tag: String,
     pub design: SelectionStabilityDesign,
     pub state_ids: Vec<String>,
     pub objective_unit: String,
@@ -311,11 +313,9 @@ fn validate(problem: &SelectionStabilityProblem) -> Result<()> {
         || !(1..=8).contains(&problem.candidate_ids.len())
         || problem.tail_mass.signum() <= 0
         || compare(problem.tail_mass, ONE).is_gt()
-        || problem.scopes.is_empty()
-        || problem.scopes.len() > states + 1
     {
         return Err(bad(
-            "selection stability requires explicit objective units, candidates, tail mass and bounded selection scopes",
+            "selection stability requires explicit objective units, candidates and tail mass",
         ));
     }
     let ordered = |ids: Vec<&str>| {
@@ -347,18 +347,25 @@ fn validate(problem: &SelectionStabilityProblem) -> Result<()> {
     if total != ONE {
         return Err(bad("selection stability weights must sum exactly to one"));
     }
-    let mut scopes = BTreeSet::new();
-    for scope in &problem.scopes {
-        let valid = match (scope.scope.as_str(), scope.state_id.as_deref()) {
-            ("static" | "initial", None) => true,
-            ("realized_state", Some(id)) => problem.states.iter().any(|(state, _)| state == id),
-            _ => false,
-        };
-        if !valid || !scopes.insert((&scope.scope, &scope.state_id)) {
-            return Err(bad(
-                "selection scope is duplicated or lacks a declared state",
-            ));
+    // DESIGN (bd-cp01). Selection mask positions must refer to the same
+    // complete joint states as the payoffs, including zero-count states.
+    let Some((first, paths)) = problem.scopes.split_first() else {
+        return Err(bad("selection scope is missing"));
+    };
+    let aligned = match first.scope.as_str() {
+        "static" => paths.is_empty(),
+        "initial" => {
+            paths.len() == states
+                && paths.iter().zip(&problem.states).all(|(path, (id, _))| {
+                    path.scope == "realized_state" && path.state_id.as_ref() == Some(id)
+                })
         }
+        _ => false,
+    };
+    if first.state_id.is_some() || !aligned {
+        return Err(bad(
+            "use one static scope or an initial scope followed by every realized state in canonical order",
+        ));
     }
     let mask_limit = 1_u16 << problem.candidate_ids.len();
     for row in &problem.alternatives {
@@ -445,11 +452,8 @@ pub fn evaluate(
 ) -> Result<Claim<SelectionStabilitySummary>> {
     let problem = &inputs.value;
     validate(problem)?;
-    super::admit(
-        inputs,
-        &problem.canonical_tag(),
-        AdditivityClass::NonAdditive,
-    )?;
+    let problem_tag = problem.canonical_tag();
+    super::admit(inputs, &problem_tag, AdditivityClass::NonAdditive)?;
     let counts = sample_counts(
         &problem
             .states
@@ -607,6 +611,7 @@ pub fn evaluate(
         row.frequency_upper = frequency(row.possible_replicates)?;
     }
     let summary = SelectionStabilitySummary {
+        problem_tag,
         design: problem.design.clone(),
         state_ids: problem.states.iter().map(|(id, _)| id.clone()).collect(),
         objective_unit: problem.objective_unit.clone(),
@@ -626,7 +631,7 @@ pub fn evaluate(
     let mut binding = Encoder::new_frame(*b"STBR", 1);
     binding.put_str(&super::render::claim_json(
         inputs,
-        &super::render::js(&problem.canonical_tag()),
+        &super::render::js(&summary.problem_tag),
     ));
     binding.put_str(&summary.to_json());
     binding.put_str(NO_CLAIM);

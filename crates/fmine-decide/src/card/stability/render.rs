@@ -21,6 +21,16 @@ impl SelectionStabilityDesign {
 }
 
 impl SelectionStabilitySummary {
+    /// Replicates with several exact winners, regardless of whether they
+    /// disagree about any particular candidate.
+    #[must_use]
+    pub fn tied_replicates(&self) -> usize {
+        self.replicates
+            .iter()
+            .filter(|r| r.feasible_winners.len() > 1)
+            .count()
+    }
+
     #[must_use]
     pub fn to_json(&self) -> String {
         let alternatives = self.alternatives.iter().map(|row| format!(
@@ -29,9 +39,11 @@ impl SelectionStabilitySummary {
             row.risk_feasible_replicates, row.co_winner_replicates, rq(row.selection_frequency), row.fragile
         )).collect::<Vec<_>>().join(",");
         let candidates = self.candidate_frequencies.iter().map(|row| format!(
-            "{{\"candidate_id\":{},\"scope\":{},\"state_id\":{},\"certain_replicates\":{},\"possible_replicates\":{},\"frequency_lower\":{},\"frequency_upper\":{}}}",
+            "{{\"candidate_id\":{},\"scope\":{},\"state_id\":{},\"certain_replicates\":{},\"possible_replicates\":{},\"replicate_denominator\":{},\"ambiguous_replicates\":{},\"frequency_lower\":{},\"frequency_upper\":{}}}",
             js(&row.candidate_id), js(&row.scope), row.state_id.as_deref().map_or_else(|| "null".into(), js),
-            row.certain_replicates, row.possible_replicates, rq(row.frequency_lower), rq(row.frequency_upper)
+            row.certain_replicates, row.possible_replicates, self.design.replicates,
+            i64::from(row.possible_replicates) - i64::from(row.certain_replicates),
+            rq(row.frequency_lower), rq(row.frequency_upper)
         )).collect::<Vec<_>>().join(",");
         let replicates = self.replicates.iter().map(|row| format!(
             "{{\"index\":{},\"state_counts\":[{}],\"feasible_winners\":{},\"risk_feasible_alternatives\":{}}}",
@@ -39,8 +51,10 @@ impl SelectionStabilitySummary {
             ids(&row.feasible_winners), row.risk_feasible_alternatives
         )).collect::<Vec<_>>().join(",");
         format!(
-            "{{\"design\":{},\"state_ids\":{},\"objective_unit\":{},\"nominal_winners\":{},\"nominal_runner_up\":{},\"no_feasible_replicates\":{},\"definite_flip_frequency\":{},\"possible_flip_frequency\":{},\"alternatives\":[{alternatives}],\"candidate_frequencies\":[{candidates}],\"replicates\":[{replicates}],\"fragile_threshold\":\"4/5\",\"structural_feasibility\":\"fixed_over_complete_original_support\",\"tie_rule\":\"all_exact_co_winners_retained\",\"flip_event\":\"choice_outside_nominal_co_winner_set\",\"frequency_interpretation\":\"conditional_on_declared_law_not_calibrated_probability_of_optimality\"}}",
+            "{{\"design\":{},\"problem_tag\":{},\"resampling_unit\":\"complete_joint_state\",\"tied_replicates\":{},\"state_ids\":{},\"objective_unit\":{},\"nominal_winners\":{},\"nominal_runner_up\":{},\"no_feasible_replicates\":{},\"definite_flip_frequency\":{},\"possible_flip_frequency\":{},\"alternatives\":[{alternatives}],\"candidate_frequencies\":[{candidates}],\"replicates\":[{replicates}],\"fragile_threshold\":\"4/5\",\"structural_feasibility\":\"fixed_over_complete_original_support\",\"tie_rule\":\"all_exact_co_winners_retained\",\"flip_event\":\"choice_outside_nominal_co_winner_set\",\"frequency_interpretation\":\"conditional_on_declared_law_not_calibrated_probability_of_optimality\"}}",
             self.design.to_json(),
+            js(&self.problem_tag),
+            self.tied_replicates(),
             ids(&self.state_ids),
             js(&self.objective_unit),
             ids(&self.nominal_winners),
@@ -102,20 +116,7 @@ impl SelectionStabilitySummary {
                 }
             );
         }
-        out.push_str("\n### Candidate inclusion bounds\n\nThe lower count requires inclusion in every co-winner; the upper count requires inclusion in any co-winner. Realized-state rows describe the complete policy's decision on that path, including unsampled paths; they are not state-occurrence probabilities.\n\n| Candidate | Decision scope | State | Certain replicates | Possible replicates | Frequency lower | Frequency upper |\n|---|---|---|---:|---:|---:|---:|\n");
-        for row in &self.candidate_frequencies {
-            let _ = writeln!(
-                out,
-                "| {} | {} | {} | {} | {} | {} | {} |",
-                md(&row.candidate_id),
-                md(&row.scope),
-                row.state_id.as_deref().map_or_else(|| "—".into(), md),
-                row.certain_replicates,
-                row.possible_replicates,
-                ratio(row.frequency_lower),
-                ratio(row.frequency_upper)
-            );
-        }
+        self.write_candidate_frequencies(&mut out);
         let _ = write!(
             out,
             "\n### Every resample\n\nState-count order: {}.\n\n| Replicate | Counts | Risk-feasible alternatives | Co-winners |\n|---:|---|---:|---|\n",
@@ -138,5 +139,30 @@ impl SelectionStabilitySummary {
             );
         }
         out
+    }
+
+    /// Render the same inclusion bounds in the full comparison and the meeting brief.
+    pub fn write_candidate_frequencies(&self, out: &mut String) {
+        out.push_str("\n### Candidate inclusion bounds\n\nCertain counts require inclusion in every co-winner. Possible counts require inclusion in any co-winner. Realized-state rows describe policy decisions even on unsampled paths.\n\n| Candidate | Decision scope | State | Certain replicates | Possible replicates | Frequency lower | Frequency upper |\n|---|---|---|---:|---:|---:|---:|\n");
+        for row in &self.candidate_frequencies {
+            let _ = writeln!(
+                out,
+                "| {} | {} | {} | {} | {} | {} | {} |",
+                md(&row.candidate_id),
+                md(&row.scope),
+                row.state_id.as_deref().map_or_else(|| "—".into(), md),
+                row.certain_replicates,
+                row.possible_replicates,
+                ratio(row.frequency_lower),
+                ratio(row.frequency_upper)
+            );
+        }
+        let _ = writeln!(
+            out,
+            "\nAll counts use {} replicates. {} had tied winners. The gap between possible and certain counts measures ties that change this candidate's inclusion.\n\nResampled problem {}.",
+            self.design.replicates,
+            self.tied_replicates(),
+            md(&self.problem_tag)
+        );
     }
 }

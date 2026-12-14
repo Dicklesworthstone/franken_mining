@@ -70,8 +70,9 @@ impl EvaluatedKpiProgram {
     pub fn to_json(&self) -> String {
         let summary = summary_json(self.summary());
         format!(
-            "{{\"schema\":\"fmine.capital-kpi.v1\",\"digest\":{},\"summary\":{summary},\"claim\":{},\"design\":{},\"static_program\":{},\"no_claim\":{},\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
+            "{{\"schema\":\"fmine.capital-kpi.v1\",\"digest\":{},\"summary\":{summary},\"selection_review\":{},\"claim\":{},\"design\":{},\"static_program\":{},\"no_claim\":{},\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
             js(self.digest()),
+            crate::render::selection_review(self.decision_stability()),
             claim_json(self.claim(), &summary),
             claim_json(self.design(), &design_json(&self.design().value)),
             self.static_program().to_json(),
@@ -84,6 +85,11 @@ impl EvaluatedKpiProgram {
         let mut out = format!(
             "# KPI-constrained capital comparison\n\n{NO_CLAIM}\n\nPrimary objective unit: **{}**.\n\n",
             s.objective_unit
+        );
+        let _ = writeln!(
+            out,
+            "{}\n",
+            crate::render::selection_note(self.decision_stability())
         );
         let _ = writeln!(
             out,

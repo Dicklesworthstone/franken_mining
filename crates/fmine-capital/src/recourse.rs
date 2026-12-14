@@ -1234,7 +1234,7 @@ pub fn evaluate(inputs: &RecourseInputs) -> Result<EvaluatedRecourseProgram> {
     };
     let mut binding = Encoder::new_frame(*b"CAPR", 1);
     binding.put_str(static_program.digest());
-    binding.put_str(&static_program.to_json());
+    binding.put_str(&static_program.comparison_binding_json());
     binding.put_str(&super::render::claim_json(
         &inputs.information,
         &render::basis_json(&inputs.information.value),

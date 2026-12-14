@@ -163,6 +163,10 @@ each break-even and tail loss. Durable journal records retain their original car
   candidate inclusion bounds and every replicate's counts/winners. Capital static/adaptive adapters are
   the first consumer. `ordered_values` aligns named outcomes to the original support without dropping
   missing, duplicate or extra rows. The result never changes nominal economics or asserts authorization.
+  DESIGN (bd-cp01). The result carries the canonical problem tag. A static mask stands alone. A policy
+  has one initial mask followed by one realized mask per state in the original canonical order.
+  JSON distinguishes replicates with tied winners from ties that change an individual candidate's
+  inclusion. The latter count is the possible numerator minus the certain numerator.
 
   Structural eligibility is fixed over the complete original support; zero-count states do not waive
   cash, share or contractual constraints. Every replicate recomputes mean and all signed tail-loss

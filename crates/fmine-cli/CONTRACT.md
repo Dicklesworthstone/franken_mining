@@ -603,6 +603,10 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
   unchanged. Full declaration and investment ancestry bind the receipt. Existing limits of 8,000,000
   total draws and 32,000,000 state/law/alternative work apply. Frequencies and draw counts describe the
   declared sensitivity experiment; no empirical sample size or calibrated optimality probability is inferred.
+  DESIGN (bd-cp01). Capital JSON exposes `program.selection_review` for the nominal choice. The brief
+  and full Markdown flag descriptive comparisons and explain missing support. A qualified comparison
+  links to the same problem tag, candidate counts, denominator, tied and infeasible draws as the full
+  result. Staged policy and precommitted results remain distinct.
 
 - DESIGN (BD-061/225): `decide production --input <coupling> --grinding <worksheet>
   --recovery <worksheet> --terms <worksheet>` values each complete shared physical/commercial state

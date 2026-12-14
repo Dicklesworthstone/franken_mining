@@ -814,6 +814,27 @@ pub(super) fn per_share_shown(value: Option<ExactPerShare>) -> String {
     value.map_or_else(|| "unavailable".into(), |v| ratio(v.major))
 }
 
+pub(super) fn selection_review(review: Result<&stability::SelectionStabilitySummary>) -> String {
+    match review {
+        Ok(s) => format!(
+            "{{\"qualified\":true,\"scope\":\"nominal_selection_only\",\"problem_tag\":{}}}",
+            js(&s.problem_tag)
+        ),
+        Err(r) => format!(
+            "{{\"qualified\":false,\"scope\":\"descriptive_only\",\"code\":{},\"reason\":{}}}",
+            js(r.code),
+            js(&r.what)
+        ),
+    }
+}
+
+pub(super) fn selection_note(review: Result<&stability::SelectionStabilitySummary>) -> String {
+    match review {
+        Ok(_) => "Conditional selection stability applies only to the nominal comparison.".into(),
+        Err(r) => format!("**Descriptive only.** {} ({}).", md(&r.what), r.code),
+    }
+}
+
 impl EvaluatedProgram {
     /// The exact evaluated comparison, with all bundles, state results and rejections.
     #[must_use]
@@ -823,9 +844,22 @@ impl EvaluatedProgram {
 
     #[must_use]
     pub fn to_json(&self) -> String {
+        self.report_json(&format!(
+            ",\"selection_review\":{}",
+            selection_review(self.decision_stability())
+        ))
+    }
+
+    // DESIGN (bd-cp01). CAPR v1 binds the original static comparison.
+    // A presentation-only review must not move the recorded nominal digest.
+    pub(super) fn comparison_binding_json(&self) -> String {
+        self.report_json("")
+    }
+
+    fn report_json(&self, review: &str) -> String {
         let summary = self.summary_json();
         format!(
-            "{{\"schema\":\"fmine.capital-program.v1\",\"digest\":{},\"summary\":{summary},\"claim\":{},\"inputs\":{},\"no_claim\":{},\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
+            "{{\"schema\":\"fmine.capital-program.v1\",\"digest\":{},\"summary\":{summary}{review},\"claim\":{},\"inputs\":{},\"no_claim\":{},\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
             js(&self.digest),
             claim_json(&self.claim, &summary),
             inputs_json(&self.inputs),
@@ -842,11 +876,7 @@ impl EvaluatedProgram {
         } else {
             "net delta-NAV"
         };
-        let selection_note = if s.selection_stability.is_some() {
-            "Conditional selection stability is reported below."
-        } else {
-            "Selection frequency is unavailable for this declared static model."
-        };
+        let selection_note = selection_note(self.decision_stability());
         let (tail_limit, risk_unit, risk_cost, measurement_note, comparison_table) = if let Some(
             equity,
         ) =

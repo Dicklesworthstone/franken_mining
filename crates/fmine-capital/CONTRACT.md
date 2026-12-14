@@ -59,8 +59,8 @@ opening and period-end floor binds, including breaches repaired by later receipt
 only once in the separately supplied discounted valuation; cash admission changes feasibility, never the
 net values or joint signed-loss CVaR. Existing NAV schedules retain their declared cash-flow semantics and
 canonical encoding. Optional finite-support scenario-weight robustness uses these same already-net cash
-values and retains every original state's cash-floor checks. Aggregate/entity funding, equity, recourse
-and selection resampling remain unsupported for this cash convention. Known-answer controls in `tests.rs`
+values and retains every original state's cash-floor checks. Aggregate/entity funding, equity and
+recourse remain unsupported for this cash convention. Known-answer controls in `tests.rs`
 cover opening-capital insolvency, exact floor equality, USD 0.0001 period shortfalls, rare-state rejection,
 one-time capital payment, preserved valuation/tail risk, and deterministic reordering. These synthetic
 controls do not qualify an actual cash forecast or establish intra-period solvency.
@@ -283,6 +283,14 @@ co-winner set. Static selection, initial policy commitments and each original st
 reported separately; state-specific inclusion is not an occurrence probability. All count vectors and
 winners remain in JSON and Markdown, including empty feasible sets.
 
+DESIGN (bd-cp01). `decision_stability()` qualifies only the nominal comparison on the evaluated program.
+The JSON `selection_review`, full report and brief use this same check. Missing designs, no nominal
+winner, a wholly infeasible resample population and unsupported KPI constraints yield descriptive
+reports with `FMINE-REF-201` and a reason. Invalid declarations still refuse at admission. The adaptive
+policy and static comparator qualify separately. Both retain every tie and use all replicates as the
+denominator. The problem tag binds the exact selection law. The program digest binds original inputs.
+Neither this review nor a stability frequency authorizes execution or qualifies an alternative stress law.
+
 Opt-in static Wasserstein comparison (§§22.5, 23.3) retains exactly those complete bundles which pass
 the original structural and nominal tail-loss screens, including every secondary entity constraint.
 For each eligible bundle, the primary objective vector is the same-state net NAV in USD, declared-period
@@ -423,7 +431,7 @@ remain unchanged.
   Before tagging/enumeration, the combined static-plus-policy population × states × declared valuation
   laws × replicates must not exceed 32,000,000; the sampler independently caps total draws at 8,000,000.
   `summary.selection_frequency` holds the analysis when declared, with status
-  `conditional_weighted_bootstrap`. Models without it retain their prior null field, scope and report bytes.
+  `conditional_weighted_bootstrap`. Models without a design retain a null frequency and a descriptive review.
 - `EquityBasis`, `CandidateShareChange`, `ExactPerShare`, `PerShareStats`, `EquityState`, `EquityAssessment`:
   optional source-bound equity inputs and exact per-share outcomes, distinct from total-USD quantities.
 - `entity::valuation::{EntityValuation, CandidateNavChange, EntityValuationAssessment}`:

@@ -363,8 +363,9 @@ impl EvaluatedRecourseProgram {
     pub fn to_json(&self) -> String {
         let summary = summary_json(self.summary());
         format!(
-            "{{\"schema\":\"fmine.capital-recourse.v1\",\"digest\":{},\"summary\":{summary},\"claim\":{},\"inputs\":{{\"information\":{}}},\"static_comparison\":{},\"no_claim\":{},\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
+            "{{\"schema\":\"fmine.capital-recourse.v1\",\"digest\":{},\"summary\":{summary},\"selection_review\":{},\"claim\":{},\"inputs\":{{\"information\":{}}},\"static_comparison\":{},\"no_claim\":{},\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
             js(self.digest()),
+            crate::render::selection_review(self.decision_stability()),
             claim_json(self.claim(), &summary),
             claim_json(
                 &self.inputs().information,
@@ -378,11 +379,7 @@ impl EvaluatedRecourseProgram {
     #[must_use]
     pub fn to_markdown(&self) -> String {
         let s = self.summary();
-        let selection_note = if s.selection_stability.is_some() {
-            "Conditional selection stability is reported below."
-        } else {
-            "Selection frequency is unavailable."
-        };
+        let selection_note = crate::render::selection_note(self.decision_stability());
         let baseline = self.static_program().summary();
         let basis = &self.inputs().information.value;
         let (unit, limit, risk_cost, before, after) = if let Some(equity) = &baseline.equity {

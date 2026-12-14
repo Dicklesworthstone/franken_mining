@@ -172,7 +172,25 @@ fn every_exact_tie_retains_candidate_bounds_and_unsampled_policy_continuations()
     for (i, row) in p.alternatives.iter_mut().enumerate() {
         row.selections = vec![4, 5, (i + 5) as u16];
     }
+    let mut reordered = p.clone();
+    reordered.scopes.swap(1, 2);
+    assert!(evaluate(&claim(reordered)).is_err());
+    let mut missing = p.clone();
+    missing.scopes.pop();
+    for row in &mut missing.alternatives {
+        row.selections.pop();
+    }
+    assert!(evaluate(&claim(missing)).is_err());
+    let mut mixed = p.clone();
+    mixed.scopes[0].scope = "static".into();
+    assert!(evaluate(&claim(mixed)).is_err());
+    let tag = p.canonical_tag();
     let out = evaluate(&claim(p)).unwrap();
+    assert_eq!(out.problem_tag, tag);
+    assert_eq!(out.tied_replicates(), 200);
+    let json = out.to_json();
+    assert_eq!(json.matches("\"ambiguous_replicates\":200").count(), 2);
+    assert_eq!(json.matches("\"ambiguous_replicates\":0,").count(), 7);
     assert_eq!(out.nominal_winners, ["a", "b", "c"]);
     assert!(out.nominal_runner_up.is_empty());
     assert!(
@@ -309,6 +327,12 @@ fn admission_work_and_arithmetic_refuse_without_partial_frequencies() {
     p.states.reverse();
     cases.push(p);
     let mut p = problem();
+    p.states[1].0 = "bad".into();
+    cases.push(p);
+    let mut p = problem();
+    p.candidate_ids.push("project".into());
+    cases.push(p);
+    let mut p = problem();
     p.states[0].1 = ZERO;
     cases.push(p);
     let mut p = problem();
@@ -371,6 +395,7 @@ fn positive_affine_payoff_and_risk_transform_preserves_selection_and_exact_ties(
     p.primary_tail_limit = Some(Rat::from_integer(-1)); // loss transforms to3*loss-7.
     p.objective_unit = "USD/share".into();
     let transformed = evaluate(&claim(p)).unwrap();
+    assert_ne!(original.problem_tag, transformed.problem_tag);
     assert_eq!(original.nominal_winners, transformed.nominal_winners);
     assert_eq!(original.nominal_runner_up, transformed.nominal_runner_up);
     assert_eq!(original.replicates, transformed.replicates);

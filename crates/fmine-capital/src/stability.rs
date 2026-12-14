@@ -26,6 +26,50 @@ fn missing() -> Refusal {
     )
 }
 
+// DESIGN (bd-cp01). Only immutable evaluated programs expose this decision
+// boundary. Diagnostics remain readable even without a rankable choice.
+fn qualify(summary: Option<&SelectionStabilitySummary>) -> Result<&SelectionStabilitySummary> {
+    let unavailable = |reason| bad(RefusalCode::NoClaimInDomain201, reason);
+    let s = summary.ok_or_else(|| unavailable(
+        "selection frequency unavailable. Declare [[selection_stability]] with a weighted_multinomial method, seed, at least 200 replicates, draws per replicate and sampling basis on complete joint states",
+    ))?;
+    if s.no_feasible_replicates as usize == s.design.replicates {
+        return Err(unavailable(
+            "no resample has a feasible choice. Review structural and tail-loss constraints before using selection frequencies",
+        ));
+    }
+    if s.nominal_winners.is_empty() {
+        return Err(unavailable(
+            "no feasible nominal choice. Review the original constraints before comparing resampled winners",
+        ));
+    }
+    Ok(s)
+}
+
+impl EvaluatedProgram {
+    /// Selection evidence for the nominal static choice only.
+    pub fn decision_stability(&self) -> Result<&SelectionStabilitySummary> {
+        qualify(self.summary().selection_stability.as_ref())
+    }
+}
+
+impl recourse::EvaluatedRecourseProgram {
+    /// Initial and realized policy choices. The static comparator qualifies separately.
+    pub fn decision_stability(&self) -> Result<&SelectionStabilitySummary> {
+        qualify(self.summary().selection_stability.as_ref())
+    }
+}
+
+impl robustness::kpi::EvaluatedKpiProgram {
+    /// A bootstrap of the unconstrained comparator cannot qualify a KPI choice.
+    pub fn decision_stability(&self) -> Result<&SelectionStabilitySummary> {
+        Err(bad(
+            RefusalCode::NoClaimInDomain201,
+            "selection frequency unavailable under KPI constraints. Use the threshold frontiers for sensitivity until resampling can reapply every KPI limit",
+        ))
+    }
+}
+
 /// `policies` accompanies the already assessed comparison rows before those rows move into the report.
 pub(crate) fn assess(
     inputs: &ProgramInputs,
@@ -44,10 +88,15 @@ pub(crate) fn assess(
         .map(|c| c.value.candidate_id.clone())
         .collect();
     let mask = |selected: &[String]| {
-        candidates.iter().enumerate().fold(0_u16, |mask, (i, id)| {
-            mask | (u16::from(selected.contains(id)) << i)
+        selected.iter().try_fold(0_u16, |bits, id| {
+            let i = candidates.binary_search(id).map_err(|_| missing())?;
+            let bit = 1_u16 << i;
+            (bits & bit == 0).then_some(bits | bit).ok_or_else(missing)
         })
     };
+    if policies.is_some_and(|rows| rows.len() != choices.len()) {
+        return Err(missing());
+    }
     let mut scopes = vec![SelectionScope {
         scope: policies.map_or("static", |_| "initial").into(),
         state_id: None,
@@ -61,18 +110,22 @@ pub(crate) fn assess(
     let mut alternatives = Vec::with_capacity(choices.len());
     for (index, choice) in choices.iter().enumerate() {
         let structurally_feasible = choice.structural_rejections.is_empty();
-        let mut selections = vec![mask(&choice.selected)];
-        if let Some(policy) = policies.and_then(|rows| rows.get(index)) {
-            selections = vec![mask(&policy.initial_selected)];
-            for (state, _) in states {
-                let row = policy
-                    .states
-                    .iter()
-                    .find(|row| &row.state_id == state)
-                    .ok_or_else(missing)?;
-                selections.push(mask(&row.selected));
+        let selections = if let Some(rows) = policies {
+            let policy = rows.get(index).ok_or_else(missing)?;
+            if policy.policy_id != choice.bundle_id || policy.states.len() != states.len() {
+                return Err(missing());
             }
-        }
+            let mut selections = vec![mask(&policy.initial_selected)?];
+            for (row, (state, _)) in policy.states.iter().zip(states) {
+                if &row.state_id != state {
+                    return Err(missing());
+                }
+                selections.push(mask(&row.selected)?);
+            }
+            selections
+        } else {
+            vec![mask(&choice.selected)?]
+        };
         let mut values = Vec::new();
         let mut tail_limits = Vec::new();
         if structurally_feasible {
