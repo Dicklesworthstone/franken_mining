@@ -7,7 +7,7 @@ E-layer Helm capital-program comparison (`BD-229`, `BD-314`). Enumerates declare
 - **Layer:** E
 - **Subsystem:** Helm
 - **LOC budget:** 25,000 planned / 29,000 ceiling
-- **Allowed Module Families:** `["model", "render", "recourse", "permit", "entity", "stability", "robustness", "hindcast"]`
+- **Allowed Module Families:** `["model", "compact", "render", "recourse", "permit", "entity", "stability", "robustness", "hindcast"]`
 
 ## 2. Inputs
 ### Mathematical & Domain Formulation
@@ -475,6 +475,17 @@ remain unchanged.
   1–8 candidates and 1–256 shared states (at most 256 subsets). Schedules admit 1–16 periods and at most
   65,536 checkpoints across all subsets: `2^candidates × states × (periods + 1)`. Bounds apply before schedule
   canonical serialization and enumeration. Oversized work refuses; no state, period or subset is truncated.
+- DESIGN (bd-oul0). `compact::evaluate` or top-level `report = "compact"` in a direct static worksheet
+  streams 1–20 candidates on up to 256 shared states. The bound is 8,388,608 subset-state rows, multiplied
+  by periods plus one for a dated schedule. Aggregate or scheduled cash and a single total-USD or actual-share
+  objective retain the same semantics. Each rejected subset counts once, in budget, prerequisite, exclusion,
+  funding, share-count and signed-tail-limit order. The result binds all inputs and the first failing mask per
+  reason. It retains the best mean before and after the limit and the minimum attainable loss CVaR. Missing
+  extrema are null. Bit zero selects the first candidate by ascending ID. Each extremum reports its lowest
+  mask, state outcomes, tie count and complete tied set. Bit i of `tied_offsets_lsb0_hex` selects mask + i,
+  starting at the low bit of the first byte. The caller must identify overlapping interests in exclusion
+  groups. No inference of duplicate economics, recourse, permits, secondary valuations, entity funding,
+  robustness, stability, KPI constraints or journal actions is supplied by the compact comparison.
 - `EvaluatedProgram::{inputs, summary, claim, digest, no_claim, to_json, to_markdown}`: immutable input/result access
   and source-complete reports. Monetary output is rational major USD, without implicit rounding.
   Without a schedule or equity declaration, no new optional JSON keys are inserted and the existing scope

@@ -34,17 +34,16 @@ pub(super) fn rq(value: Rat) -> String {
     js(&ratio(value))
 }
 pub(super) fn mq(value: Money) -> String {
+    js(&money_ratio(value))
+}
+pub(super) fn money_ratio(value: Money) -> String {
     let (mut a, mut b) = (value.minor.unsigned_abs(), Money::SCALE as u128);
     while b != 0 {
         (a, b) = (b, a % b);
     }
     // gcd divides the fixed 10,000-unit scale, so this cast always fits signed i128.
     let divisor = a as i128;
-    js(&format!(
-        "{}/{}",
-        value.minor / divisor,
-        Money::SCALE / divisor
-    ))
+    format!("{}/{}", value.minor / divisor, Money::SCALE / divisor)
 }
 pub(super) fn ids(values: &[String]) -> String {
     format!(
@@ -52,7 +51,7 @@ pub(super) fn ids(values: &[String]) -> String {
         values.iter().map(|s| js(s)).collect::<Vec<_>>().join(",")
     )
 }
-fn hex(bytes: &[u8]) -> String {
+pub(super) fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|b| format!("{b:02x}")).collect()
 }
 pub(super) fn currency(value: Currency) -> String {

@@ -233,6 +233,7 @@ pub fn parse(text: &str, source: SourceAnchor) -> Result<ProgramInputs> {
 #[derive(Debug, Clone, PartialEq)]
 pub enum EvaluatedModel {
     Static(Box<EvaluatedProgram>),
+    Compact(Box<compact::EvaluatedCompact>),
     Recourse(Box<EvaluatedRecourseProgram>),
     Kpi(Box<crate::robustness::kpi::EvaluatedKpiProgram>),
 }
@@ -242,6 +243,7 @@ impl EvaluatedModel {
     pub fn to_json(&self) -> String {
         match self {
             Self::Static(program) => program.to_json(),
+            Self::Compact(program) => program.to_json(),
             Self::Recourse(program) => program.to_json(),
             Self::Kpi(program) => program.to_json(),
         }
@@ -251,6 +253,7 @@ impl EvaluatedModel {
     pub fn to_markdown(&self) -> String {
         match self {
             Self::Static(program) => program.to_markdown(),
+            Self::Compact(program) => program.to_markdown(),
             Self::Recourse(program) => program.to_markdown(),
             Self::Kpi(program) => program.to_markdown(),
         }
@@ -260,6 +263,7 @@ impl EvaluatedModel {
     pub fn no_claim(&self) -> &'static str {
         match self {
             Self::Static(program) => program.no_claim(),
+            Self::Compact(program) => program.no_claim(),
             Self::Recourse(program) => program.no_claim(),
             Self::Kpi(_) => crate::robustness::kpi::NO_CLAIM,
         }
@@ -269,20 +273,25 @@ impl EvaluatedModel {
     pub fn mode(&self) -> &'static str {
         match self {
             Self::Static(_) => "declared_static_capital_comparison",
+            Self::Compact(_) => "declared_compact_static_capital_comparison",
             Self::Recourse(_) => "declared_two_stage_capital_comparison",
             Self::Kpi(_) => "declared_kpi_capital_comparison",
         }
     }
 }
 
-/// Evaluates the exact source bytes, dispatching to recourse only when explicitly declared.
+/// Evaluates the exact source bytes. Only `report = "compact"` opts into streamed static comparison.
 /// The static-only `parse` entry point continues to reject every recourse table.
 pub fn evaluate(text: &str, source: SourceAnchor) -> Result<EvaluatedModel> {
     let ParsedModel {
         program,
+        compact,
         information,
         kpis,
     } = parse_model(text, source, true)?;
+    if compact {
+        return compact::evaluate(&program).map(|p| EvaluatedModel::Compact(Box::new(p)));
+    }
     if kpis.is_some() && (program.robustness.is_some() || program.selection_stability.is_some()) {
         return Err(input(
             1,
@@ -309,6 +318,7 @@ pub fn evaluate(text: &str, source: SourceAnchor) -> Result<EvaluatedModel> {
 
 struct ParsedModel {
     program: ProgramInputs,
+    compact: bool,
     information: Option<Claim<RecourseBasis>>,
     kpis: Option<Claim<crate::robustness::kpi::Design>>,
 }
@@ -343,11 +353,54 @@ fn parse_model(text: &str, source: SourceAnchor, allow_recourse: bool) -> Result
             "payoff_convention",
             "reference_class_basis",
         ],
-        &["max_tail_loss"],
+        &["max_tail_loss", "report"],
         1,
     )?;
     if get(&top, "schema")? != "fmine.capital-program.v1" {
         return Err(input(1, "schema must be fmine.capital-program.v1"));
+    }
+    let compact = match top.get("report") {
+        None => false,
+        Some(("compact", _)) if allow_recourse => true,
+        Some((_, line)) => {
+            return Err(input(
+                *line,
+                "only model evaluation accepts report = \"compact\"",
+            ));
+        }
+    };
+    if compact {
+        // DESIGN. Refuse unsupported tables and work before building dense matrices or hashing rows.
+        let mut candidates = 0;
+        let mut states = 0;
+        let mut periods = 0;
+        for row in &doc.rows {
+            match row.table.as_str() {
+                "candidate" => candidates += 1,
+                "state" => states += 1,
+                "cash_period" => periods += 1,
+                "payoff"
+                | "requires"
+                | "uu"
+                | "funding"
+                | "available_cash"
+                | "cash_requirement"
+                | "funding_schedule"
+                | "opening_cash"
+                | "baseline_cash_flow"
+                | "candidate_cash_flow"
+                | "equity_basis"
+                | "baseline_equity_nav"
+                | "candidate_share_change" => {}
+                other => {
+                    return Err(input(
+                        row.line,
+                        format!("compact comparison excludes {other}"),
+                    ));
+                }
+            }
+        }
+        compact::check_size(candidates, states, periods)?;
     }
     if get(&top, "currency")? != "USD" {
         return Err(bad(
@@ -850,14 +903,19 @@ fn parse_model(text: &str, source: SourceAnchor, allow_recourse: bool) -> Result
             other => return Err(input(row.line, format!("unknown table {other}"))),
         }
     }
-    if candidates.len() > MAX_CANDIDATES
+    let limit = if compact {
+        compact::MAX_CANDIDATES
+    } else {
+        MAX_CANDIDATES
+    };
+    if candidates.len() > limit
         || states.len() > MAX_STATES
         || unknowns.len() > 64
         || cash_periods.len() > MAX_CASH_PERIODS
     {
         return Err(input(
             1,
-            "exceeds 8 candidates, 256 states, 16 cash periods or 64 UU scenarios",
+            format!("exceeds {limit} candidates, 256 states, 16 cash periods or 64 UU scenarios"),
         ));
     }
     for ((id, state), payoff) in payoffs {
@@ -955,7 +1013,16 @@ fn parse_model(text: &str, source: SourceAnchor, allow_recourse: bool) -> Result
                 },
             )
             .collect();
-        validate_schedule_bounds(&declaration, states.len(), candidates.len())?;
+        validate_schedule_bounds(
+            &declaration,
+            states.len(),
+            candidates.len(),
+            if compact {
+                compact::MAX_ROWS
+            } else {
+                MAX_CASH_CHECKPOINTS
+            },
+        )?;
         let tag = declaration.canonical_tag();
         schedule_anchors.extend(uu_anchors.iter().cloned());
         schedule_anchors.extend(
@@ -1161,9 +1228,13 @@ fn parse_model(text: &str, source: SourceAnchor, allow_recourse: bool) -> Result
         robustness,
         permits,
     };
-    validate(&inputs)?;
+    // DESIGN. Only compact evaluation admits a larger population, under its own work bound.
+    if !compact {
+        validate(&inputs)?;
+    }
     Ok(ParsedModel {
         program: inputs,
+        compact,
         information,
         kpis,
     })

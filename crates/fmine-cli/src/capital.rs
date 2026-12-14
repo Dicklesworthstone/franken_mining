@@ -3,7 +3,7 @@
 
 use std::path::Path;
 
-use fmine_capital::{ProgramChoice, robustness::kpi::EvaluatedKpiProgram};
+use fmine_capital::{ProgramChoice, model::EvaluatedModel, robustness::kpi::EvaluatedKpiProgram};
 use fmine_core::anchor::SourceAnchor;
 use fmine_evidence::{Refusal, RefusalCode};
 
@@ -91,12 +91,13 @@ fn reviewed_bundle_actions<'a>(
 }
 
 fn comparison_envelope(
-    evaluated: &fmine_capital::model::EvaluatedModel,
+    evaluated: &EvaluatedModel,
     source: &SourceAnchor,
     bytes: usize,
 ) -> Envelope {
     let actions = match evaluated {
-        fmine_capital::model::EvaluatedModel::Static(program) => format!(
+        EvaluatedModel::Compact(_) => ",\"journal_actions\":[]".into(),
+        EvaluatedModel::Static(program) => format!(
             ",\"journal_actions\":[{}]",
             journal_choices(program)
                 .iter()
@@ -111,13 +112,11 @@ fn comparison_envelope(
                 .collect::<Vec<_>>()
                 .join(",")
         ),
-        fmine_capital::model::EvaluatedModel::Recourse(program) => {
-            format!(
-                ",\"journal_actions\":{}",
-                staged_journal::actions_json(program)
-            )
-        }
-        fmine_capital::model::EvaluatedModel::Kpi(program) => format!(
+        EvaluatedModel::Recourse(program) => format!(
+            ",\"journal_actions\":{}",
+            staged_journal::actions_json(program)
+        ),
+        EvaluatedModel::Kpi(program) => format!(
             ",\"journal_actions\":{}",
             reviewed_bundle_actions(kpi_journal_choices(program), program.digest())
         ),
@@ -140,7 +139,6 @@ pub(crate) fn program_snapshot(
     root: &Path,
     action: &str,
 ) -> Result<Option<(String, String)>, Refusal> {
-    use fmine_capital::model::EvaluatedModel;
     use fmine_registry::toml_subset::{TomlValue, parse_subset};
     let Ok(doc) = parse_subset(text) else {
         return Ok(None);
@@ -165,6 +163,12 @@ pub(crate) fn program_snapshot(
     }
     let evaluated = fmine_capital::model::evaluate(text, source.clone())?;
     let snapshot = match &evaluated {
+        EvaluatedModel::Compact(_) => {
+            return Err(Refusal::new(
+                RefusalCode::NoClaimInDomain201,
+                "compact comparisons retain extremal witnesses only and have no journal actions",
+            ));
+        }
         EvaluatedModel::Static(program) => {
             if !journal_choices(program)
                 .iter()
@@ -236,16 +240,17 @@ pub(super) const ROBOT_DOCS_JSON: &str = concat!(
     "\"investment_selection_stability_tables\":{\"selection_stability\":[\"method (weighted_multinomial)\",\"seed (quoted unsigned 64-bit integer)\",\"replicates (quoted integer 200..2000)\",\"draws_per_replicate (quoted integer 1..4096)\",\"sampling_basis\",\"support (declared_shared_scenarios)\",\"resampling_unit (complete_joint_state)\"]},",
     "\"investment_selection_stability\":\"Optional conditional sensitivity experiment over the original source scenario law. Each seeded weighted-multinomial draw keeps all candidates, physical/commercial outcomes and periods in one complete joint state. The existing selector reweights already-net discounted cash without charging initial capital again. Every replicate recomputes portfolio mean and each declared tail-loss limit, retaining all exact co-winners, no-winner replicates, runner-ups, selection frequencies and fragility below 4/5. Original budget, dependency, exclusion and every original-state cash-floor failure remain binding even when a state receives zero draws. Nominal choices, undiscounted source cash, source weights and any separately declared Wasserstein results remain unchanged. The full declaration and investment ancestry bind the receipt. Existing limits of 8000000 total draws and 32000000 state-law-alternative work apply before sampling. Draw counts and frequencies are conditional on supplied scenarios; they are not empirical sample sizes, calibrated probabilities of optimality or fitted model uncertainty\",",
     "\"investment_example\":\"tests/capital/production_investments.toml\",",
-    "\"modes\":[\"declared_static_capital_comparison\",\"declared_two_stage_capital_comparison\",\"declared_kpi_capital_comparison\"],",
+    "\"modes\":[\"declared_static_capital_comparison\",\"declared_compact_static_capital_comparison\",\"declared_two_stage_capital_comparison\",\"declared_kpi_capital_comparison\"],",
     "\"kpi_example\":\"tests/capital/kpi_constraints.toml\",",
     "\"kpi_tables\":{\"kpi_constraint\":[\"id\",\"metric (gold_aisc, copper_aisc, roce or geo)\",\"basis\",\"reporting_period (inclusive YYYY-MM-DD/YYYY-MM-DD)\",\"aggregation (ratio_of_expected_totals or every_state)\",\"direction (upper or lower)\",\"limit (exact rational)\"],\"kpi_baseline\":[\"constraint\",\"state\",\"numerator (exact rational)\",\"denominator (exact rational)\"],\"kpi_increment\":[\"constraint\",\"candidate\",\"state\",\"numerator (exact rational)\",\"denominator (exact rational)\"]},",
     "\"kpi_constraints\":\"Optional source-bound comparison over static portfolios. Declare a consistent additive numerator/denominator basis and complete baseline/state and increment/candidate/state rows, including explicit zeros. Recompute each entire portfolio before dividing; never average candidate ratios. Gold AISC uses USD/troy ounce of gold, copper AISC USD/lb of copper, ROCE a USD/USD fraction and GEO gold-equivalent ounces on a named conversion basis. GEO has baseline denominator one and zero denominator increments. Every state denominator must be positive. Ratio-of-expected-totals divides weighted totals; every-state uses the worst state for the declared upper or lower threshold. Equality passes. Original structural, cash, share and tail-risk constraints remain binding. The report retains the original static comparison, all KPI values and rejections, every constrained co-winner and exact economic opportunity cost in the original USD or USD/share objective. Per-constraint threshold frontiers hold all other KPI limits fixed. These are finite changes for discrete portfolios, not continuous dual prices. Unsupported combinations with recourse, scenario-weight robustness or selection-stability refuse explicitly. The supplied metric definitions remain declared assumptions; no issuer reconciliation, calibration, safety constraint, revised pay rule or execution authority is inferred\",",
     "\"robustness_tables\":{\"robustness\":[\"method (wasserstein_1)\",\"radius (exact rational)\",\"metric_basis\",\"radius_basis\"],\"transport_distance\":[\"from\",\"to\",\"value (exact rational)\"]},",
     "\"robustness\":\"Optional exact finite-support Wasserstein stress of nominally feasible static bundles and two-stage policies, reported as separate populations. Supply every ordered state-distance pair, zero diagonals and a proper metric; geometry and radius are explicit assumptions. Each complete policy keeps its paid information gate, observation partition, commitments and continuations. Only unconditional shared-state weights vary, with separate adversaries and exact primal/dual certificates for worst-case mean and expected same-state regret. Regret uses the same nominally feasible population. Original cash, contractual and share-count checks remain binding over all states; original nominal primary/secondary tail-loss screens determine the comparison population. Every declared tail-loss cap additionally receives its own exact worst-CVaR certificate and separate robust-tail eligibility and filtered co-winners; equality passes, and no cap is inferred when absent. No new decision may follow hidden-state revelation. Equity models use each state's exact whole-policy NAV per actual share, separately for each capped entity. Nominal selections, branch probabilities and net adaptive value remain unchanged. Up to 64 states; combined work (static subsets + policies)*(2 + 128*declared tail limits)*states^2 <= 2097152. Each tail solve must attain matching primal/dual bounds within 128 transport calls or refuse. May coexist with selection_stability; absent declarations preserve prior outputs\",",
     "\"input\":\"Regular UTF-8 TOML file, at most 4 MiB; actual bytes are SHA-256 bound\",\"selection_stability_tables\":{\"selection_stability\":[\"method (weighted_multinomial)\",\"seed (quoted unsigned 64-bit integer)\",\"replicates (quoted integer 200..2000)\",\"draws_per_replicate (quoted integer 1..4096)\",\"sampling_basis\"]},\"selection_stability\":\"Optional single source-bound declaration for static portfolios and adaptive policies. Weighted multinomial resampling draws with replacement from the original declared scenario law; the draw count is an explicit experiment size, not an inferred effective sample size. Each replicate uses the same state-count vector for every alternative and valuation entity, including the static comparison and adaptive policies. Structural eligibility stays fixed over all original states, so omitting a state never erases cash failures, capital-call obligations or nonpositive shares. Recompute expected value and every primary/secondary tail-loss limit per replicate, retaining all exact co-winners and no-winner replicates. Reports include conditional selection frequencies, fragility below 4/5, runner-ups and ranking changes without inventing a tie-breaking probability. Seed, counts, method and basis bind the source receipt. Explicit combined work bounds apply before sampling. These are conditional frequencies under supplied assumptions, not calibrated probabilities of optimality; omitted declarations retain unavailable status\",",
-    "\"fields\":[\"schema\",\"model_key\",\"question\",\"currency\",\"valuation_basis\",\"budget\",\"tail_mass\",\"payoff_convention\",\"reference_class_basis\",\"max_tail_loss (optional)\"],",
+    "\"fields\":[\"schema\",\"model_key\",\"question\",\"currency\",\"valuation_basis\",\"budget\",\"tail_mass\",\"payoff_convention\",\"reference_class_basis\",\"max_tail_loss (optional)\",\"report (optional, compact)\"],",
     "\"tables\":{\"state\":[\"id\",\"weight\"],\"candidate\":[\"id\",\"label\",\"cost\",\"reference_class_basis\",\"exclusion_group (optional)\"],\"payoff\":[\"candidate\",\"state\",\"value\"],\"requires\":[\"candidate\",\"prerequisite\"],\"uu\":[\"id\",\"description\",\"trigger\",\"downside_usd_m\"],\"funding (optional)\":[\"cash_period\",\"cash_basis\",\"minimum_cash\"],\"available_cash\":[\"state\",\"value\"],\"cash_requirement\":[\"candidate\",\"state\",\"value\"],\"funding_schedule (optional, excludes funding)\":[\"cash_basis\",\"opening_date\"],\"cash_period\":[\"id\",\"cash_period\",\"minimum_cash\"],\"opening_cash\":[\"state\",\"value\"],\"baseline_cash_flow\":[\"period\",\"state\",\"value\"],\"candidate_cash_flow\":[\"period\",\"candidate\",\"state\",\"value\"],\"equity_basis (optional)\":[\"entity\",\"share_class\",\"shares_per_unit\",\"initial_share_units\",\"max_tail_loss_per_share (optional)\"],\"baseline_equity_nav\":[\"state\",\"value\"],\"candidate_share_change\":[\"candidate\",\"state\",\"value\"]},",
-    "\"scope\":\"At most eight candidates, 256 shared states and 16 cash periods; every subset is examined. Scheduled funding additionally requires 2^candidates * states * (periods+1) <= 65536 checkpoints. Entity funding admits at most four entities and 64 transfers; with E entities, P periods, T transfers and D distribution edges, work per state is E*(2*P+1)+T+D*P+P. Optional debt admits one external senior facility per debtor entity; F facilities add F*P ledger rows per state. Optional subscription funding admits at most 64 capital calls and adds one row per declared call per state, including inactive calls. Total entity rows across all subsets and policies must not exceed 65536. Two-stage policies require at least one initial and one recourse candidate, 2..16 cash periods, at most four observation classes and 256 complete policies; combined static and policy cash work must not exceed 65536\",",
+    "\"compact\":\"Set top-level report = \\\"compact\\\" on a direct static worksheet for 1 to 20 candidates with one USD or actual-share objective, optional aggregate or dated funding and at most 8388608 subset-state rows including opening and period-end checkpoints. Retains the lowest mask and tie count for each optimum and counts first failures. No journal actions, recourse, entity ledgers, secondary valuations, permits, KPI constraints, robustness or stability diagnostics.\",",
+    "\"scope\":\"At most eight candidates for full reports, 256 shared states and 16 cash periods. Every subset is examined. Scheduled funding in full reports requires 2^candidates * states * (periods+1) <= 65536 checkpoints. Entity funding admits at most four entities and 64 transfers. With E entities, P periods, T transfers and D distribution edges, work per state is E*(2*P+1)+T+D*P+P. Optional debt admits one external senior facility per debtor entity. F facilities add F*P ledger rows per state. Optional subscription funding admits at most 64 capital calls and adds one row per declared call per state, including inactive calls. Total entity rows across all subsets and policies must not exceed 65536. Two-stage policies require at least one initial and one recourse candidate, 2..16 cash periods, at most four observation classes and 256 complete policies. Combined static and policy cash work must not exceed 65536\",",
     "\"payoffs\":\"Use additive_net_delta_nav without equity, or additive_equity_nav_with_share_changes with equity_basis. Equity payoffs are total equity NAV changes: buyback cash paid including fees is negative; issuance adds net proceeds. Do not reuse standalone per-share accretion as NAV. Costs and cash constrain funding and are not deducted again\",",
     "\"risk\":\"Exact signed-loss CVaR over the declared tail mass of whole-bundle shared-state outcomes. Equity mode ranks ending NAV per actual share minus baseline NAV per actual share, with exact USD/share quantiles and regret. Use equity_basis.max_tail_loss_per_share; the USD max_tail_loss is forbidden. Total-USD statistics remain separate\",\"equity\":\"Declare one entity and share class, positive initial_share_units and shares_per_unit, baseline NAV for every state, and signed share changes for every candidate/state including zeros. Share quantities, scale and per-share cap require exact quoted n/d strings. Negative changes retire shares, positive changes issue shares. Compute each whole bundle before dividing; preserve NAV/share-change pairing by state. Nonpositive ending shares reject the bundle with undefined ratios. All equity inputs and rejected ledgers remain source-bound; equity can combine with any declared funding model. With entity_funding, equity_basis.entity must equal its objective_entity identifier\",",
     "\"selection\":\"Conditional exact co-winners, rejected bundles, hold-cash, budget slack and the cost of all declared tail-loss limits under the primary objective\",\"entity_valuation_example\":\"tests/capital/entity_valuation.toml\",\"entity_valuation_tables\":{\"entity_valuation\":[\"entity\",\"share_class\",\"valuation_basis\",\"shares_per_unit\",\"initial_share_units\",\"max_tail_loss_per_share (optional)\"],\"entity_baseline_nav\":[\"entity\",\"state\",\"value\"],\"entity_candidate_payoff\":[\"entity\",\"candidate\",\"state\",\"value\"],\"entity_candidate_share_change\":[\"entity\",\"candidate\",\"state\",\"value\"]},\"entity_valuations\":\"Optional one to three additional valuation entities alongside required primary equity_basis. Each entity supplies its own named valuation basis, baseline NAV for every shared state, and net total-NAV plus signed share-unit changes for every candidate/state including zeroes. Entity names must differ from each other and the primary; a valuation perimeter need not be a cash-graph node. NAV is quoted USD decimal; shares, scales and signed caps are exact quoted n/d. The primary entity remains the sole objective. Each entity divides its whole-bundle same-state NAV by its own actual shares before statistics; no sum or blend of overlapping entity values is an objective. Nonpositive ending shares are named entity/share-class/state structural failures. All statistics and regrets use the jointly structurally feasible population, then every declared per-share tail-loss cap binds jointly on the same unconditional weights and tail mass; equality passes. Adaptive policies copy only realized subset/state ledgers and share failures, retain initial NAV/share commitments after abandonment and recompute each entity's whole-policy risk instead of copying a static subset risk flag. All per-entity ledgers, statistics, caps and risk results remain in reports. Full static-plus-policy population times shared states times primary-plus-secondary entities must fit 65536 valuation rows, independently of cash bounds. Each additional entity has its own original-source-bound Claim. NAV is not inferred from cash ownership; cash is not charged to net NAV again, and terminal share changes do not change dated waterfall ownership. No transaction reconciliation or contractual capital-call dilution is inferred\",",
@@ -274,9 +279,10 @@ pub(super) fn execute(model: &Path, root: &Path, brief: bool) -> Envelope {
         let evaluated = fmine_capital::model::evaluate(&text, source.clone())?;
         let markdown = if brief {
             let report = match &evaluated {
-                fmine_capital::model::EvaluatedModel::Static(program) => program.to_brief()?,
-                fmine_capital::model::EvaluatedModel::Recourse(program) => program.to_brief()?,
-                fmine_capital::model::EvaluatedModel::Kpi(program) => program.to_brief(),
+                EvaluatedModel::Compact(program) => program.to_brief(),
+                EvaluatedModel::Static(program) => program.to_brief()?,
+                EvaluatedModel::Recourse(program) => program.to_brief()?,
+                EvaluatedModel::Kpi(program) => program.to_brief(),
             };
             format!(
                 "{report}\n\nWorksheet SHA-256 `{}`.\n\n{}\n",

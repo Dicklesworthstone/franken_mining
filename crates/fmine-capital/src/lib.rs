@@ -23,6 +23,7 @@ use fmine_numerics::risk::exact::{ExactDistribution, compare as exact_compare};
 use fmine_numerics::risk::transport::TransportPlan;
 use fmine_units::{Currency, Money, UnitsError};
 
+pub mod compact;
 pub mod entity;
 pub mod hindcast;
 pub mod model;
@@ -793,6 +794,7 @@ fn validate_schedule_bounds(
     schedule: &FundingSchedule,
     state_count: usize,
     candidate_count: usize,
+    limit: usize,
 ) -> Result<()> {
     // Bound typed matrices before canonical serialization or metadata hashing allocates any copies.
     if !(1..=MAX_CASH_PERIODS).contains(&schedule.periods.len()) {
@@ -804,10 +806,12 @@ fn validate_schedule_bounds(
     let checkpoint_count = (1_usize << candidate_count)
         .checked_mul(state_count)
         .and_then(|n| n.checked_mul(schedule.periods.len() + 1));
-    if checkpoint_count.is_none_or(|count| count > MAX_CASH_CHECKPOINTS) {
+    if checkpoint_count.is_none_or(|count| count > limit) {
         return Err(bad(
             RefusalCode::NoClaimInDomain201,
-            "cash schedules may produce at most 65536 opening and period-end checkpoints across all declared subsets",
+            format!(
+                "cash schedules may produce at most {limit} opening and period-end checkpoints across all declared subsets"
+            ),
         ));
     }
     let state_periods = state_count * schedule.periods.len();
@@ -1027,12 +1031,20 @@ fn validate_equity_values(
 }
 
 fn validate(inputs: &ProgramInputs) -> Result<(Metadata, Option<TransportPlan>, permit::Checked)> {
-    if !(1..=MAX_CANDIDATES).contains(&inputs.candidates.len())
+    validate_with_limits(inputs, MAX_CANDIDATES, MAX_CASH_CHECKPOINTS)
+}
+
+fn validate_with_limits(
+    inputs: &ProgramInputs,
+    limit: usize,
+    checkpoint_limit: usize,
+) -> Result<(Metadata, Option<TransportPlan>, permit::Checked)> {
+    if !(1..=limit).contains(&inputs.candidates.len())
         || !(1..=MAX_STATES).contains(&inputs.weights.value.states.len())
     {
         return Err(bad(
             RefusalCode::NoClaimInDomain201,
-            "requires 1..=8 candidates and 1..=256 shared states",
+            format!("requires 1..={limit} candidates and 1..=256 shared states"),
         ));
     }
     entity::valuation::check_work_bound(inputs, 1_usize << inputs.candidates.len())?;
@@ -1056,6 +1068,7 @@ fn validate(inputs: &ProgramInputs) -> Result<(Metadata, Option<TransportPlan>, 
             &schedule.value,
             inputs.weights.value.states.len(),
             inputs.candidates.len(),
+            checkpoint_limit,
         )?;
     }
     if let Some(funding) = &inputs.entity_funding {
@@ -1234,7 +1247,7 @@ fn validate(inputs: &ProgramInputs) -> Result<(Metadata, Option<TransportPlan>, 
             ));
         }
     }
-    let mut reach = vec![0_u16; inputs.candidates.len()];
+    let mut reach = vec![0_u32; inputs.candidates.len()];
     for (i, c) in inputs.candidates.iter().enumerate() {
         let mut seen = BTreeSet::new();
         for required in &c.value.requires {
@@ -1247,7 +1260,7 @@ fn validate(inputs: &ProgramInputs) -> Result<(Metadata, Option<TransportPlan>, 
             if !seen.insert(required) {
                 return Err(bad(RefusalCode::BasisMismatch105, "duplicate prerequisite"));
             }
-            reach[i] |= 1_u16 << j;
+            reach[i] |= 1_u32 << j;
         }
     }
     for k in 0..reach.len() {
@@ -1944,9 +1957,7 @@ fn populate_statistics(
     Ok(())
 }
 
-/// Enumerates all declared binary subsets; infeasibility remains in the returned population.
-pub fn evaluate(inputs: &ProgramInputs) -> Result<EvaluatedProgram> {
-    let (metadata, transport, permits) = validate(inputs)?;
+fn canonicalized(inputs: &ProgramInputs) -> ProgramInputs {
     let mut inputs = inputs.clone();
     inputs
         .candidates
@@ -2008,6 +2019,13 @@ pub fn evaluate(inputs: &ProgramInputs) -> Result<EvaluatedProgram> {
     for claim in &mut inputs.entity_valuations {
         entity::valuation::canonicalize(&mut claim.value);
     }
+    inputs
+}
+
+/// Enumerates all declared binary subsets; infeasibility remains in the returned population.
+pub fn evaluate(inputs: &ProgramInputs) -> Result<EvaluatedProgram> {
+    let (metadata, transport, permits) = validate(inputs)?;
+    let inputs = canonicalized(inputs);
     let funding_index = inputs
         .funding
         .as_ref()

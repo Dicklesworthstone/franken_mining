@@ -866,6 +866,47 @@ class CapitalProgramScenarios(unittest.TestCase):
         overflow = specification({"a": [large], "b": [large]}, states=[("only", "1/1")])
         self.refused(model(overflow), "207")
 
+    def test_compact_static_matches_independent_fraction_population(self):
+        wide = specification({f"c{i}": [i - 5, 10 - i] for i in range(9)},
+                             states=[("low", "1/4"), ("high", "3/4")], tail="1/2",
+                             groups={"c1": "same-interest", "c2": "same-interest"},
+                             requires=[("c0", "c8")], budget="3", cap="-5")
+        for spec in (wide, gb30(True), scheduled_example(), funded_example(), equity_example()):
+            choices, _, before, winners, _ = enumerate_expected(spec)
+            names = sorted(spec["payoffs"])
+            feasible = [key for key, row in choices.items() if not row["reasons"] and not row["risk_rejected"]]
+            for reverse in (False, True):
+                text = 'report = "compact"\n' + model(spec, reverse=reverse)
+                root = fixture(text)
+                envelope = self.envelope(root)
+                self.assertEqual(envelope["exit_code"], 0, envelope)
+                payload = envelope["payload"]
+                self.assertEqual(payload["journal_actions"], [])
+                self.assertEqual(payload["source"]["sha256"], hashlib.sha256(text.encode()).hexdigest())
+                report = payload["program"]
+                self.assertEqual(report["schema"], "fmine.capital-compact.v1")
+                s = report["summary"]
+                self.assertEqual(s, report["claim"]["value"])
+                self.assertEqual((s["subsets"], s["feasible"]), (len(choices), len(feasible)))
+                self.assertEqual(sum(v["count"] for v in s["first_failures"].values()), len(choices) - len(feasible))
+                for key, options in (("before_limit", before), ("winner", winners)):
+                    if not options:
+                        self.assertIsNone(s[key])
+                        continue
+                    mask, selected = min((sum(1 << names.index(name) for name in ids), ids) for ids in options)
+                    actual, expected = s[key], choices[selected]
+                    self.assertEqual((actual["mask"], actual["selected"], actual["ties"]), (mask, list(selected), len(options)))
+                    bits = int.from_bytes(bytes.fromhex(actual["tied_offsets_lsb0_hex"]), "little")
+                    self.assertEqual(bits << mask, sum(1 << sum(1 << names.index(name) for name in ids)
+                                                       for ids in options))
+                    self.assertEqual(Fraction(actual["spend_usd"]), expected["spend"])
+                    objective = expected.get("per_share", expected)
+                    self.assertEqual(Fraction(actual["mean"]), objective["mean"])
+                    self.assertEqual(Fraction(actual["tail_loss"]), objective["tail_loss"])
+                    self.assertEqual({state: Fraction(v) for state, v in actual["outcomes"]}, objective["values"])
+        self.refused('report = "compact"\n' + model(specification({f"c{i}": [i, i] for i in range(21)})))
+        self.refused('report = "unknown"\n' + model(wide))
+
     def test_bounded_eight_candidate_and_256_state_domains_are_explicit(self):
         self.program(specification({f"c{i}": [str(i)] for i in range(8)}, states=[("only", "1/1")], budget="4"))
         states = [(f"s{i:03}", "1/256") for i in range(256)]
