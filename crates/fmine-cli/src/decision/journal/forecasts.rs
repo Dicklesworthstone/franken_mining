@@ -67,7 +67,7 @@ pub(super) fn names(value: &str, limit: usize) -> Result<Vec<String>, String> {
 #[derive(Debug, Clone)]
 pub(super) struct ForecastLinks {
     journal_path: String,
-    commitments: Commitments,
+    pub(super) commitments: Commitments,
 }
 
 impl ForecastLinks {
@@ -301,9 +301,10 @@ fn cohort_json(cohort: &CohortReference) -> String {
 /// forecast selection. Count a shared member only once per decision.
 pub(super) fn coverage(
     journal: &Journal,
-    snapshots: &[Snapshot],
+    history: &super::History,
     forecast_path: &Path,
     forecast_head: Digest32,
+    obligations: Option<(PathBuf, Digest32)>,
 ) -> Result<Envelope, Refusal> {
     const SCOPE: &str = "Local pinned journals only. A verified link checks the declared cohorts and clock bounds. A decision without a link has unknown eligibility. No signed population, external time proof, completeness verdict, score or execution authority.";
     let forecasts = Journal::open_read(forecast_path, Some(forecast_head))?;
@@ -320,7 +321,7 @@ pub(super) fn coverage(
         "# Forecast coverage of recorded decisions\n\n{SCOPE}\n\nDecision head `{}`\n\nForecast head `{forecast_head}`\n\n| Decision sequence | Link | Distinct forecasts | Record head |\n|---|---|---|---|\n",
         journal.head()
     );
-    for (record, snapshot) in journal.records().iter().skip(1).zip(snapshots) {
+    for (record, snapshot) in journal.records().iter().skip(1).zip(&history.snapshots) {
         let (lower, upper) = record.time_bounds(journal.header())?;
         let head = record.chain_head()?;
         let mut members = BTreeSet::new();
@@ -367,10 +368,17 @@ pub(super) fn coverage(
     }
     let mut rows = Vec::new();
     let mut unused = 0;
+    let registrations = decisions::registrations(&forecasts, checks)?;
+    let obligations = match obligations {
+        Some((path, pin)) => {
+            super::obligations::compare(&path, pin, history, &registrations, &mut markdown)?
+        }
+        None => String::new(),
+    };
     markdown.push_str(
         "\n| Forecast | Decisions | Decision before (Unix ns) | Latest event | First publication digest |\n|---|---|---|---|---|\n",
     );
-    for r in decisions::registrations(&forecasts, checks)? {
+    for r in registrations {
         let n = usage.remove(&r.id).unwrap_or_default();
         unused += usize::from(n == 0);
         let _ = writeln!(
@@ -414,7 +422,7 @@ pub(super) fn coverage(
     let mut envelope = Envelope::ok(
         "decide journal show",
         format!(
-            r#"{{"schema":"fmine.decision-forecast-coverage.v1","read_only":true,"decision_journal_head":"{}","forecast_journal_head":"{forecast_head}","n_decisions":{},"n_unlinked_decisions":{unlinked},"n_registrations":{},"n_unreferenced_registrations":{unused},"decisions":[{}],"registrations":[{}]}}"#,
+            r#"{{"schema":"fmine.decision-forecast-coverage.v1","read_only":true,"decision_journal_head":"{}","forecast_journal_head":"{forecast_head}","n_decisions":{},"n_unlinked_decisions":{unlinked},"n_registrations":{},"n_unreferenced_registrations":{unused},"decisions":[{}],"registrations":[{}]{obligations}}}"#,
             journal.head(),
             choices.len(),
             rows.len(),

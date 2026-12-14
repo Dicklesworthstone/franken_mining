@@ -3320,6 +3320,7 @@ fn coverage_distinguishes_empty_forecasts_from_decision_genesis() {
     let compare = |forecast_journal, forecast_head| {
         execute_with_clock(
             &Command::ForecastCoverage {
+                obligations: None,
                 journal: f.journal.clone(),
                 head: f.initial,
                 forecast_journal,
@@ -3347,6 +3348,7 @@ fn pinned_coverage_starts_from_every_choice_and_preserves_original_publications(
     let f = Fixture::new();
     let mut p = Predictions::new(&f.root, "coverage");
     let coverage = |head, predictions: &Predictions| Command::ForecastCoverage {
+        obligations: None,
         journal: f.journal.clone(),
         head,
         forecast_journal: predictions.journal.clone(),
@@ -3495,6 +3497,211 @@ fn pinned_coverage_starts_from_every_choice_and_preserves_original_publications(
         }
     }
     assert_eq!(bytes(), unchanged);
+}
+
+#[test]
+fn separately_pinned_obligations_keep_absent_choices_and_reject_substitute_targets() {
+    let f = Fixture::new();
+    let preview = successful(execute_command(
+        &CliCommand::DecideCard {
+            model: f.model.clone(),
+        },
+        &f.root,
+    ));
+    let claim = field(
+        preview.payload_json.split_once(",\"card\":").unwrap().1,
+        "id",
+    );
+    let target = r#"model_key = "synthetic:mill"
+family = "throughput"
+author_role = "synthetic-role"
+domain = "dry"
+horizon = "day"
+site = "private-label"
+quantity = "ore"
+unit = "t"
+outcome_due = "1970-01-01T00:00:01Z"
+"#;
+    let obligation = |id: &str| {
+        format!(
+            "[[obligation]]\ndecision_id = \"{id}\"\ncode_revision = \"{REVISION}\"\nclaim_id = \"{claim}\"\n{target}"
+        )
+    };
+    let first = obligation("prospective-choice");
+    let second = obligation("second-choice").replace("private-label", "second-site");
+    let list = format!("{first}{second}");
+    let file = f.root.join("expected.toml");
+    fs::write(&file, &list).unwrap();
+    let pin = sha256(list.as_bytes());
+
+    let mut p = Predictions::new(&f.root, "obligations");
+    let register = |alias: &str, site: &str| {
+        format!(
+            "[[forecast]]\nid = \"{alias}\"\n{}kind = \"empirical\"\nsamples = \"2\"\n",
+            target.replace("private-label", site)
+        )
+    };
+    let freeze = |name: &str, members: &str| {
+        format!(
+            "[[cohort]]\nname = \"{name}\"\nmembers = \"{members}\"\nresolution_rule = \"Full day\"\neligible_sources = \"synthetic:issuer\"\nalpha = \"0.2\"\noutcome_lo = \"0\"\noutcome_hi = \"4\"\n"
+        )
+    };
+    p.append(&register("a", "private-label"), 700);
+    p.append(&freeze("one", "a"), 900);
+    p.append(&freeze("same", "a"), 1000);
+    let saved = successful(execute_with_clock(
+        &linked_record(&f, p.selection(&["one", "same"])),
+        &f.root,
+        &Clock(1200),
+    ));
+    let choice = head(&saved);
+    let forecast_journal = p.journal.clone();
+    let read = |text: &str, head, forecast_head| {
+        let path = f.root.join(sha256(text.as_bytes()).to_hex());
+        fs::write(&path, text).unwrap();
+        execute_with_clock(
+            &Command::ForecastCoverage {
+                journal: f.journal.clone(),
+                head,
+                forecast_journal: forecast_journal.clone(),
+                forecast_head,
+                obligations: Some((path, sha256(text.as_bytes()))),
+            },
+            &f.root,
+            &NoClock,
+        )
+    };
+    let report = |text: &str, head, forecast_head| {
+        let out = successful(read(text, head, forecast_head));
+        assert!(!out.payload_json.contains("private-label"));
+        assert!(!out.payload_json.contains("second-choice"));
+        parse_json(out.payload_json.as_bytes())
+            .unwrap()
+            .get("obligations")
+            .unwrap()
+            .clone()
+    };
+    let initial = report(&list, choice, p.head);
+    let status = |doc: &Json, i: usize| {
+        doc.get("rows").unwrap().as_array().unwrap()[i]
+            .get("status")
+            .unwrap()
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_eq!(
+        initial.get("sha256").unwrap().as_str(),
+        Some(pin.to_hex().as_str())
+    );
+    assert_eq!(initial.get("n_obligations").unwrap().u64(), Some(2));
+    assert_eq!(initial.get("n_matched").unwrap().u64(), Some(1));
+    assert_eq!(initial.get("n_unresolved_matched").unwrap().u64(), Some(1));
+    assert_eq!(
+        initial.get("first_gap_line").unwrap().u64(),
+        Some(first.lines().count() as u64 + 1)
+    );
+    assert_eq!(status(&initial, 0), "matched");
+    assert_eq!(status(&initial, 1), "missing_decision");
+    let complete = report(&first, choice, p.head);
+    assert_eq!(complete.get("n_matched"), complete.get("n_obligations"));
+    assert_eq!(complete.get("first_gap_line"), Some(&Json::Null));
+    for (original, replacement, expected) in [
+        ("private-label", "another-site", "missing_forecast"),
+        ("day", "month", "missing_forecast"),
+        (REVISION, &"b".repeat(40), "revision_mismatch"),
+        (claim, &format!("clm_{}", "f".repeat(32)), "claim_mismatch"),
+    ] {
+        assert_eq!(
+            status(
+                &report(&first.replace(original, replacement), choice, p.head),
+                0
+            ),
+            expected
+        );
+    }
+    for bad in [
+        String::new(),
+        first.repeat(2),
+        format!("{first}extra = 1\n"),
+    ] {
+        assert_eq!(
+            read(&bad, choice, p.head).refusal.unwrap().code,
+            "FMINE-REF-107"
+        );
+    }
+
+    let native = |format: &str, expected: Digest32| {
+        Process::new(binary())
+            .args(["decide", "journal", "show", "--journal"])
+            .arg(&f.journal)
+            .args(["--head", &choice.to_hex(), "--forecast-journal"])
+            .arg(&p.journal)
+            .args(["--forecast-head", &p.head.to_hex(), "--obligations"])
+            .arg(&file)
+            .args([
+                "--obligations-sha256",
+                &expected.to_hex(),
+                "--format",
+                format,
+            ])
+            .output()
+            .unwrap()
+    };
+    let json = native("json", pin);
+    assert!(
+        json.status.success(),
+        "{}",
+        String::from_utf8_lossy(&json.stdout)
+    );
+    assert_eq!(
+        json_field(
+            &parse_json(&json.stdout).unwrap(),
+            &["payload", "obligations"]
+        ),
+        &initial
+    );
+    let md = String::from_utf8(native("markdown", pin).stdout).unwrap();
+    assert!(md.contains("Matched 1 of 2") && md.contains("missing_decision"));
+    let wrong = native("json", sha256(first.as_bytes()));
+    assert!(!wrong.status.success());
+    assert!(
+        String::from_utf8(wrong.stdout)
+            .unwrap()
+            .contains("FMINE-REF-505")
+    );
+
+    // DESIGN. Both the second choice and its site were absent at the original cut.
+    // Adding two independent IDs with identical target and value cannot repair it.
+    p.append(&register("b", "second-site"), 1300);
+    p.append(&register("c", "second-site"), 1400);
+    p.append(&freeze("both", "b,c"), 1500);
+    assert_eq!(report(&list, choice, p.head), initial);
+    let mut next = f.record(choice, "second-choice", "build");
+    let Command::Record { forecasts, .. } = &mut next else {
+        panic!("record")
+    };
+    *forecasts = Some(p.selection(&["both"]));
+    let latest = head(&successful(execute_with_clock(
+        &next,
+        &f.root,
+        &Clock(1600),
+    )));
+    let duplicate = report(&list, latest, p.head);
+    assert_eq!(status(&duplicate, 1), "duplicate_forecast");
+    assert_eq!(duplicate.get("n_matched"), initial.get("n_matched"));
+    p.append(&format!("[[outcome]]\nforecast = \"a\"\nkind = \"published\"\navailable_at = \"1970-01-01T00:00:02Z\"\nvalue = \"2\"\nsource = \"synthetic:issuer\"\nvintage = \"original\"\nlocator = \"Synthetic!B1\"\nsha256 = \"{}\"\n","ab".repeat(32)), 2_000_000_020);
+    let published = report(&list, latest, p.head);
+    assert_eq!(
+        published.get("n_unresolved_matched").unwrap().u64(),
+        Some(0)
+    );
+    p.append(&format!("[[outcome]]\nforecast = \"a\"\nkind = \"restated\"\nsupersedes = 1\navailable_at = \"1970-01-01T00:00:03Z\"\nvalue = \"3\"\nsource = \"synthetic:issuer\"\nvintage = \"revision\"\nlocator = \"Synthetic!B1\"\nsha256 = \"{}\"\n","cd".repeat(32)), 3_000_000_020);
+    let revised = report(&list, latest, p.head);
+    for key in ["n_obligations", "n_matched", "sha256", "first_gap_line"] {
+        assert_eq!(revised.get(key), initial.get(key));
+    }
+    assert_eq!(status(&revised, 1), "duplicate_forecast");
 }
 
 #[test]
@@ -3671,6 +3878,7 @@ fn decision_review_requires_a_persisted_score_digest_and_original_complete_membe
     )
     .unwrap();
     let coverage = Command::ForecastCoverage {
+        obligations: None,
         journal: altered.clone(),
         head: altered_pin,
         forecast_journal: p.journal.clone(),

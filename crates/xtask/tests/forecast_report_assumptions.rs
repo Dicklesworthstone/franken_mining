@@ -625,6 +625,7 @@ fn decision_links_must_precede_report_support_even_on_legacy_replay() {
     let review = |path: &Path, head, error: Option<&str>| {
         for command in [
             Decision::ForecastCoverage {
+                obligations: None,
                 journal: path.into(),
                 head,
                 forecast_journal: f.path.clone(),

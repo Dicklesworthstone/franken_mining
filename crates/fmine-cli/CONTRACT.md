@@ -2034,6 +2034,21 @@ and its availability and recording instants. Times are signed Unix nanoseconds e
 The view omits names, rationale, source paths, raw outcomes and scores. These local pins cannot
 prove that the journals contain every decision or that every resolvable claim has a forecast.
 
+DESIGN (bd-2u9x.3). Add `--obligations <toml> --obligations-sha256 <hex>` to that two-head
+comparison to detect choices missing even from the decision journal. Pin the list independently.
+The 4 MiB UTF-8 file contains only `[[obligation]]` tables. Each row names `decision_id`,
+`code_revision`, the reviewed card's `claim_id`, and an exact forecast target using the registration
+fields `model_key`, `family`, `author_role`, `domain`, `horizon`, `site`, `quantity`, `unit` and
+`outcome_due`. Include `physical_start` for a plant or report target. Use quoted strings and UTC
+`YYYY-MM-DDTHH:MM:SSZ` instants. Empty or repeated obligations refuse. Use anonymous role and site IDs.
+
+The `obligations` object cites the file digest, each table's source line and the first unmatched line.
+Only one distinct matching forecast ID in the decision's original cohorts counts. Missing decisions,
+different revisions or claims, unlinked choices, missing targets and duplicate forecasts remain in the
+denominator. Untagged forecasts cannot supply a segment. Later publications update resolution separately.
+The supplied list has no verified signature or freeze time. A match establishes local linkage under the
+declared clocks and labels. It does not certify eligibility or complete coverage of the underlying decisions.
+
 ### Issued-output reliance (BD-347)
 
 `assure public --output <new-path>` requires `--journal`, `--head`, `--release-key`, `--trust-host-clock`,

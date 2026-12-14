@@ -1,0 +1,139 @@
+//! DESIGN (bd-2u9x.3). Keep supplied obligations in file order, including choices
+//! absent from both histories. A digest binds the input, without attesting its date.
+//! Determinism: Exact (ordered identifiers, segment labels and integer deadlines).
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fmt::Write as _;
+use std::path::Path;
+
+use fmine_core::{ObjectId, id::PrefixKind};
+use fmine_registry::toml_subset::{TomlValue, parse_subset};
+
+use super::{
+    Digest32, History, Refusal, clean, integrity, invalid, js, valid_revision, worksheet_input,
+};
+use crate::forecast::live::decisions::{Registration, Target};
+
+pub(super) fn compare(
+    path: &Path,
+    pin: Digest32,
+    history: &History,
+    registrations: &[Registration],
+    markdown: &mut String,
+) -> Result<String, Refusal> {
+    let (text, source) = worksheet_input::read(path, "decision obligations", 4 * 1024 * 1024)?;
+    if source.artifact_sha256 != pin.0 {
+        return Err(integrity(
+            "decision obligations differ from the supplied SHA-256",
+        ));
+    }
+    let doc = parse_subset(&text).map_err(|e| invalid(e.to_string()))?;
+    if !doc.top.is_empty() || doc.rows.is_empty() {
+        return Err(invalid("expected one or more [[obligation]] rows only"));
+    }
+
+    // DESIGN. Index only the original links verified at each decision prefix.
+    // Overlapping cohorts can repeat an ID, distinct forecasts for one target cannot collapse.
+    let by_id: BTreeMap<_, _> = registrations.iter().map(|r| (r.id, r)).collect();
+    let mut linked = BTreeMap::<_, BTreeSet<ObjectId>>::new();
+    for (i, snapshot) in history.snapshots.iter().enumerate() {
+        if let Some(links) = &snapshot.forecasts {
+            for id in links.commitments.cohorts.iter().flat_map(|c| &c.members) {
+                if let Some(target) = by_id.get(id).and_then(|r| r.target.as_ref()) {
+                    linked.entry((i, target)).or_default().insert(*id);
+                }
+            }
+        }
+    }
+    let mut seen = BTreeSet::new();
+    let mut listed = BTreeSet::new();
+    let mut rows = Vec::new();
+    let mut matched = 0;
+    let mut unresolved = 0;
+    let mut first_gap = None;
+    let _ = writeln!(
+        markdown,
+        "\n## Supplied obligations\n\nSHA-256 `{pin}`\n\n| Source line | Link | Latest event |\n|---|---|---|"
+    );
+    for row in &doc.rows {
+        let line = row.line;
+        let label = |key| match row.get(key).map(|field| &field.value) {
+            Some(TomlValue::Str(value)) if clean(value, 256) => Ok(value.as_str()),
+            _ => Err(invalid(format!(
+                "invalid {key} on obligation at line {line}"
+            ))),
+        };
+        let decision = label("decision_id")?;
+        let revision = label("code_revision")?;
+        let claim = label("claim_id")?;
+        if row.table != "obligation"
+            || !valid_revision(revision)
+            || !claim
+                .parse::<ObjectId>()
+                .is_ok_and(|id| id.kind == PrefixKind::Claim)
+        {
+            return Err(invalid(format!(
+                "invalid obligation identity at line {line}"
+            )));
+        }
+        let target = Target::expected(row)
+            .map_err(|_| invalid(format!("invalid forecast target at line {line}")))?;
+        let index = history.ids.get(decision).copied();
+        let mut candidates = None;
+        let status = match index.map(|i| (i, &history.snapshots[i])) {
+            None => "missing_decision",
+            Some((_, s)) if s.code_revision != revision => "revision_mismatch",
+            Some((_, s)) if s.claim_id != claim => "claim_mismatch",
+            Some((_, s)) if s.forecasts.is_none() => "unlinked",
+            Some((i, _)) => {
+                candidates = linked.get(&(i, &target));
+                match candidates.map(BTreeSet::len) {
+                    None => "missing_forecast",
+                    Some(1) => "matched",
+                    Some(_) => "duplicate_forecast",
+                }
+            }
+        };
+        if !seen.insert((decision, revision, claim, target)) {
+            return Err(invalid(format!("duplicate obligation at line {line}")));
+        }
+        if let Some(i) = index {
+            listed.insert(i);
+        }
+        let event = if status == "matched" {
+            let r = candidates
+                .and_then(BTreeSet::first)
+                .and_then(|id| by_id.get(id))
+                .ok_or_else(|| integrity("matched forecast is unavailable"))?;
+            matched += 1;
+            unresolved += usize::from(r.first_published.is_none());
+            Some(r.status)
+        } else {
+            first_gap.get_or_insert(line);
+            None
+        };
+        let _ = writeln!(markdown, "| {line} | {status} | {} |", event.unwrap_or("—"));
+        let ids = candidates
+            .into_iter()
+            .flatten()
+            .map(|id| js(&id.to_string()))
+            .collect::<Vec<_>>()
+            .join(",");
+        rows.push(format!(
+            r#"{{"source_line":{line},"decision_sequence":{},"status":"{status}","forecast_ids":[{ids}],"latest_event":{}}}"#,
+            index.map_or_else(|| "null".into(), |i| (i+1).to_string()),
+            event.map_or_else(|| "null".into(), js)
+        ));
+    }
+    let total = rows.len();
+    let unlisted = history.snapshots.len() - listed.len();
+    let _ = writeln!(
+        markdown,
+        "\nMatched {matched} of {total} supplied obligations. Unresolved matches {unresolved}. Unlisted decisions {unlisted}."
+    );
+    Ok(format!(
+        r#","obligations":{{"sha256":"{pin}","n_obligations":{total},"n_matched":{matched},"n_unresolved_matched":{unresolved},"n_unlisted_decisions":{unlisted},"first_gap_line":{},"rows":[{}]}}"#,
+        first_gap.map_or_else(|| "null".into(), |line| line.to_string()),
+        rows.join(",")
+    ))
+}

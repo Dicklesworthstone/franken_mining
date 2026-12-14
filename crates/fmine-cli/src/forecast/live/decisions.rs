@@ -5,8 +5,11 @@
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use crate::forecast::{Row, segments};
 use fmine_calib::ledger::OutcomeKind;
+use fmine_calib::ledger::segments::ForecastSegment;
 use fmine_core::ObjectId;
+use fmine_registry::toml_subset::TomlRow;
 
 use super::{
     Digest32, Entry, Journal, Refusal, RefusalCode, Replay, absent, apply, digest_is_bound,
@@ -188,10 +191,58 @@ pub(crate) struct Publication {
     pub recorded_ns: i64,
 }
 
+/// DESIGN (bd-2u9x.3). Match a declared target without requiring a registration
+/// ID, which cannot exist yet when the obligation precedes the registration.
+#[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) struct Target {
+    segment: ForecastSegment,
+    due_ns: i64,
+    cutoff_ns: i64,
+}
+
+impl Target {
+    pub(crate) fn expected(row: &TomlRow) -> Result<Self, Refusal> {
+        let row = Row(row);
+        row.allowed(
+            &[
+                "decision_id",
+                "code_revision",
+                "claim_id",
+                "model_key",
+                "outcome_due",
+                "physical_start",
+            ],
+            &segments::FIELDS,
+        )?;
+        let metadata = segments::parse(&row)?.ok_or_else(|| invalid("missing forecast segment"))?;
+        metadata.validate()?;
+        let model_key = row.string("model_key")?.to_owned();
+        let due_ns = row.time("outcome_due")?;
+        let cutoff_ns = if row.0.get("physical_start").is_some() {
+            let start = row.time("physical_start")?;
+            if start >= due_ns {
+                return Err(invalid("physical start must precede the outcome deadline"));
+            }
+            start
+        } else {
+            due_ns
+        };
+        Ok(Self {
+            segment: ForecastSegment {
+                model_key,
+                metadata,
+            },
+            due_ns,
+            cutoff_ns,
+        })
+    }
+}
+
 pub(crate) struct Registration {
     pub id: ObjectId,
     pub registered_ns: i64,
     pub prospective_until_ns: i64,
+    pub target: Option<Target>,
     pub due_ns: i64,
     pub first_published: Option<Publication>,
     pub last_event: Option<Digest32>,
@@ -221,10 +272,19 @@ pub(crate) fn registrations(
                 Some(OutcomeKind::Published { .. }) => "published",
                 Some(OutcomeKind::Restated { .. }) => "restated",
             };
+            let prospective_until_ns = registration_deadline(&state, forecast);
             Ok(Registration {
                 id,
                 registered_ns: forecast.registered_ns,
-                prospective_until_ns: registration_deadline(&state, forecast),
+                prospective_until_ns,
+                target: forecast.metadata.as_ref().map(|metadata| Target {
+                    segment: ForecastSegment {
+                        model_key: forecast.model_key.clone(),
+                        metadata: metadata.clone(),
+                    },
+                    due_ns: forecast.freeze_time_ns,
+                    cutoff_ns: prospective_until_ns,
+                }),
                 due_ns: forecast.freeze_time_ns,
                 first_published: first.map(|event| Publication {
                     digest: event.digest,
