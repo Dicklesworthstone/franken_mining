@@ -1,6 +1,7 @@
 """DESIGN: independent exact capital-selection checks under reported bootstrap draws.
 
-The Rust sampler's count vectors are the test inputs, not an expected fixture.
+The two-state cases also check ordered counts against independently calculated
+draw digests. Other scenarios take the count vectors as inputs to the ranking.
 This oracle independently enumerates the original feasible population from the
 declared economic inputs, then recomputes every replicate's means, signed tails,
 joint risk limits, complete co-winner set and selection/flip frequencies using
@@ -11,14 +12,15 @@ All models here are synthetic conditional laws, not calibrated investment advice
 
 import argparse
 import copy
-from fractions import Fraction as F
 import hashlib
 import importlib.util
 import json
-from pathlib import Path
 import subprocess
 import tempfile
+import time
 import unittest
+from fractions import Fraction as F
+from pathlib import Path
 
 
 def reference(name):
@@ -54,6 +56,8 @@ def model(spec, reverse=False):
         writer = valuation.model
     elif "capital_calls" in spec.get("entity_funding", {}):
         writer = calls.model
+    elif "debt" in spec.get("entity_funding", {}):
+        writer = calls.debt.model
     elif "entity_funding" in spec:
         writer = entity.model
     elif "recourse" in spec:
@@ -75,6 +79,9 @@ def population(spec, adaptive):
         rows = (valuation.expected_policies if adaptive else valuation.expected_static)(spec)["rows"]
     elif "capital_calls" in spec.get("entity_funding", {}):
         rows = calls.expected(spec, adaptive)["rows"]
+    elif "debt" in spec.get("entity_funding", {}):
+        debt = calls.debt
+        rows = (debt.expected_policies if adaptive else debt.expected_static)(spec)["rows"]
     elif "entity_funding" in spec:
         rows = (entity.expected_policies if adaptive else entity.expected_static)(spec)["rows"]
     elif adaptive:
@@ -109,14 +116,25 @@ def rank(rows, weights, tail):
     return winners, runner_up, means
 
 
+def candidate_keys(spec, adaptive):
+    scopes = [("static", None)]
+    if adaptive:
+        scopes = [("initial", None)] + [("realized_state", state) for state, _ in sorted(spec["states"])]
+    names = sorted(candidate["id"] for candidate in spec["candidates"])
+    return [(name, scope, state) for scope, state in scopes for name in names]
+
+
 class CapitalStabilityScenarios(unittest.TestCase):
+    def check_identities(self, expected, rows):
+        actual = [(row["candidate_id"], row["scope"], row["state_id"]) for row in rows]
+        self.assertEqual(actual, expected, "ordered candidate identities")
+
     def program(self, spec, root=None):
+        static_keys = candidate_keys(spec, False)
+        adaptive_keys = candidate_keys(spec, True) if "recourse" in spec else []
         root = fixture(model(spec)) if root is None else root
         raw = (root / FILE).read_bytes()
-        output = subprocess.run([str(BINARY), "decide", "program", FILE, "--workspace", str(root)],
-                                capture_output=True, text=True, check=False, timeout=60)
-        self.assertEqual(output.returncode, 0, output.stdout + output.stderr)
-        envelope = json.loads(output.stdout)
+        envelope = json.loads(self.command(root, ["--json"]))
         self.assertEqual(envelope["exit_code"], 0)
         self.assertIsNone(envelope["refusal"])
         self.assertTrue(all(flag is False for flag in envelope["flags"].values()))
@@ -126,22 +144,55 @@ class CapitalStabilityScenarios(unittest.TestCase):
         report = envelope["payload"]["program"]
         adaptive = "recourse" in spec
         static = report["static_comparison"] if adaptive else report
-        self.check_report(static, spec, False)
+        self.check_report(static, spec, False, static_keys)
         claim = static["inputs"]["selection_stability"]
         self.assertEqual(claim["evidence"], "assumed")
         self.assertIn(claim["id"], static["claim"]["parents"])
         self.assertTrue(claim["anchors"])
         self.assertTrue(all(anchor["sha256"] == source["sha256"] for anchor in claim["anchors"]))
         if adaptive:
-            self.check_report(report, spec, True)
+            self.check_report(report, spec, True, adaptive_keys)
             self.assertIn(claim["id"], report["claim"]["parents"])
             counts = lambda value: [row["state_counts"] for row in value["summary"]["selection_frequency"]["replicates"]]
             self.assertEqual(counts(report), counts(static))
         for flag in ("reserve_disclosure_claim", "execution_authorized", "geotechnical_signoff", "regulatory_compliance_claim"):
             self.assertFalse(report[flag])
+        self.check_rendered(spec, root, report)
+        print(f"source={source['sha256']} model={report['digest']} plan={claim['value_tag']} "
+              f"seed={design(spec)['seed']} draws={design(spec)['replicates']}x{design(spec)['draws_per_replicate']} "
+              f"keys={len(static_keys)+len(adaptive_keys)} differences=0")
         return report
 
-    def check_report(self, report, spec, adaptive):
+    def check_rendered(self, spec, root, report):
+        # The arithmetic checks above have already established each bound independently.
+        tables = []
+        for comparison in ([report, report["static_comparison"]] if "recourse" in spec else [report]):
+            stability = comparison["summary"]["selection_frequency"]
+            rows = []
+            for row in stability["candidate_frequencies"]:
+                cells = [row["candidate_id"], row["scope"], row["state_id"] or "—",
+                         row["certain_replicates"], row["possible_replicates"],
+                         row["frequency_lower"], row["frequency_upper"]]
+                rows.append("| " + " | ".join(map(str, cells)).replace("_", r"\_") + " |")
+            tables.append("\n".join(rows))
+        for flags in (["--brief"], ["--format", "markdown"]):
+            text = self.command(root, flags)
+            parts = text.split("### Candidate inclusion bounds\n")
+            self.assertEqual(len(parts), len(tables) + 1, flags)
+            for part, rows in zip(parts[1:], tables, strict=True):
+                self.assertEqual(part.split("|---:|\n", 1)[-1].split("\n\n", 1)[0], rows, flags)
+
+    def command(self, root, flags, refused=False):
+        command = [str(BINARY), "decide", "program", FILE, "--workspace", str(root), *flags]
+        start = time.monotonic()
+        a, b = [subprocess.run(command, capture_output=True, timeout=60, check=False) for _ in range(2)]
+        self.assertEqual((a.returncode, a.stdout), (b.returncode, b.stdout))
+        self.assertEqual(a.returncode != 0, refused, a.stdout[:1024])
+        print(f"{self.id()} command={command} exit={a.returncode} elapsed={time.monotonic()-start:.3f}s "
+              f"repeat=identical sha256={hashlib.sha256(a.stdout).hexdigest()}")
+        return a.stdout.decode()
+
+    def check_report(self, report, spec, adaptive, keys):
         summary = report["summary"]
         result = summary["selection_frequency"]
         self.assertEqual(summary["selection_frequency_status"], "conditional_weighted_bootstrap")
@@ -172,9 +223,8 @@ class CapitalStabilityScenarios(unittest.TestCase):
         self.assertEqual(len(result["replicates"]), replications)
         selected = dict.fromkeys(by_id, 0)
         feasible = dict.fromkeys(by_id, 0)
-        projections = [("initial", None), *(("realized_state", state) for state in states)] if adaptive else [("static", None)]
-        candidate_counts = {(candidate["id"], scope, state): [0, 0] for candidate in spec["candidates"]
-                            for scope, state in projections}
+        self.check_identities(keys, result["candidate_frequencies"])
+        candidate_counts = {key: [0, 0] for key in keys}
 
         def includes(alternative, candidate, scope, state):
             key = keys_by_id[alternative]
@@ -265,15 +315,31 @@ class CapitalStabilityScenarios(unittest.TestCase):
         self.assertTrue(growth["fragile"])
         count = sum(row["state_counts"][0] <= 1 for row in report["summary"]["selection_frequency"]["replicates"])
         self.assertEqual(growth["co_winner_replicates"], count)
+        self.assertEqual(count, 94)
         self.assertEqual(self.frequency(report, ("steady",))["co_winner_replicates"], 200 - count)
 
     def test_all_co_winners_survive_without_arbitrary_tie_breaks(self):
-        report = self.program(base.specification({"left": [5, 5], "right": [5, 5]}, budget="1"))
+        spec = base.specification({"left": [5, 5], "right": [5, 5]}, budget="1")
+        report = self.program(spec)
         for name in ("left", "right"):
             self.assertEqual(self.frequency(report, (name,))["co_winner_replicates"], 200)
         for row in report["summary"]["selection_frequency"]["candidate_frequencies"]:
             self.assertEqual((row["certain_replicates"], row["possible_replicates"]), (0, 200))
         self.assertEqual(F(report["summary"]["selection_frequency"]["possible_flip_frequency"]), 0)
+        rows = copy.deepcopy(report["summary"]["selection_frequency"]["candidate_frequencies"])
+        keys = candidate_keys(spec, False)
+        with self.assertRaisesRegex(AssertionError, "ordered candidate identities"):
+            self.check_identities(keys, rows[1:])
+        rows[0]["candidate_id"], rows[1]["candidate_id"] = rows[1]["candidate_id"], rows[0]["candidate_id"]
+        with self.assertRaisesRegex(AssertionError, "ordered candidate identities"):
+            self.check_identities(keys, rows)
+
+    def test_debt_is_required_even_when_the_unfunded_project_has_the_same_payoff(self):
+        report = self.program(calls.debt.financing_example())
+        self.assertEqual(self.frequency(report, ("borrow", "project"))["co_winner_replicates"], 200)
+        self.assertFalse(self.frequency(report, ("project",))["structurally_feasible"])
+        self.assertEqual(self.frequency(report, ("project",))["co_winner_replicates"], 0)
+        self.program(calls.debt.recourse_example())
 
     def test_partial_ties_have_distinct_definite_and_possible_flips(self):
         spec = base.specification({"left": [6, 0], "right": [0, 6]},
@@ -335,6 +401,27 @@ class CapitalStabilityScenarios(unittest.TestCase):
         bad_build = next(row for row in result["candidate_frequencies"]
                          if row["candidate_id"] == "build" and row["state_id"] == "bad")
         self.assertEqual(bad_build["possible_replicates"], 0)
+
+    def test_undeclared_and_incompatible_designs_never_report_selection_odds(self):
+        root = fixture(base.model(fragile_example()))
+        report = json.loads(self.command(root, ["--json"]))["payload"]["program"]
+        self.assertIsNone(report["summary"]["selection_frequency"])
+        self.assertFalse(report["selection_review"]["qualified"])
+        self.assertEqual(report["selection_review"]["code"], "FMINE-REF-201")
+        for flags in (["--brief"], ["--format", "markdown"]):
+            text = self.command(root, flags)
+            self.assertIn("Descriptive only", text)
+            self.assertIn("Declare [[selection_stability]]", text)
+            self.assertNotIn("Candidate inclusion bounds", text)
+        kpi = (Path(__file__).resolve().parents[3] / "tests/capital/kpi_constraints.toml").read_text()
+        stress = base.block("robustness", {"method": "wasserstein_1", "radius": "0/1",
+                            "metric_basis": "Unit metric", "radius_basis": "No stress"})
+        stress += base.block("transport_distance", {"from": "base", "to": "base", "value": "0/1"})
+        for extra in (base.block("selection_stability", DESIGN), stress):
+            result = json.loads(self.command(fixture(kpi + extra), ["--json"], refused=True))
+            self.assertIsNone(result["payload"])
+            self.assertEqual(result["refusal"]["code"], "FMINE-REF-506")
+            self.assertIn("KPI constraints currently require", result["refusal"]["what"])
 
     def test_replay_source_order_seed_and_replicate_prefix_are_bound(self):
         spec = fragile_example()
