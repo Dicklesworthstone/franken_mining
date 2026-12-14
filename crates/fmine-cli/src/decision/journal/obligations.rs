@@ -94,9 +94,6 @@ pub(super) fn compare(
                 }
             }
         };
-        if !seen.insert((decision, revision, claim, target)) {
-            return Err(invalid(format!("duplicate obligation at line {line}")));
-        }
         if let Some(i) = index {
             listed.insert(i);
         }
@@ -119,6 +116,9 @@ pub(super) fn compare(
             .map(|id| js(&id.to_string()))
             .collect::<Vec<_>>()
             .join(",");
+        if !seen.insert((decision, revision, claim, target)) {
+            return Err(invalid(format!("duplicate obligation at line {line}")));
+        }
         rows.push(format!(
             r#"{{"source_line":{line},"decision_sequence":{},"status":"{status}","forecast_ids":[{ids}],"latest_event":{}}}"#,
             index.map_or_else(|| "null".into(), |i| (i+1).to_string()),
