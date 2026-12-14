@@ -12,6 +12,7 @@ import tempfile
 import unittest
 from collections import Counter
 from contextlib import redirect_stderr
+from fractions import Fraction
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
@@ -67,27 +68,122 @@ class RestoreQ4(unittest.TestCase):
         # DESIGN. Check multiplicity before pairing states. Never pair two ambiguous keys by row order.
         keys = {name: [] for name, _ in historical}
         states = {}
-        for file, sheet, column, _, family, state, reason in instances:
+        for file, sheet, column, subject, family, state, reason in instances:
             family = reader["AISC_FAMILIES"][family]
             keys[file].append([sheet, column, family])
             key = file, sheet, column, family
             self.assertNotIn(key, states)
-            states[key] = state, reason
+            states[key] = subject, state, reason
         self.assertEqual(len(instances), 2915)
         sealed = [{"file": name, "aisc_identities": items} for name, items in keys.items()]
         self.assertIs(reader["identity_coverage"](payload, sealed, self.rows), True)
         differences = Counter()
+        share_needed = []
         for item in payload["instances"]:
             file, location = item["at"].split(":", 1)
             sheet, cell = location.rsplit("!", 1)
             family = item["family"]
-            state, reason = states.pop((file, sheet, cell.rstrip("0123456789"), family))
+            subject, state, reason = states.pop((file, sheet, cell.rstrip("0123456789"), family))
+            if (family, state, reason) == ("cos_per_oz", "v", "attributable share needed"):
+                share_needed.append((subject, item))
             if state != item["state"]:
                 differences[family, state, item["state"], str(reason)] += 1
         self.assertFalse(states)
         print(f"Q3 classification agreement {len(instances) - differences.total()}/{len(instances)}")
         for (family, reader_state, importer_state, reason), count in sorted(differences.items()):
             print(f"{count} {family} reader={reader_state} importer={importer_state} reason={reason}")
+        self.assertEqual(differences, {("cos_per_oz", "v", state, "attributable share needed"): count
+                                       for state, count in (("i", 343), ("iv", 83))})
+        self.check_ownership(share_needed, payload["public_claims"]["cells"])
+        self.assertEqual(reader["protocol_digest"](), self.trial["protocol_sha256"])
+
+    def check_ownership(self, rows, claims):
+        # DESIGN. Historical comparison only. Keep these three modules outside the trial workspace.
+        extra = self.work / "historical"
+        extra.mkdir()
+        for name in ("share_census.py", "region_census.py", "hidden_census.py"):
+            with (extra / name).open("xb") as out:
+                out.write(kit.frozen("scripts/oracle/" + name))
+        sys.path.insert(0, str(extra))
+        import region_census
+        import share_census
+
+        digests = dict(self.historical)
+        expected, regional = {}, set()
+        for kind, site in share_census.run(self.root):
+            at = f"{site['file']}:{site['sheet']}!{site['cell']}"
+            self.assertNotIn(at, expected)
+            expected[at] = site["subject"], site["state"], kind
+            if kind == "regions_v":
+                regional.add(at)
+        for region in region_census.gather(self.root):
+            at = f"{region['file']}:{region['sheet']}!{region['cell']}"
+            regional.remove(at)
+            self.assertEqual(expected[at], (region["region"], "v", "regions_v"))
+            verdict = region_census.evaluate(region)[0]
+            state = {"not_refuted": "i", "refuted": "iv", "refused": "v"}[verdict]
+            expected[at] = region["region"], state, "region"
+        self.assertFalse(regional)
+        self.assertEqual(len(expected), 426)
+        targets = {c["at"]: c for c in claims if c["at"] in expected}
+        self.assertEqual(Counter(c["at"] for c in claims if c["at"] in expected), Counter(expected.keys()))
+
+        def compare(actual):
+            self.assertEqual(Counter(i["at"] for _, i in actual), Counter(expected.keys()))
+            residuals = {}
+            for subject, item in actual:
+                at = item["at"]
+                name, state, kind = expected[at]
+                claim = targets[at]
+                sha = digests[at.split(":", 1)[0]]
+                self.assertEqual((subject, claim["subject"], claim["sha256"]), (name, name, sha), at)
+                rates = [(o["at"], o["claim_id"], o["sha256"]) for o in item["cited"]["operands"]
+                         if o["role"] == "rate"]
+                self.assertEqual(rates, [(at, claim["claim_id"], sha)], at)
+                if state != item["state"]:
+                    residuals[at] = name, kind, state, item["state"]
+            return residuals
+
+        residuals = compare(rows)
+        regions = sum(kind == "region" for _, _, kind in expected.values())
+        print(f"Q3 historical site and region agreement {len(rows) - len(residuals)}/{len(rows)} "
+              f"({len(rows) - regions} sites, {regions} regions)")
+        for at, (subject, kind, state, actual) in sorted(residuals.items()):
+            print(f"{at} {digests[at.split(':', 1)[0]]} {subject} {kind} reader={state} importer={actual}")
+        file = "Barrick_Q3_2026_AISC.xlsx"
+        sheets = ("Q3 2026", "YTD Q3 2026")
+        self.assertEqual(residuals, {f"{file}:{sheet}!L19": ("Kibali", "no_registered_share", "v", "i")
+                                     for sheet in sheets})
+
+        # FACT (E860). The nonzero adjustment follows TCC. Check both hypotheses on source operands.
+        corpus, quarters, stats = share_census.registry(self.root)
+        book = share_census.load(Path(corpus) / file)
+        labels = share_census.load(Path(corpus) / stats[quarters[file]])
+        share = Fraction(9, 20)
+        for sheet, period in zip(sheets, ("QTD", "YTD"), strict=True):
+            self.assertEqual(share_census.find_label(labels[period], "Kibali"), [("A16", share)])
+            cells = book[sheet]
+            self.assertEqual(share_census.sheet_layout(cells), (5, 18, 19, "A32"))
+            self.assertEqual([cells[r].lower() for r in ("A9", "A10", "A16")],
+                             ["non-controlling interests", "total cash costs", "non-controlling interests"])
+            self.assertEqual(share_census.integer(cells, "L9"), 0)
+            self.assertNotEqual(share_census.integer(cells, "L16"), 0)
+            operands = [share_census.integer(cells, ref) for ref in ("L5", "L18", "L19")]
+            self.assertTrue(share_census.check(Fraction(1), *operands)[0])
+            self.assertFalse(share_census.check(share, *operands)[0])
+
+        subject, first = rows[0]
+        shifted = {**first, "at": first["at"] + "0"}
+        bad = [{**o, "sha256": "0" * 64} if o["role"] == "rate" else o for o in first["cited"]["operands"]]
+        changed = {**first, "cited": {"operands": bad}}
+        for case, altered in (("missing", rows[1:]), ("duplicate", rows + rows[:1]),
+                              ("row", [(subject, shifted), *rows[1:]]), ("hash", [(subject, changed), *rows[1:]])):
+            with self.subTest(case=case), self.assertRaises(AssertionError):
+                compare(altered)
+        swap = {next(i["at"] for _, i in rows if i["state"] == s and i["at"] not in residuals): other
+                for s, other in (("i", "iv"), ("iv", "i"))}
+        swapped = [(s, {**i, "state": swap.get(i["at"], i["state"])}) for s, i in rows]
+        self.assertEqual(set(compare(swapped)), residuals.keys() | swap.keys())
 
     def test_two_row_contract_and_substitutions(self):
         # DESIGN. Only exercise the frozen append contract here. No invented workbook or release.

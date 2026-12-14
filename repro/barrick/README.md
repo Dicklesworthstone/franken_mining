@@ -47,6 +47,14 @@ reader refused for lack of an attributable share. The importer classified 343 as
 undecidable. The restore command verifies the ZIP, binary, registry prefix,
 seven reader files and workbook bytes before writing the intake directory. Keep its original record intact.
 
+**FACT (bd-prmn.10, historical Q3 only).** The test separately runs the site and region readers from
+`3977d7f7` on those 426 cells. They agree with the importer on 373 of 375 site rates and all 51 regional
+rates, bringing the historical comparison to 2,913 of 2,915. Both remaining refusals are Kibali
+(`Barrick_Q3_2026_AISC.xlsx`, `Q3 2026!L19` and `YTD Q3 2026!L19`). The test prints their source hash
+and checks [E860](../../planning/mor/MOR_CASE.md) directly. The operating adjustment is zero and the
+sustaining adjustment comes after total cash costs. Both rates fit the printed amounts and fail if
+ownership is applied again. The original refusals stay in the comparison. The Q4 protocol is unchanged.
+
 **DESIGN (bd-s9j3.4).** After disclosure, use the restored launcher for both steps. Clear any inherited
 `FMINE_WORKSPACE`, `FMINE_BLIND_RECORD` and `FMINE_FETCH_BASE` overrides. Supply the two issuer URLs directly.
 
