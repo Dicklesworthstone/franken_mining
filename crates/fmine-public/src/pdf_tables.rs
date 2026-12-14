@@ -148,9 +148,13 @@ impl PdfTables {
                 let assessment = if invalid {
                     tables.clone()
                 } else {
+                    // DESIGN (bd-0tq3). The external equality belongs to the joint solve.
+                    // Keep the filing's own opening operand in its standalone arithmetic.
+                    let mut local = definition.clone();
+                    local.opening_from = None;
                     let single = TableIdentityRegistry {
                         issuer: registry.issuer.clone(),
-                        identities: vec![definition.clone()],
+                        identities: vec![local],
                         reserve_rows: Vec::new(),
                         geo_checks: Vec::new(),
                         cutoffs: Vec::new(),
@@ -268,6 +272,19 @@ impl PdfTables {
                 i.state.code(),
                 text(&i.reason)
             );
+        }
+        for d in &self.tables.definitions {
+            if let Some(prior) = &d.opening_from {
+                let (state, reason) = classify(&self.tables, &format!("{}:opening", d.id));
+                let _ = writeln!(
+                    out,
+                    "\nJoint check of the close of `{}` against the opening of `{}` returned ({}). {}",
+                    text(prior),
+                    text(&d.id),
+                    state.code(),
+                    text(&reason)
+                );
+            }
         }
         out.push_str("\n### Source operands\n\n| Locator | Printed token / unit / basis / period | Document SHA-256 |\n|---|---|---|\n");
         for c in &self.tables.cells {
@@ -620,6 +637,7 @@ mod tests {
             doc: doc.file.clone(),
             family: "invented_balance".into(),
             kind: IdentityKind::Sum,
+            opening_from: None,
             total: "total".into(),
             total_period: "2030".into(),
             unit: "Moz".into(),
@@ -744,6 +762,67 @@ mod tests {
             i.assessment.components[0].component.outcome,
             Outcome::Feasible { .. }
         )));
+    }
+
+    #[test]
+    fn filed_balances_keep_individual_verdicts_and_checked_opening_links() {
+        let mut docs = [document("earlier.pdf", 'a'), document("later.pdf", 'b')];
+        docs[0].published_at = "2030-02-01".into();
+        let mut prior = sum("prior", &docs[0], &["opening", "move"], "gold");
+        prior.kind = IdentityKind::RollForward;
+        prior.total = "stock".into();
+        prior.total_period = "2029".into();
+        prior.terms[0].role = TermRole::Opening;
+        prior.terms[0].period = "2028".into();
+        prior.terms[1].role = TermRole::Move;
+        prior.terms[1].period = "2029".into();
+        let mut later = prior.clone();
+        later.id = "later".into();
+        later.doc = docs[1].file.clone();
+        later.opening_from = Some(prior.id.clone());
+        later.total_period = "2030".into();
+        later.terms[0].quantity = prior.total.clone();
+        later.terms[0].period = prior.total_period.clone();
+        later.terms[1].period = later.total_period.clone();
+        let definitions = registry(vec![later, prior]);
+        definitions.validate(&docs).unwrap();
+        let cell = |i: usize, name: &str, period: &str, token: &str| {
+            let mut r = reading(&docs[i], name, token, "gold");
+            r.period = period.into();
+            r.locator.col = period.into();
+            r
+        };
+        let mut rows = [
+            cell(0, "opening", "2028", "8"),
+            cell(0, "move", "2029", "2"),
+            cell(0, "stock", "2029", "10"),
+            cell(1, "stock", "2029", "10"),
+            cell(1, "move", "2030", "3"),
+            cell(1, "stock", "2030", "13"),
+        ];
+        let agreed = assess(&definitions, &rows, &docs);
+        assert_eq!(agreed.counts(), [2, 0, 0, 0, 0]);
+        assert_eq!(
+            classify(&agreed.tables, "later:opening").0,
+            State::Consistent
+        );
+        rows[3] = cell(1, "stock", "2029", "20");
+        rows[5] = cell(1, "stock", "2030", "23");
+        let conflict = assess(&definitions, &rows, &docs);
+        assert_eq!(conflict.counts(), [2, 0, 0, 0, 0]);
+        assert_eq!(
+            classify(&conflict.tables, "later:opening").0,
+            State::Discrepancy
+        );
+        assert!(conflict.to_markdown().contains("Joint checked conflict"));
+        let missing = assess(&definitions, &rows[1..], &docs);
+        assert_eq!(missing.counts(), [1, 0, 0, 0, 1]);
+        assert_eq!(classify(&missing.tables, "later:opening").0, State::Refused);
+        assert!(
+            missing
+                .to_markdown()
+                .contains("continuity requires both prior and later to bind")
+        );
     }
 
     #[test]

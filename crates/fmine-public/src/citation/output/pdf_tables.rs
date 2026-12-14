@@ -458,6 +458,7 @@ mod tests {
                 doc: document.file.clone(),
                 family: "invented_sum".into(),
                 kind: IdentityKind::Sum,
+                opening_from: None,
                 total: "total".into(),
                 total_period: "2030FY".into(),
                 unit: "moz".into(),

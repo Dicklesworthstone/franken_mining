@@ -470,7 +470,11 @@ fn issued_declared_cutoff_claims_are_recallable_and_pending_rows_remain_findings
 
     use fmine_io::reliance::Journal;
 
-    for (mode, registered) in [("agreed", false), ("pending_price", false), ("agreed", true)] {
+    for (mode, registered) in [
+        ("agreed", false),
+        ("pending_price", false),
+        ("agreed", true),
+    ] {
         let root = workspace(mode);
         let command: &[&str] = if registered {
             register_pdf_population(&root, 1);
@@ -531,7 +535,10 @@ fn issued_declared_cutoff_claims_are_recallable_and_pending_rows_remain_findings
         if registered {
             let ledger = get(get(&payload, "pdf_tables"), "ledger");
             assert_eq!(array(ledger, "instances").len(), 2);
-            assert_eq!(Some(issuance.anchor.state_root.to_hex()), preview.certificate);
+            assert_eq!(
+                Some(issuance.anchor.state_root.to_hex()),
+                preview.certificate
+            );
             continue;
         }
         let cutoff = &array(get(get(assessment(&payload), "checks"), "cutoffs"), "rows")[0];
