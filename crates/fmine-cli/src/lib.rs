@@ -1009,6 +1009,40 @@ fn journal_arguments<'a>(
     Ok((fields, words))
 }
 
+fn journal_timestamp(
+    fields: &mut std::collections::BTreeMap<String, String>,
+) -> Result<Option<forecast_journal::TimestampProof>, String> {
+    if ![
+        "--timestamp-head",
+        "--timestamp-receipt",
+        "--timestamp-roots",
+        "--timestamp-intermediates",
+    ]
+    .iter()
+    .any(|key| fields.contains_key(*key))
+    {
+        return Ok(None);
+    }
+    let has_intermediates = fields.contains_key("--timestamp-intermediates");
+    let mut take = |name: &str| {
+        fields
+            .remove(name)
+            .filter(|s| !s.trim().is_empty() && !s.chars().any(char::is_control))
+            .ok_or_else(|| format!("missing or empty {name}"))
+    };
+    let prefix_head = fmine_calib::record::parse_hex32(&take("--timestamp-head")?)
+        .map(fmine_core::hash::Digest32)
+        .ok_or("digest requires 64 lowercase hexadecimal characters")?;
+    Ok(Some(forecast_journal::TimestampProof {
+        prefix_head,
+        receipt: take("--timestamp-receipt")?.into(),
+        trust_roots: take("--timestamp-roots")?.into(),
+        intermediates: has_intermediates
+            .then(|| take("--timestamp-intermediates").map(PathBuf::from))
+            .transpose()?,
+    }))
+}
+
 fn parse_forecast_journal(
     args: &[String],
     default_root: &Path,
@@ -1352,31 +1386,7 @@ fn parse_forecast_journal(
             }
         }
         "report" => {
-            let timestamp = if [
-                "--timestamp-head",
-                "--timestamp-receipt",
-                "--timestamp-roots",
-                "--timestamp-intermediates",
-            ]
-            .iter()
-            .any(|option| fields.contains_key(*option))
-            {
-                Some(forecast_journal::TimestampProof {
-                    prefix_head: digest(&take(&mut fields, "--timestamp-head")?)?,
-                    receipt: PathBuf::from(take(&mut fields, "--timestamp-receipt")?),
-                    trust_roots: PathBuf::from(take(&mut fields, "--timestamp-roots")?),
-                    intermediates: if fields.contains_key("--timestamp-intermediates") {
-                        Some(PathBuf::from(take(
-                            &mut fields,
-                            "--timestamp-intermediates",
-                        )?))
-                    } else {
-                        None
-                    },
-                })
-            } else {
-                None
-            };
+            let timestamp = journal_timestamp(&mut fields)?;
             Command::Report {
                 journal,
                 head: fields

@@ -304,9 +304,15 @@ pub(super) fn coverage(
     history: &super::History,
     forecast_path: &Path,
     forecast_head: Digest32,
-    obligations: Option<(PathBuf, Digest32)>,
+    obligations: Option<&super::ObligationList>,
+    root: &Path,
 ) -> Result<Envelope, Refusal> {
     const SCOPE: &str = "Local pinned journals only. A verified link checks the declared cohorts and clock bounds. A decision without a link has unknown eligibility. No signed population, external time proof, completeness verdict, score or execution authority.";
+    let scope = if obligations.is_some_and(|list| list.timestamp.is_some()) {
+        "The timestamp covers only the supplied list and retained decision prefix under caller-selected roots. The full journals may include later records. No author identity, verified host clock, eligibility, completeness, score or execution authority."
+    } else {
+        SCOPE
+    };
     let forecasts = Journal::open_read(forecast_path, Some(forecast_head))?;
     // DESIGN. Genesis alone has no operation to distinguish the two FJR1 protocols.
     if forecasts.records().len() == 1 && forecasts.header().cell_id.starts_with(super::CELL_PREFIX)
@@ -318,7 +324,7 @@ pub(super) fn coverage(
     let mut unlinked = 0;
     let mut choices = Vec::new();
     let mut markdown = format!(
-        "# Forecast coverage of recorded decisions\n\n{SCOPE}\n\nDecision head `{}`\n\nForecast head `{forecast_head}`\n\n| Decision sequence | Link | Distinct forecasts | Record head |\n|---|---|---|---|\n",
+        "# Forecast coverage of recorded decisions\n\n{scope}\n\nDecision head `{}`\n\nForecast head `{forecast_head}`\n\n| Decision sequence | Link | Distinct forecasts | Record head |\n|---|---|---|\n",
         journal.head()
     );
     for (record, snapshot) in journal.records().iter().skip(1).zip(&history.snapshots) {
@@ -370,9 +376,14 @@ pub(super) fn coverage(
     let mut unused = 0;
     let registrations = decisions::registrations(&forecasts, checks)?;
     let obligations = match obligations {
-        Some((path, pin)) => {
-            super::obligations::compare(&path, pin, history, &registrations, &mut markdown)?
-        }
+        Some(list) => super::obligations::compare(
+            list,
+            root,
+            journal,
+            history,
+            &registrations,
+            &mut markdown,
+        )?,
         None => String::new(),
     };
     markdown.push_str(
@@ -431,7 +442,7 @@ pub(super) fn coverage(
         ),
         Vec::new(),
     );
-    envelope.no_claim = Some(SCOPE);
+    envelope.no_claim = Some(scope);
     envelope.rendered_markdown = Some(markdown);
     Ok(envelope)
 }

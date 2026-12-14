@@ -3,6 +3,7 @@
 
 pub(crate) mod decisions;
 mod proof;
+pub(crate) use proof::strictly_before;
 
 use std::fmt::Write as _;
 use std::fs::File;

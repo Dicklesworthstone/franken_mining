@@ -3565,7 +3565,11 @@ outcome_due = "1970-01-01T00:00:01Z"
                 head,
                 forecast_journal: forecast_journal.clone(),
                 forecast_head,
-                obligations: Some((path, sha256(text.as_bytes()))),
+                obligations: Some(fmine_cli::decision_journal::ObligationList {
+                    path,
+                    pin: sha256(text.as_bytes()),
+                    timestamp: None,
+                }),
             },
             &f.root,
             &NoClock,

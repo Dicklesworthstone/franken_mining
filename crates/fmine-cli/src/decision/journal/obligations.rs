@@ -4,24 +4,43 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use fmine_core::{ObjectId, id::PrefixKind};
+use fmine_core::{ObjectId, hash::sha256, id::PrefixKind};
+use fmine_io::forecast::{Journal, prefix, timestamp::verify_rfc3161_with_intermediates};
 use fmine_registry::toml_subset::{TomlValue, parse_subset};
 
 use super::{
     Digest32, History, Refusal, clean, integrity, invalid, js, valid_revision, worksheet_input,
 };
 use crate::forecast::live::decisions::{Registration, Target};
+use crate::forecast::live::{TimestampProof, strictly_before};
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObligationList {
+    pub path: PathBuf,
+    pub pin: Digest32,
+    /// DESIGN (bd-2u9x.4). The prefix is in the decision journal. Each retained
+    /// link already commits to the exact forecast history it was admitted against.
+    pub timestamp: Option<TimestampProof>,
+}
+
+const SCHEMA: &str = "fmine.decision-obligations.v1";
 
 pub(super) fn compare(
-    path: &Path,
-    pin: Digest32,
+    list: &ObligationList,
+    root: &Path,
+    journal: &Journal,
     history: &History,
     registrations: &[Registration],
     markdown: &mut String,
 ) -> Result<String, Refusal> {
-    let (text, source) = worksheet_input::read(path, "decision obligations", 4 * 1024 * 1024)?;
+    let pin = list.pin;
+    let (text, source) = worksheet_input::read(
+        &root.join(&list.path),
+        "decision obligations",
+        4 * 1024 * 1024,
+    )?;
     if source.artifact_sha256 != pin.0 {
         return Err(integrity(
             "decision obligations differ from the supplied SHA-256",
@@ -32,11 +51,22 @@ pub(super) fn compare(
         return Err(invalid("expected one or more [[obligation]] rows only"));
     }
 
+    let head = list
+        .timestamp
+        .as_ref()
+        .map_or(journal.head(), |p| p.prefix_head);
+    let sequence = prefix::commitment(journal, head)?.sequence;
+    let count =
+        usize::try_from(sequence).map_err(|_| integrity("decision prefix exceeds capacity"))?;
+    let imprint = sha256(
+        format!("{SCHEMA}\ndecision_head={head}\nsequence={sequence}\nobligations_sha256={pin}\n")
+            .as_bytes(),
+    );
     // DESIGN. Index only the original links verified at each decision prefix.
     // Overlapping cohorts can repeat an ID, distinct forecasts for one target cannot collapse.
     let by_id: BTreeMap<_, _> = registrations.iter().map(|r| (r.id, r)).collect();
     let mut linked = BTreeMap::<_, BTreeSet<ObjectId>>::new();
-    for (i, snapshot) in history.snapshots.iter().enumerate() {
+    for (i, snapshot) in history.snapshots.iter().take(count).enumerate() {
         if let Some(links) = &snapshot.forecasts {
             for id in links.commitments.cohorts.iter().flat_map(|c| &c.members) {
                 if let Some(target) = by_id.get(id).and_then(|r| r.target.as_ref()) {
@@ -51,9 +81,11 @@ pub(super) fn compare(
     let mut matched = 0;
     let mut unresolved = 0;
     let mut first_gap = None;
+    let mut earliest_cutoff = i64::MAX;
+    let mut earliest_publication: Option<i64> = None;
     let _ = writeln!(
         markdown,
-        "\n## Supplied obligations\n\nSHA-256 `{pin}`\n\n| Source line | Link | Latest event |\n|---|---|---|"
+        "\n## Supplied obligations\n\nSHA-256 `{pin}`\n\nDecision prefix `{head}` at sequence {sequence}. Timestamp imprint SHA-256 `{imprint}`.\n\n| Source line | Link | Latest event |\n|---|---|---|"
     );
     for row in &doc.rows {
         let line = row.line;
@@ -78,7 +110,10 @@ pub(super) fn compare(
         }
         let target = Target::expected(row)
             .map_err(|_| invalid(format!("invalid forecast target at line {line}")))?;
-        let index = history.ids.get(decision).copied();
+        // DESIGN. An omitted choice still has a deadline. Later appends cannot
+        // repair an omission in a time-proved prefix.
+        earliest_cutoff = earliest_cutoff.min(target.cutoff_ns);
+        let index = history.ids.get(decision).copied().filter(|&i| i < count);
         let mut candidates = None;
         let status = match index.map(|i| (i, &history.snapshots[i])) {
             None => "missing_decision",
@@ -104,6 +139,10 @@ pub(super) fn compare(
                 .ok_or_else(|| integrity("matched forecast is unavailable"))?;
             matched += 1;
             unresolved += usize::from(r.first_published.is_none());
+            if let Some(p) = &r.first_published {
+                earliest_publication =
+                    Some(earliest_publication.map_or(p.available_ns, |t| t.min(p.available_ns)));
+            }
             Some(r.status)
         } else {
             first_gap.get_or_insert(line);
@@ -126,13 +165,40 @@ pub(super) fn compare(
         ));
     }
     let total = rows.len();
-    let unlisted = history.snapshots.len() - listed.len();
+    let unlisted = count - listed.len();
     let _ = writeln!(
         markdown,
         "\nMatched {matched} of {total} supplied obligations. Unresolved matches {unresolved}. Unlisted decisions {unlisted}."
     );
+    let verification = if let Some(request) = &list.timestamp {
+        let intermediates = request.intermediates.as_ref().map(|p| root.join(p));
+        let proof = verify_rfc3161_with_intermediates(
+            &root.join(&request.receipt),
+            &root.join(&request.trust_roots),
+            imprint,
+            intermediates.as_deref(),
+        )?;
+        let lower = proof.times.lower_utc;
+        let upper = proof.times.upper_utc;
+        strictly_before(upper, earliest_cutoff, "every declared obligation cutoff")?;
+        if let Some(t) = earliest_publication {
+            strictly_before(upper, t, "every matched publication")?;
+        }
+        let roots = proof.trust_roots_sha256;
+        let receipt = proof.receipt_sha256;
+        let _ = writeln!(
+            markdown,
+            "\nRFC 3161 verified under caller-selected roots `{roots}`. Receipt SHA-256 `{receipt}`. The signed interval [{lower}, {upper}] in Unix seconds ends before every supplied cutoff and matched publication."
+        );
+        format!(
+            r#"{{"status":"verified","trust_basis":"caller_selected_roots","receipt_sha256":"{receipt}","trust_roots_sha256":"{roots}","lower_seconds":{lower},"upper_seconds":{upper},"earliest_cutoff_ns":"{earliest_cutoff}","earliest_matched_publication_ns":{}}}"#,
+            earliest_publication.map_or_else(|| "null".into(), |t| js(&t.to_string()))
+        )
+    } else {
+        "null".to_owned()
+    };
     Ok(format!(
-        r#","obligations":{{"sha256":"{pin}","n_obligations":{total},"n_matched":{matched},"n_unresolved_matched":{unresolved},"n_unlisted_decisions":{unlisted},"first_gap_line":{},"rows":[{}]}}"#,
+        r#","obligations":{{"sha256":"{pin}","timestamp_commitment":{{"schema":"{SCHEMA}","decision_head":"{head}","sequence":{sequence},"imprint_sha256":"{imprint}"}},"timestamp_verification":{verification},"n_obligations":{total},"n_matched":{matched},"n_unresolved_matched":{unresolved},"n_unlisted_decisions":{unlisted},"first_gap_line":{},"rows":[{}]}}"#,
         first_gap.map_or_else(|| "null".into(), |line| line.to_string()),
         rows.join(",")
     ))

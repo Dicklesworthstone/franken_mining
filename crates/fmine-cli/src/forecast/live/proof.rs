@@ -29,7 +29,11 @@ pub(super) fn commitment_json(commitment: PrefixCommitment) -> String {
     )
 }
 
-fn strictly_before(upper_seconds: i64, boundary_ns: i64, boundary: &str) -> Result<(), Refusal> {
+pub(crate) fn strictly_before(
+    upper_seconds: i64,
+    boundary_ns: i64,
+    boundary: &str,
+) -> Result<(), Refusal> {
     // i128 preserves nanoseconds at both i64 extremes without overflow or inward rounding.
     if i128::from(upper_seconds) * 1_000_000_000 >= i128::from(boundary_ns) {
         return Err(late(format!(

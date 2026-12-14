@@ -197,7 +197,7 @@ pub(crate) struct Publication {
 pub(crate) struct Target {
     segment: ForecastSegment,
     due_ns: i64,
-    cutoff_ns: i64,
+    pub cutoff_ns: i64,
 }
 
 impl Target {

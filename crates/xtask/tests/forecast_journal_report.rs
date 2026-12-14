@@ -1083,6 +1083,216 @@ fn prefix_imprint(head: Digest32, sequence: u64) -> Digest32 {
 
 const DAY: i64 = 86_400;
 
+#[test]
+fn timestamped_decision_obligations_preserve_omissions_across_both_journal_appends() {
+    use fmine_cli::decision_journal::{self, Choice, Command as Decision, ForecastSelection};
+
+    let _fixture = isolated_fixture();
+    let mut forecasts = Journal::new_at(0);
+    let root = forecasts.root.clone();
+    let tsa = timestamp_authority(&root);
+    let probe = sha256(b"synthetic decision time");
+    let epoch = verify_rfc3161(
+        &sign_timestamp(&tsa, "epoch", probe),
+        &tsa.join("ca.pem"),
+        probe,
+    )
+    .expect("fixture time")
+    .times
+    .upper_utc;
+    let due = format_utc(epoch + DAY);
+    let target = format!(
+        "model_key = \"synthetic:mill\"\nfamily = \"throughput\"\nauthor_role = \"synthetic-role\"\ndomain = \"dry\"\nhorizon = \"day\"\nsite = \"synthetic-site\"\nquantity = \"ore\"\nunit = \"t\"\noutcome_due = \"{due}\"\n"
+    );
+    forecasts.append_at(
+        &format!("[[forecast]]\nid = \"a\"\n{target}kind = \"empirical\"\nsamples = \"2\"\n"),
+        (epoch - 400) * SECOND,
+    );
+    forecasts.append_at(
+        "[[cohort]]\nname = \"one\"\nmembers = \"a\"\nresolution_rule = \"Full day\"\neligible_sources = \"synthetic:issuer\"\nalpha = \"0.2\"\noutcome_lo = \"0\"\noutcome_hi = \"4\"\n",
+        (epoch - 300) * SECOND,
+    );
+    let decision = |command, at| {
+        let result = decision_journal::execute_with_clock(&command, &root, &FixedClock(at));
+        assert_eq!(result.exit_code, 0, "{result:?}");
+        result.payload_json
+    };
+    let choices = "choices.journal";
+    let init = decision(
+        Decision::Init {
+            journal: choices.into(),
+            cell_id: "synthetic".into(),
+            clock_skew_ns: 0,
+        },
+        0,
+    );
+    let revision = "a".repeat(40);
+    fs::write(
+        root.join("model.toml"),
+        include_str!("../../../tests/decisions/expansion.toml"),
+    )
+    .expect("model");
+    let record = |expected_head, id: &str| Decision::Record {
+        journal: choices.into(),
+        expected_head,
+        model: "model.toml".into(),
+        expected_card_sha256: None,
+        decision_id: id.into(),
+        choice: Choice::ActNow("build".into()),
+        rationale: "Synthetic test".into(),
+        code_revision: revision.clone(),
+        forecasts: Some(ForecastSelection {
+            journal: JOURNAL.into(),
+            head: forecasts.head,
+            cohorts: vec!["one".into()],
+        }),
+    };
+    let first = decision(
+        record(digest_field(&init, "head"), "a"),
+        (epoch - 200) * SECOND,
+    );
+    let head = digest_field(&first, "head");
+    let claim = string_field(&first, "claim_id");
+    let row = |id: &str| {
+        format!(
+            "[[obligation]]\ndecision_id = \"{id}\"\ncode_revision = \"{revision}\"\nclaim_id = \"{claim}\"\n{target}"
+        )
+    };
+    let list = format!("{}{}", row("a"), row("b"));
+    let query = |text: &str, last: Digest32, forecast: Digest32| {
+        fs::write(root.join("list.toml"), text).expect("obligations");
+        args(&[
+            "decide",
+            "journal",
+            "show",
+            "--journal",
+            choices,
+            "--head",
+            &last.to_hex(),
+            "--forecast-journal",
+            JOURNAL,
+            "--forecast-head",
+            &forecast.to_hex(),
+            "--obligations",
+            "list.toml",
+            "--obligations-sha256",
+            &sha256(text.as_bytes()).to_hex(),
+        ])
+    };
+    let unsigned = query(&list, head, forecasts.head);
+    let preview = invoke(&unsigned, &root).0;
+    assert_eq!(preview.exit_code, 0, "{preview:?}");
+    assert!(
+        preview
+            .payload_json
+            .contains("\"timestamp_verification\":null")
+    );
+    let imprint = |text: &str| {
+        sha256(format!(
+        "fmine.decision-obligations.v1\ndecision_head={head}\nsequence=1\nobligations_sha256={}\n",
+        sha256(text.as_bytes())
+    ).as_bytes())
+    };
+    assert_eq!(
+        digest_field(&preview.payload_json, "imprint_sha256"),
+        imprint(&list)
+    );
+    sign_timestamp(&tsa, "original", imprint(&list));
+    let proof = |prefix: Digest32, receipt: &str, roots: &str| {
+        args(&[
+            "--timestamp-head",
+            &prefix.to_hex(),
+            "--timestamp-receipt",
+            receipt,
+            "--timestamp-roots",
+            roots,
+        ])
+    };
+    let valid = proof(head, "tsa/original.tsr", "tsa/ca.pem");
+    for partial in [&valid[..2], &valid[2..], &valid[..4]] {
+        assert!(parse_args(&[unsigned.as_slice(), partial].concat(), &root).is_err());
+    }
+    let check =
+        |cmd: Vec<String>, options: &[String]| invoke(&[cmd.as_slice(), options].concat(), &root).0;
+    let verified = check(unsigned, &valid);
+    assert_eq!(verified.exit_code, 0, "{verified:?}");
+    assert!(verified.payload_json.contains("\"n_unresolved_matched\":1"));
+    assert!(
+        verified
+            .rendered_markdown
+            .expect("Markdown")
+            .contains("RFC 3161 verified")
+    );
+
+    // DESIGN. Even a later append with an apparently timely host clock is outside the signed cut.
+    let last = digest_field(&decision(record(head, "b"), (epoch - 100) * SECOND), "head");
+    forecasts.append_at(
+        &format!("[[outcome]]\nforecast = \"a\"\nkind = \"published\"\navailable_at = \"{}\"\nvalue = \"2\"\nsource = \"synthetic:issuer\"\nvintage = \"original\"\nlocator = \"Synthetic!B1\"\nsha256 = \"{}\"\n", format_utc(epoch + DAY + 10), "ab".repeat(32)),
+        (epoch + DAY + 20) * SECOND,
+    );
+    let before = (
+        forecasts.bytes(),
+        fs::read(root.join(choices)).expect("choices"),
+    );
+    let current = query(&list, last, forecasts.head);
+    let full = invoke(&current, &root).0;
+    assert!(full.payload_json.contains("\"n_matched\":2"), "{full:?}");
+    let cut = check(current.clone(), &valid);
+    assert_eq!(cut.exit_code, 0, "{cut:?}");
+    for expected in [
+        "\"n_decisions\":2",
+        "\"n_obligations\":2",
+        "\"n_matched\":1",
+        "\"n_unresolved_matched\":0",
+        "\"status\":\"missing_decision\"",
+        "\"trust_basis\":\"caller_selected_roots\"",
+    ] {
+        assert!(cut.payload_json.contains(expected), "{cut:?}");
+    }
+    assert_eq!(
+        digest_field(&cut.payload_json, "imprint_sha256"),
+        imprint(&list)
+    );
+    assert!(cut.payload_json.contains(&format!(
+        "\"earliest_matched_publication_ns\":\"{}\"",
+        (epoch + DAY + 10) * SECOND
+    )));
+    let refuses = |output: Envelope, code| {
+        assert_eq!(output.payload_json, "null");
+        assert_eq!(output.refusal.expect("typed refusal").code, code);
+    };
+    for (prefix, roots, code) in [
+        (last, "tsa/ca.pem", "FMINE-REF-505"),
+        (head, "tsa/wrong.pem", "FMINE-REF-505"),
+        (forecasts.head, "tsa/ca.pem", "FMINE-REF-502"),
+    ] {
+        refuses(
+            check(current.clone(), &proof(prefix, "tsa/original.tsr", roots)),
+            code,
+        );
+    }
+    refuses(
+        check(query(&row("a"), last, forecasts.head), &valid),
+        "FMINE-REF-505",
+    );
+    let late = format!("{list}physical_start = \"{}\"\n", format_utc(epoch - DAY));
+    sign_timestamp(&tsa, "late", imprint(&late));
+    refuses(
+        check(
+            query(&late, last, forecasts.head),
+            &proof(head, "tsa/late.tsr", "tsa/ca.pem"),
+        ),
+        "FMINE-REF-206",
+    );
+    assert_eq!(
+        before,
+        (
+            forecasts.bytes(),
+            fs::read(root.join(choices)).expect("choices")
+        )
+    );
+}
+
 fn timestamp_cohort(journal: &mut Journal, epoch: i64, missing_due: i64) -> Digest32 {
     for (alias, due, at) in [
         ("f1", epoch + DAY, epoch - 3 * DAY),

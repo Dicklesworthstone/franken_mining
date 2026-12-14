@@ -2046,8 +2046,24 @@ The `obligations` object cites the file digest, each table's source line and the
 Only one distinct matching forecast ID in the decision's original cohorts counts. Missing decisions,
 different revisions or claims, unlinked choices, missing targets and duplicate forecasts remain in the
 denominator. Untagged forecasts cannot supply a segment. Later publications update resolution separately.
-The supplied list has no verified signature or freeze time. A match establishes local linkage under the
-declared clocks and labels. It does not certify eligibility or complete coverage of the underlying decisions.
+A match establishes local linkage under the declared clocks and labels. It does not certify authorship,
+eligibility or complete coverage of the underlying decisions.
+
+DESIGN (bd-2u9x.4). With both journals pinned, submit `obligations.timestamp_commitment.imprint_sha256`
+to a timestamp authority before the first declared cutoff. The SHA-256 input is the exact ASCII frame
+`fmine.decision-obligations.v1\ndecision_head=<hex>\nsequence=<decimal>\nobligations_sha256=<hex>\n`
+including the final LF. Both digests are lowercase. The unpadded sequence comes from the retained
+decision record. Its head binds the originally selected forecast prefixes. The current forecast head
+is pinned separately so later outcomes can be read without changing this commitment.
+
+To verify the receipt offline, add `--timestamp-head <original-decision-head> --timestamp-receipt <tsr>
+--timestamp-roots <pem>` and optionally `--timestamp-intermediates <pem>` to the same comparison, keeping
+`--head` and `--forecast-head` at the retained final heads. Only choices at or before that decision prefix
+can match the supplied list. The outer journal counts cover the full histories. A missing prefix refuses
+502, a mismatched imprint or untrusted chain 505. The authenticated upper bound must strictly precede
+every declared cutoff, even for missing choices, and the first publication of each match (206).
+`obligations.timestamp_verification` is null without a receipt. Verification under caller-selected roots
+establishes existence of these bytes by that time. Host clocks and issuer publication dates remain declarations.
 
 ### Issued-output reliance (BD-347)
 
