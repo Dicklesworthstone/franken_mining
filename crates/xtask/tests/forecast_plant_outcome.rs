@@ -988,6 +988,20 @@ contained_kg = "0.25"
     }
     assert_eq!(verify(), prior);
     assert_eq!(fs::read(fixture.root.join("journal")).unwrap(), journal);
+    let closing = |report: &Json| {
+        field(report, &["reading_sha256", "ClosingSurvey"])
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    eprintln!(
+        "FACT bd-bud6 synthetic assumed closing survey SHA-256 {} -> {}, unchanged journal head {}, exit {} {}",
+        closing(&base),
+        closing(&revised),
+        fixture.head,
+        refused.exit_code,
+        case.unwrap()
+    );
 }
 
 #[test]
