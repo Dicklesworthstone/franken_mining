@@ -64,6 +64,48 @@ fn static_evaluation_delegates_without_changing_any_output() {
 }
 
 #[test]
+fn compact_worksheet_preserves_source_identity_and_refuses_unsupported_modes() {
+    let text = format!("report = \"compact\"\n{STATIC}");
+    let original = evaluate(&text, source(&text)).unwrap();
+    let EvaluatedModel::Compact(report) = &original else {
+        panic!("compact worksheet must opt in to the streamed evaluator");
+    };
+    let winner = report.claim().value.winner.as_ref().unwrap();
+    assert_eq!(winner.selected, ["bridge", "plant"]);
+    assert_eq!(winner.mean, Rat::from_integer(62_400_000));
+    assert_eq!(winner.minimum_cash_slack, Some(ZERO));
+    assert_eq!(
+        original.to_json(),
+        evaluate(&text, source(&text)).unwrap().to_json()
+    );
+    assert!(original.to_markdown().contains("bridge, plant"));
+    assert!(parse(&text, source(&text)).is_err());
+    let annotated = format!("{text}\n# unchanged economic assumptions\n");
+    assert_eq!(
+        evaluate(&annotated, source(&text)).unwrap_err().code,
+        "FMINE-REF-505"
+    );
+    let EvaluatedModel::Compact(changed) = evaluate(&annotated, source(&annotated)).unwrap() else {
+        panic!("compact comparison expected");
+    };
+    assert_eq!(report.claim().value, changed.claim().value);
+    assert_ne!(report.claim().claim_id, changed.claim().claim_id);
+    for template in [
+        STAGED,
+        ENTITY,
+        include_str!("../../../../tests/capital/kpi_constraints.toml"),
+    ] {
+        let text = format!("report = \"compact\"\n{template}");
+        assert!(
+            evaluate(&text, source(&text))
+                .unwrap_err()
+                .what
+                .contains("compact comparison excludes")
+        );
+    }
+}
+
+#[test]
 fn static_parser_refuses_every_recourse_table() {
     assert_eq!(
         parse(STAGED, source(STAGED)).unwrap_err().code,
