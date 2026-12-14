@@ -24,6 +24,13 @@ sell. For scheduled recovery, the terms bind the pile, the age at the physical c
 the sulphur-class degradation card and the UTC reclaim instant.
 Carrying costs can close independently of valuation quotes.
 
+DESIGN (bd-bud6). `stockpile::Shift` accepts one project-total account with two homogeneous lots
+and one dated receipt and issue. The stock path fixes opening and posted movements, including wet
+mass and contained kilograms, to the declared quantities. The supply path fixes the admitted
+closing dry tonnes. Each path recomputes feasible metal at its fixed quantities before use.
+The independent belt reading remains subject to its stated error. Neither path substitutes
+another reading or interprets an investigation as permission to post.
+
 `heap::monthly_heap_report` takes a UTC calendar month, an anchored lift or panel
 input, a book snapshot ending at that close, and a choice of carried or reported ounces.
 

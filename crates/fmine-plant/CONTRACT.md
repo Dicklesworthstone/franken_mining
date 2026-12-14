@@ -1090,6 +1090,10 @@ the v2 result and JPRD frame version 2; existing v1 input, result and receipt by
 No missing supply, moisture conversion, arrival curve, stock carryover, downstream bottleneck or
 rate-dependent recovery change is inferred.
 
+DESIGN (bd-bud6). A v2 worksheet declaring `supply_basis = "NS-10"` requires the stockpile
+admission supplied by the command layer. A standalone call without that admission refuses.
+The full source, including the dated readings, stays in the production receipt for replay.
+
 The synthetic `production_supply_limited.toml` example caps each state's available feed at 100 t,
 giving 90 t, 0.21 kg contained Au and 0.174 kg recovered Au as conditional means. Independent
 kernel tests exercise both binding constraints, ties, zero supply/exposure, shutdown, exact weights,

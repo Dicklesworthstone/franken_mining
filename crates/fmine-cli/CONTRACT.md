@@ -31,6 +31,27 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
 - DESIGN (BD-336 / bd-chwo, plan §17.5, §32.1, §34.4). `plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv>] [--feed-tag <csv>] [--strip-personal]`
   quarantines recovery-led metallurgical balance, sampler, laboratory assay, concentrate shipment, and ore feed-tag CSV exports into `FMT-CAS-1` (`CasStore`, root-last) against `registries/io_dialects.toml`, `units.toml`, and `crs.toml`, then evaluates exact-rational monthly recovery parity (`mass_measured` vs `two_product` on exact half-ULP printed rounding intervals, plus separate check-in/check-out MCF). Unregistered columns refuse (`FMINE-REF-107`); personal columns refuse by default (`FMINE-REF-303`, Zambia DPA s.70 `E514`) and are excluded before record construction only under `--strip-personal`; quarantined rows refuse (`FMINE-REF-208`). Parity states (i/ii/iii/iv) are data with exit 0; parity with a biased site statement is never physical truth (`MET_IMPORT_PARITY_NO_CLAIM`, all `INV-002` authority flags `false`).
 
+- DESIGN (bd-bud6, NS-10). To check stockpile evidence, append one `[[stockpile]]` followed by
+  `[[reading]]` rows to the stock worksheet or to a production v2 worksheet with
+  `supply_basis = "NS-10"`. The example in `crates/xtask/tests/forecast_plant_outcome.rs`
+  exercises both commands and immutable forecast verification. Existing worksheets without
+  this evidence remain conditional on their declared inventory. They have no NS-10 result.
+  - The header names `site`, `pile`, `element`, `policy`, integer UTC `from_ns`, `to_ns`,
+    `decision_ns`, `receipt_ns`, `reclaim_ns` and exact quoted decimals `tolerance_dry_t`,
+    `max_dispatch_offset_t`, `opening_g_per_t`, `receipt_g_per_t`, `cutoff_g_per_t`.
+    For supply, site and pile must match the grinding boundary and blend. Supply must be
+    available by production start and by the earliest forecast registration time.
+  - Each reading declares a unique `id`, `site`, `channel`, `boundary`, comma-separated
+    instrument `roots`, integer `from_ns`, `to_ns`, `collected_ns`, `available_ns`, `recorded_ns`,
+    and quoted `wet_t`, `moisture` (fraction), `error_dry_t`. The opening and closing channels
+    are instants on the pile. The receipt, reclaim and belt channels span the shift on the
+    receipt, reclaim and reclaim streams respectively. Append corrections in record order with
+    `supersedes` naming the prior reading. The worksheet owner supplies the instrument ancestry
+    and error bounds. The command does not authenticate them.
+  - Signed residuals use dry metric tonnes. The two margin extrema keep the paired retained
+    and reclaimed tonnes in opening-lot then receipt-lot order. Opposite signs mean that a
+    choice based on the declared grade cutoff depends on the unknown lot split. Conflicts
+    return FMINE-REF-101 with a stable investigation key and withhold supply and cost.
 - DESIGN (BD-295, plan §20.8). `metrics stock-value --input <worksheet.toml>` reads one SHA-256-bound
   one-metal USD worksheet. It joins explicit opening costs and ordered stock movements to selected
   manual or scheduled recovery terms through the existing custody and valuation engines. The exact
