@@ -22,9 +22,47 @@ FrankenMining is not affiliated with Barrick; these are Barrick's public files, 
 
 ## Prospective 2026Q4 intake
 
-The Q4 trial uses the macOS arm64 importer rehearsed on Q3 in bead `bd-s9j3.4`. The binary digest, GitHub artifact ID, exact historical registry prefix, Q3 control root and independent-reader/comparison scripts are pinned in [blind_2026Q4.json](blind_2026Q4.json). Retain that revision of the scripts for intake and replay.
+**FACT (bd-flsk).** The [original trial](blind_2026Q4.json) uses two revisions. Preserve the unmodified ZIP
+from [artifact 15325856520](https://github.com/Dicklesworthstone/franken_mining/actions/runs/46235868175/artifacts/15325856520)
+outside build storage. The [run](https://github.com/Dicklesworthstone/franken_mining/actions/runs/46235868175)
+built macOS arm64 `fmine` at `6d933570d13790e2360558b574914ce3f6284cf0` on November 29, 2026. Its separate
+[SBOM](https://github.com/Dicklesworthstone/franken_mining/actions/runs/46235868175/artifacts/15325602460)
+records the same binary SHA-256. GitHub lists expiry on February 27, 2027. The binary has an ad hoc linker
+signature. Publisher authentication, the actual disclosure clock and eligibility remain separate checks.
 
-After release, run `scripts/register_vintage.sh <Mine-Stats-URL> <AISC-URL>` to seal the independent census. Append the two reviewed Q4 source rows to the exact rehearsed registry and fetch the registered files. With `FMINE_BIN` pointing at the pinned executable, run `scripts/register_vintage.sh --run 2026Q3 <incoming-dir>`. The runner automatically selects the Q4 record. The `trial_comparison` event identifies the exact trial record and protocol after both runs pass the existing comparisons. A refusal retains the available receipts. Quantifying partial agreement after a census mismatch requires a cell-by-cell comparison.
+From the repository root, with the 20 registered workbooks already present and the Git objects for
+`3977d7f72cad80d4902e36a73123113374f6c122` available locally, set `archive` to the ZIP path and `trial` to a
+new absolute directory outside the checkout. These commands work offline with Python 3.11+ and recent Git.
+
+```sh
+python3 -IB repro/barrick/test_restore_q4.py "$archive" -v
+python3 -IB repro/barrick/restore_q4.py "$archive" "$trial"
+codesign --verify --strict "$trial/fmine"
+```
+
+The test runs a separate Q3 control and compares the exact envelope, extraction digests and AISC identity
+keys. State classifications can differ. The restore command verifies the ZIP, binary, registry prefix,
+seven reader files and workbook bytes before writing the intake directory. Keep its original record intact.
+
+**DESIGN (bd-s9j3.4).** After disclosure, use the restored launcher for both steps. Clear any inherited
+`FMINE_WORKSPACE`, `FMINE_BLIND_RECORD` and `FMINE_FETCH_BASE` overrides. Supply the two issuer URLs directly.
+
+```sh
+export FMINE_FETCH_UA='OpenAI File Downloader, XaiImageApiFetch/1.0'
+"$trial/scripts/register_vintage.sh" "$mine_stats_url" "$aisc_url"
+```
+
+Review the two rows and add the filed-page evidence as described below. Append them to
+`$trial/registries/sources/barrick.toml`. Copy the two sealed inputs from the incoming directory's
+`oracle_root/corpus_of_input_docs/downloaded/mine_stats/` to the restored corpus under their registered
+names. Set `incoming` to that intake's absolute directory. Preserve all receipts, including refusals.
+
+```sh
+FMINE_BIN="$trial/fmine" "$trial/scripts/register_vintage.sh" --run 2026Q3 "$incoming"
+```
+
+The `trial_comparison` event confirms the frozen comparisons. Inspect table refusals separately. Partial
+agreement requires a cell-by-cell comparison. A rehearsal cannot establish a prospective Q4 outcome.
 
 ## Run it
 
@@ -470,7 +508,7 @@ the files existed (bd-s9j3; GATE-BULL-01's blind-layout clause). Barrick's Quart
      `docs/delivery/DECISION-2026-12-08-owner-gate-approvals.md`; hosted GitHub Actions workflows were retired on
      `2026-12-08`), producing a locked release `fmine` binary for `aarch64-apple-darwin` from the pushed commit with
      an external release/timestamp digest.
-   - Write `repro/barrick/blind_2026Q4.json` (or the next quarter's pin file) with the commit, `/dsr` release
+   - Write a **new** pin file for a new trial with the commit, `/dsr` release
      provenance, and `binary_sha256`, and pass that binary to step 5 as `FMINE_BIN`. *(Historical Q3 2026 record in
      `repro/barrick/blind_record.json` preserves legacy GitHub run `41222758273` at `6a46b96`, E854, untouched.)*
 2. **On release day, take each URL** from the issuer's quarterly results page. Never construct one: the naming
