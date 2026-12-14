@@ -1151,6 +1151,10 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     is exactly zero. Nonnegative production is an explicit domain intersection; unusable prices or
     arithmetic overflow refuse. These conditional enclosures are not confidence intervals or an inferred
     issuer rounding convention. Omitting the option preserves the v1 output.
+  - DESIGN (bd-l66s). `plan refractory` compares optional worksheet cash flows on the same ordered
+    realizations used to select the plan. Separate realizations with semicolons and periods with commas.
+    Each row must cover the same nonempty period horizon. Set `reconciliation_calibrated = "false"`.
+    The worksheet cannot establish calibration. A positive in-sample interval is descriptive only.
   - `plan pit --upit <file.upit> --prec <file.prec> [--decimals N] [--round] [--list-blocks] [--candidate <file>]`
     (bd-ip99, bd-nq06, BD-250):
     reads both files as regular UTF-8 files bounded to 1 GiB each and binds their SHA-256 hashes.

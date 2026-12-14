@@ -823,7 +823,29 @@ Not applicable: no Claims are emitted, so no `EvidenceClass` or `KnowledgeState`
   is the base value scale times `DISCOUNT_SCALE`.
 - `toposort::pcpsp::lp::scope`, `toposort::pcpsp::lp::Scope` (`blocks`, `pit_blocks`, `pit_value`, `whole`), `toposort::pcpsp::lp::relaxation`, `toposort::pcpsp::lp::Solution` (`new`, `shares`, `destinations`), `toposort::pcpsp::lp::starts`, `toposort::pcpsp::lp::Start` (`threshold`, `released`, `schedule`, `destination`), `toposort::pcpsp::lp::incumbent`, `toposort::pcpsp::lp::Incumbent` (`searched`, `best`, `chosen`)
 - `cutoff::refractory` & `plan_cert::{PlanCertMetadata::with_blend_window_form, blend_window_form_of}` (`BD-306`, `BD-319`, plan §15.6): `BlendWindowForm`, `PerBlockPenaltyRule` (`turquoise_ridge_e180_co3`), `evaluate_block_blend_penalty`, `FixedPointCutoffRequest`, `solve_fixed_point_cutoff` (`E182`/`E183` unit-basis guard), `dilute_block_with_deleterious_attributes`, `RefractoryCircuitWindow` (`Carlin Tables 13-7..13-10`, `E172`/`E173`/`E659`), `solve_refractory_blend`, `solve_autoclave_campaign_schedule`, `evaluate_four_corners_roaster` (`Table 13-16`, `E661`), `evaluate_curvature_correction` (`Table 13-12`, `E660`), `PuebloViejoSulfurCostCard` (`Table 15-4/15-8`, `E664`, `G-UNIT-4`), `PuebloViejoMiningAndTsfCosts` (`E665`), `solve_pueblo_viejo_pox_split` (`E265`), and `solve_inter_complex_routing` (`E658`/`E663`).
-- `toposort::stochastic` & `plan_cert::PlanCertMetadata::with_stochastic_vss` (`BD-270`, plan §15.2 & §15.9): `MIN_OOS_EVAL_REALIZATIONS` (`200`), `MAX_REALIZATIONS`, `ReconciliationCalibrationRecord`, `StochasticPlanPolicy` (`G-PUSH-5`), `StochasticVssRequest`, `StochasticVssEvaluation`, and `evaluate_stochastic_lom_vss` (enforcing `G-PUSH-4` disjoint `eval_set_id != opt_set_id`, paired draws, `n_eval >= 200` -> `FMINE-REF-205`, integer-centered `i128` mean/CI arithmetic, and `FMT-PCERT-1` `SaaGap` + `VssCertificate` sealing).
+- DESIGN (BD-270, bd-tzgq, §15.2 and §15.9). `toposort::stochastic::evaluate_stochastic_lom_vss`
+  computes descriptive paired statistics conditional on array alignment. Its SVSS v2 digest includes every
+  ordered payoff. The signed differences use integer-centred means and outward-rounded normal intervals.
+  G-PUSH-5 defaults to the deterministic plan unless the interval is strictly positive.
+- DESIGN. Pin the SHA-256 of `VssDesign::bytes()` in exactly one `vss_design` input on each bounded parent
+  before evaluation. Use distinct optimization and evaluation sets of 2–50,000 and 200–50,000 draws.
+  Each row names its Philox key, simulated world hash and scenario hash. Shared price scenarios are allowed.
+  Reusing either a stream or world anywhere refuses. Both payoff series must follow the exact declared order.
+  The design binds the generator, inputs, support, discounts, horizon, interval rule and reconciliation cut.
+  `PairedVss::evaluate` checks both certificate seals, units, payoff ownership, design, calibration evidence
+  bytes and the declared factor against the sealed bias. A failed pairing or missing proof refuses with
+  `FMINE-REF-205`. The default `signed-vss` feature verifies one strict Ed25519 signature over
+  `PairedVss::evidence()`, including both role-ordered parent digests, design pin, every payoff and signed
+  difference, and the result digest. Supply an independently trusted public key to `verify_signature`.
+  A mismatch refuses with `FMINE-REF-505`. Only the resulting `SignedVss` can enter
+  `PlanCertMetadata::with_stochastic_vss`. Rebuilding the stochastic parent must reproduce its digest before
+  the sampling and VSS gaps can be attached. The path-only web figures do not enable issuance.
+- DESIGN. Retain `SignedVss::evidence()` (32-byte public key, 64-byte signature, exact signed message) as
+  `vss-pairs.bin` alongside the other named inputs for
+  `fmine-verify plancert --inputs-dir`. This checks file integrity. Repeating the comparison requires the
+  original plans, design, calibration bytes and keyed payoffs. FMT-PCERT-1 readers still accept historical
+  summaries. Key possession does not establish a human's identity, approve a plan, prove simulation
+  independence, reproduce the valuation model or establish field calibration.
 - `toposort::plan_blend` (`BD-306`/`BD-319`/`BD-253`): `MAX_BLEND_SEARCH_ROUNDS`, `MAX_BLEND_LAGRANGIAN_STEPS`, `BlendBlock`, `BlendScheduleRequest`, `PeriodBlendVerification`, `BlendScheduleOutcome`, and `solve_and_certify_blend_schedule` — compiles `fmine-plan::blend` two-sided stoichiometric windows (`ElementWindowSpec`, `DeleteriousAttributes`) into conservative `ceil`-scaled signed `ScheduleProblem` rows, runs value-first and blend-donor-first TopoSort + local search, independently audits every scheduled period with `fmine_plan::blend::evaluate_two_sided_blend_window`, computes global Lagrangian bounds, and seals an `FMT-PCERT-1` `PlanCertificate` with `BlendWindowForm::ScheduleCap` (`crates/xtask/tests/pushback_plan_optimize.rs`).
 - `bz` (`NB-22.2`, plan §15.4): `BzObjective`, `BzGap`, `BzScalar`, `RmpProblem`, `RmpDualSolution`, `RmpLpOracle`, `BzConfig`, `BzIterationRecord`, `BzCpitSolution`, `BzPcpspSolution`, `solve_cpit_bz`, `solve_pcpsp_bz` — Bienstock–Zuckerberg partition refinement over certified Hochbaum `pitflow` closures with outward-directed EFT interval dual upper bounds and exact `i128` full-model Lagrangian replay, decoupled from Layer-`E` LP solvers via `RmpLpOracle` (`L-1`, `L-6`, `INV-002` all-false).
 - `polish` (`NB-22.2`, plan §15.4 & §15.6): `BlockBlendParcel`, `BlockBlendSpec`, `BlendWindowAudit`, `PolishedCpitPlan`, `PolishedPcpspPlan`, `polish_cpit_from_bz`, `certify_bz_cpit_plan`, `polish_pcpsp_from_bz`, `certify_bz_pcpsp_plan` — TopoSort-guided primal feasibility polishing from BZ solutions, optional per-period `fmine-plan::blend` two-sided stoichiometric window auditing (`FMINE-REF-109` on violation), and offline-verifiable `FMT-PCERT-1` `PlanCertificate` sealing (`INV-002` all-false).

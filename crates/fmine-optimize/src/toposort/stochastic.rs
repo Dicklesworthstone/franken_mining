@@ -4,10 +4,16 @@
 //! Determinism: BitwisePortable (exact `i128` summation for paired means, `fmine_core::det`
 //! `sqrt`/`norm_ppf` for confidence intervals, canonical BLAKE3 digests).
 
+use std::collections::BTreeSet;
+
+use fmine_core::cert::InputDigest;
 use fmine_core::codec::Encoder;
 use fmine_core::det;
-use fmine_core::hash::blake3_hash;
-use fmine_core::plan_cert::{SaaGap, VssCertificate};
+use fmine_core::hash::{Digest32, blake3_hash, sha256};
+use fmine_core::plan_cert::{
+    PlanCalibrationStatus, PlanCertificate, PlanHorizon, SaaGap, VssCertificate,
+};
+use fmine_core::rand::RngKey;
 use fmine_evidence::{Refusal, RefusalCode};
 
 /// Minimum out-of-sample evaluation realizations mandated by guard `G-PUSH-4` (plan §15.9).
@@ -51,8 +57,8 @@ impl StochasticPlanPolicy {
     }
 }
 
-/// Paired in-sample (`opt_set_id`) and strictly disjoint out-of-sample (`eval_set_id`) realization
-/// evaluations of a deterministic baseline plan and a stochastic plan (`BD-270`).
+/// Descriptive arithmetic for two aligned series. Array lengths and labels cannot
+/// establish pairing or independence. Only [`SignedVss`] can enter a plan builder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StochasticVssRequest {
     pub det_plan_id: String,
@@ -73,7 +79,7 @@ pub struct StochasticVssRequest {
     pub sto_eval_values_scaled: Vec<i128>,
 }
 
-/// Certified out-of-sample SAA sampling gap, `VssCertificate`, and `G-PUSH-5` selection policy (`BD-270`).
+/// Conditional statistics and G-PUSH-5 policy given the caller's pairing assumption.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct StochasticVssEvaluation {
     pub det_plan_id: String,
@@ -101,6 +107,299 @@ impl StochasticVssEvaluation {
     #[must_use]
     pub const fn execution_authorized(&self) -> bool {
         false
+    }
+}
+
+/// DESIGN (bd-tzgq). One independent world per row. The world pin identifies
+/// simulated inputs, never their economic value or a caller's set name.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Draw {
+    pub stream: RngKey,
+    pub world_sha256: Digest32,
+    pub scenario_sha256: Digest32,
+}
+
+/// Both plans must commit to this design before their comparison.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VssDesign {
+    pub origin: String,
+    pub inputs_sha256: Digest32,
+    pub support_sha256: Digest32,
+    pub discounts_sha256: Digest32,
+    pub horizon: PlanHorizon,
+    pub calibration: ReconciliationCalibrationRecord,
+    pub calibration_sha256: Digest32,
+    pub conf_bps: u16,
+    pub opt_set_id: String,
+    pub eval_set_id: String,
+    pub optimization: Vec<Draw>,
+    pub evaluation: Vec<Draw>,
+}
+
+impl VssDesign {
+    /// Canonical bytes for the `vss_design` input. Check streams and worlds
+    /// separately across both sets, including within-set repetitions.
+    pub fn bytes(&self) -> Result<Vec<u8>, Refusal> {
+        if !is_valid_id(&self.origin)
+            || !is_valid_id(&self.opt_set_id)
+            || !is_valid_id(&self.eval_set_id)
+            || self.opt_set_id == self.eval_set_id
+            || !(2..=MAX_REALIZATIONS).contains(&self.optimization.len())
+            || !(MIN_OOS_EVAL_REALIZATIONS..=MAX_REALIZATIONS).contains(&self.evaluation.len())
+            || !(1..10_000).contains(&self.conf_bps)
+            || !is_valid_id(&self.calibration.evidence_cut_id)
+            || self.calibration.reconciled_periods == 0
+            || self.calibration.applied_factor_bps == 0
+        {
+            return Err(push4_refusal(
+                "invalid VSS design, calibration or sample counts",
+            ));
+        }
+        let mut enc = Encoder::new_frame(*b"VDSN", 1);
+        enc.put_str("paired-difference/normal-two-sided/outward-rounded/v1");
+        enc.put_str(&self.origin);
+        for pin in [
+            self.inputs_sha256,
+            self.support_sha256,
+            self.discounts_sha256,
+            self.calibration_sha256,
+        ] {
+            if pin == Digest32::default() {
+                return Err(push4_refusal(
+                    "missing VSS source, support, discount or calibration pin",
+                ));
+            }
+            enc.put_fixed(pin.as_bytes());
+        }
+        enc.put_u8(self.horizon.tag());
+        enc.put_str(&self.calibration.evidence_cut_id);
+        enc.put_u32(self.calibration.reconciled_periods);
+        enc.put_u32(self.calibration.applied_factor_bps);
+        enc.put_u16(self.conf_bps);
+        let mut streams = BTreeSet::new();
+        let mut worlds = BTreeSet::new();
+        for (id, rows) in [
+            (&self.opt_set_id, &self.optimization),
+            (&self.eval_set_id, &self.evaluation),
+        ] {
+            enc.put_str(id);
+            enc.put_u64(rows.len() as u64);
+            for (i, draw) in rows.iter().enumerate() {
+                let key = draw.stream;
+                if draw.world_sha256 == Digest32::default()
+                    || draw.scenario_sha256 == Digest32::default()
+                    || !streams.insert(key.to_philox_key_and_hi_ctr())
+                    || !worlds.insert(draw.world_sha256)
+                {
+                    return Err(push4_refusal(format!(
+                        "G-PUSH-4: missing membership or repeated stream/world at {id}[{i}]"
+                    )));
+                }
+                enc.put_u64(key.seed_root);
+                enc.put_u32(key.partition);
+                enc.put_u32(key.domain);
+                enc.put_u32(key.var_group);
+                enc.put_u32(key.realization);
+                enc.put_u64(key.brick);
+                enc.put_fixed(draw.world_sha256.as_bytes());
+                enc.put_fixed(draw.scenario_sha256.as_bytes());
+            }
+        }
+        Ok(enc.finish())
+    }
+}
+
+/// Payoffs in the sealed plan's scaled currency, keyed at valuation.
+#[derive(Clone, Debug)]
+pub struct PlanPayoffs {
+    pub plan_digest: Digest32,
+    pub optimization: Vec<(Draw, i128)>,
+    pub evaluation: Vec<(Draw, i128)>,
+}
+
+/// Only constructed after checking both sealed plans and every keyed payoff.
+/// The seals bind caller evidence. They do not attest generator independence,
+/// the truth of the calibration history or the identity of a human signer.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PairedVss {
+    stochastic_plan: Digest32,
+    result: StochasticVssEvaluation,
+    evidence: Vec<u8>,
+}
+
+impl PairedVss {
+    pub fn evaluate(
+        design: &VssDesign,
+        calibration_bytes: &[u8],
+        det: &PlanCertificate,
+        baseline: &PlanPayoffs,
+        sto: &PlanCertificate,
+        candidate: &PlanPayoffs,
+    ) -> Result<Self, Refusal> {
+        let design_pin = sha256(&design.bytes()?);
+        if calibration_bytes.is_empty() || sha256(calibration_bytes) != design.calibration_sha256 {
+            return Err(push4_refusal("missing or changed reconciliation evidence"));
+        }
+        if det.currency_code != sto.currency_code
+            || det.value_scale_denominator != sto.value_scale_denominator
+            || det.calibration != sto.calibration
+        {
+            return Err(push4_refusal(
+                "VSS plan currency, scale or calibration differs",
+            ));
+        }
+        for (plan, payoffs) in [(det, baseline), (sto, candidate)] {
+            plan.verify().map_err(|e| push4_refusal(e.to_string()))?;
+            let mut pins = plan.inputs.iter().filter(|i| i.role == "vss_design");
+            if pins.next().map(|i| i.sha256) != Some(design_pin)
+                || pins.next().is_some()
+                || plan.certificate_digest != payoffs.plan_digest
+                || plan.opt_set_id != design.opt_set_id
+                || plan.horizon != design.horizon
+                || plan.vss.is_some()
+                || plan.saa.is_some()
+                || plan.bound.is_none()
+                || !plan.refusal_codes.is_empty()
+            {
+                return Err(push4_refusal(
+                    "VSS requires matching bare bounded plans and design pins",
+                ));
+            }
+            let cal = &design.calibration;
+            if !matches!(&plan.calibration,
+                PlanCalibrationStatus::Calibrated { ledger_ref, n_resolved, bias_bps, .. }
+                if ledger_ref == &cal.evidence_cut_id && *n_resolved == cal.reconciled_periods
+                && i64::from(*bias_bps) + 10_000 == i64::from(cal.applied_factor_bps))
+            {
+                return Err(push4_refusal(
+                    "VSS calibration does not match the sealed evidence cut",
+                ));
+            }
+        }
+        let mut enc = Encoder::new_frame(*b"VPRS", 1);
+        enc.put_fixed(design_pin.as_bytes());
+        enc.put_fixed(det.certificate_digest.as_bytes());
+        enc.put_fixed(sto.certificate_digest.as_bytes());
+        let mut paired = |keys: &[Draw], left: &[(Draw, i128)], right: &[(Draw, i128)]| {
+            if left.len() != keys.len() || right.len() != keys.len() {
+                return Err(push4_refusal("G-PUSH-4: incomplete or extra payoff rows"));
+            }
+            enc.put_u64(keys.len() as u64);
+            for (i, key) in keys.iter().enumerate() {
+                let (a, d) = left[i];
+                let (b, s) = right[i];
+                if a != *key || b != *key {
+                    return Err(push4_refusal(format!("G-PUSH-4: wrong draw at row {i}")));
+                }
+                enc.put_i128(d);
+                enc.put_i128(s);
+                enc.put_i128(
+                    s.checked_sub(d)
+                        .ok_or_else(|| numerical("VSS difference overflow"))?,
+                );
+            }
+            Ok(())
+        };
+        paired(
+            &design.optimization,
+            &baseline.optimization,
+            &candidate.optimization,
+        )?;
+        paired(
+            &design.evaluation,
+            &baseline.evaluation,
+            &candidate.evaluation,
+        )?;
+        let values = |rows: &[(Draw, i128)]| rows.iter().map(|r| r.1).collect();
+        let result = evaluate_stochastic_lom_vss(&StochasticVssRequest {
+            det_plan_id: det.plan_id.clone(),
+            sto_plan_id: sto.plan_id.clone(),
+            opt_set_id: design.opt_set_id.clone(),
+            eval_set_id: design.eval_set_id.clone(),
+            conf_bps: design.conf_bps,
+            calibration_record: Some(design.calibration.clone()),
+            det_opt_values_scaled: values(&baseline.optimization),
+            sto_opt_values_scaled: values(&candidate.optimization),
+            det_eval_values_scaled: values(&baseline.evaluation),
+            sto_eval_values_scaled: values(&candidate.evaluation),
+        })?;
+        enc.put_str(&result.digest_hex);
+        Ok(Self {
+            stochastic_plan: sto.certificate_digest,
+            result,
+            evidence: enc.finish(),
+        })
+    }
+
+    #[must_use]
+    pub fn result(&self) -> &StochasticVssEvaluation {
+        &self.result
+    }
+
+    /// Message to sign. Binds both verified parent digests in role order,
+    /// the common design, all paired payoffs, differences and computed result.
+    #[must_use]
+    pub fn evidence(&self) -> &[u8] {
+        &self.evidence
+    }
+
+    /// DESIGN. Select the trusted comparison key independently of the supplied
+    /// signature. This verifies an attestation to the comparison, never approval.
+    #[cfg(feature = "signed-vss")]
+    pub fn verify_signature(
+        self,
+        trusted: [u8; 32],
+        signature: [u8; 64],
+    ) -> Result<SignedVss, Refusal> {
+        use ed25519_dalek::{Signature, VerifyingKey};
+        VerifyingKey::from_bytes(&trusted)
+            .and_then(|key| key.verify_strict(&self.evidence, &Signature::from_bytes(&signature)))
+            .map_err(|_| Refusal::new(RefusalCode::DigestMismatch505, "invalid VSS signature"))?;
+        Ok(SignedVss {
+            paired: self,
+            trusted,
+            signature,
+        })
+    }
+}
+
+/// A checked attestation under a caller-selected key. Private fields prevent
+/// replacing the evidence, key or result between verification and sealing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SignedVss {
+    paired: PairedVss,
+    trusted: [u8; 32],
+    signature: [u8; 64],
+}
+
+impl SignedVss {
+    #[must_use]
+    pub fn result(&self) -> &StochasticVssEvaluation {
+        self.paired.result()
+    }
+
+    /// Bytes for the `vss_pairs` input, including the signer key and signature.
+    #[must_use]
+    pub fn evidence(&self) -> Vec<u8> {
+        [
+            self.trusted.as_slice(),
+            self.signature.as_slice(),
+            self.paired.evidence(),
+        ]
+        .concat()
+    }
+
+    pub(crate) fn input(&self, plan: Digest32) -> Result<InputDigest, Refusal> {
+        if self.paired.stochastic_plan != plan {
+            return Err(push4_refusal(
+                "VSS evaluated on a different stochastic plan",
+            ));
+        }
+        Ok(InputDigest::new(
+            "vss_pairs",
+            "vss-pairs.bin",
+            sha256(&self.evidence()),
+        ))
     }
 }
 
@@ -199,8 +498,8 @@ fn ci_bounds_scaled(
     Ok((ci_lo, ci_hi))
 }
 
-/// Evaluate paired out-of-sample Value of the Stochastic Solution (`VSS`) with confidence intervals,
-/// enforcing Pushback guards `G-PUSH-4` and `G-PUSH-5` (`BD-270`, plan §15.2, §15.9).
+/// Compute descriptive VSS statistics conditional on the supplied array alignment.
+/// Use [`PairedVss::evaluate`] to check G-PUSH-4 membership before certification.
 ///
 /// # Refusals
 /// - `FMINE-REF-205` (`G-PUSH-4`): refuses `eval_set_id == opt_set_id`, `n_eval < 200`, or unpaired
@@ -374,7 +673,7 @@ pub fn evaluate_stochastic_lom_vss(
         optimism_scaled,
     };
 
-    let mut enc = Encoder::new_frame(*b"SVSS", 1);
+    let mut enc = Encoder::new_frame(*b"SVSS", 2);
     enc.put_str(&req.det_plan_id);
     enc.put_str(&req.sto_plan_id);
     enc.put_str(&req.opt_set_id);
@@ -382,6 +681,16 @@ pub fn evaluate_stochastic_lom_vss(
     enc.put_u16(req.conf_bps);
     enc.put_u64(n_opt as u64);
     enc.put_u64(n_eval as u64);
+    for values in [
+        &req.det_opt_values_scaled,
+        &req.sto_opt_values_scaled,
+        &req.det_eval_values_scaled,
+        &req.sto_eval_values_scaled,
+    ] {
+        for &value in values {
+            enc.put_i128(value);
+        }
+    }
     enc.put_i128(det_oos_mean_scaled);
     enc.put_i128(sto_oos_mean_scaled);
     enc.put_i128(sto_oos_se_scaled);

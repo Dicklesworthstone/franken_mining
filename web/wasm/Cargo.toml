@@ -21,7 +21,7 @@ fmine-core = { path = "../../crates/fmine-core" }
 fmine-evidence = { path = "../../crates/fmine-evidence" }
 fmine-metrics = { path = "../../crates/fmine-metrics" }
 fmine-numerics = { path = "../../crates/fmine-numerics" }
-fmine-optimize = { path = "../../crates/fmine-optimize" }
+fmine-optimize = { path = "../../crates/fmine-optimize", default-features = false }
 fmine-plant = { path = "../../crates/fmine-plant" }
 fmine-time = { path = "../../crates/fmine-time" }
 fmine-units = { path = "../../crates/fmine-units" }

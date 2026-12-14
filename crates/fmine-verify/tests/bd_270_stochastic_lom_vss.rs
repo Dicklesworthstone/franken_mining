@@ -9,6 +9,7 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
+use ed25519_dalek::{Signer, SigningKey};
 use fmine_core::cert::InputDigest;
 use fmine_core::det;
 use fmine_core::hash::sha256;
@@ -20,8 +21,8 @@ use fmine_geostat::sim::{ConditioningPoint, GaussianMean, SgsConfig, SkParams, s
 use fmine_optimize::pitflow::{ClosureProblem, solve};
 use fmine_optimize::plan_cert::{PlanCertMetadata, certify_ultimate_pit};
 use fmine_optimize::toposort::stochastic::{
-    ReconciliationCalibrationRecord, StochasticPlanPolicy, StochasticVssRequest,
-    evaluate_stochastic_lom_vss,
+    Draw, PairedVss, PlanPayoffs, ReconciliationCalibrationRecord, StochasticPlanPolicy,
+    StochasticVssRequest, VssDesign, evaluate_stochastic_lom_vss,
 };
 use fmine_recon::bias::{
     BiasObservation, BiasTargetKind, HierarchicalBiasRequest, MiningSourceKind, NodeBiasSpec,
@@ -65,6 +66,17 @@ fn pit_precedence() -> Vec<Vec<u32>> {
         vec![1, 2, 3],
         vec![2, 3],
     ]
+}
+
+fn strata_key(partition: u32, realization: u32) -> RngKey {
+    RngKey {
+        seed_root: 0xBD27_0001,
+        partition,
+        domain: 1,
+        var_group: 1,
+        realization,
+        brick: 0,
+    }
 }
 
 fn simulate_strata_ore_grades(partition: u32, n: u32, cal_factor: f64) -> Vec<[f64; 4]> {
@@ -117,14 +129,7 @@ fn simulate_strata_ore_grades(partition: u32, n: u32, cal_factor: f64) -> Vec<[f
         .map(|r| {
             let cfg = SgsConfig {
                 sk: sk.clone(),
-                rng_key: RngKey {
-                    seed_root: 0xBD27_0001,
-                    partition,
-                    domain: 1,
-                    var_group: 1,
-                    realization: r,
-                    brick: 0,
-                },
+                rng_key: strata_key(partition, r),
             };
             let sim = sgs_simulate(&cfg, &conditioning, &targets).expect("sgs");
             let mut grades = [0.0_f64; 4];
@@ -299,7 +304,34 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
     );
 
     // 4. Seal FMT-PCERT-1 PlanCertificate and verify offline via fmine-verify (+ 1-bit tamper exit 8).
-    let meta = PlanCertMetadata {
+    let worlds = |partition, samples: &[[f64; 4]]| {
+        samples
+            .iter()
+            .enumerate()
+            .map(|(i, grades)| Draw {
+                stream: strata_key(partition, i as u32),
+                world_sha256: sha256(&grades.map(f64::to_le_bytes).concat()),
+                scenario_sha256: sha256(b"asymmetric mill shortfall in cents"),
+            })
+            .collect()
+    };
+    let calibration = bias_res.update_event.digest_hex.as_bytes();
+    let design = VssDesign {
+        origin: "fmine-geostat/sgs".into(),
+        inputs_sha256: sha256(include_bytes!("bd_270_stochastic_lom_vss.rs")),
+        support_sha256: sha256(b"four ore blocks and four predecessors"),
+        discounts_sha256: sha256(b"single undiscounted pit"),
+        horizon: PlanHorizon::Strategic,
+        calibration: req.calibration_record.clone().unwrap(),
+        calibration_sha256: sha256(calibration),
+        conf_bps: req.conf_bps,
+        opt_set_id: req.opt_set_id.clone(),
+        eval_set_id: req.eval_set_id.clone(),
+        optimization: worlds(101, &opt),
+        evaluation: worlds(202, &eval_set),
+    };
+    let design_bytes = design.bytes().unwrap();
+    let mut meta = PlanCertMetadata {
         plan_id: "plan-sto-saa-v1".into(),
         horizon: PlanHorizon::Strategic,
         code_revision: "bd-270-test".into(),
@@ -309,19 +341,65 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
         saa: None,
         vss: None,
         calibration: PlanCalibrationStatus::Calibrated {
-            ledger_ref: "touchstone-cut-m5-p12".into(),
+            ledger_ref: bias_res.update_event.evidence_cut_id.clone(),
             n_resolved: 12,
             cov80_bps: 8_333,
             bias_bps: (dom1.posterior_mean.value() * 10_000.0).round() as i32,
         },
-        inputs: vec![InputDigest::new(
-            "strata_sgs_eval_set",
-            "strata_eval_250.bin",
-            sha256(b"strata-sgs-eval-250-calibrated"),
-        )],
+        inputs: vec![
+            InputDigest::new("vss_design", "design.bin", sha256(&design_bytes)),
+            InputDigest::new("reconciliation", "posterior.txt", sha256(calibration)),
+        ],
         extra_refusal_codes: vec![],
-    }
-    .with_stochastic_vss(&eval);
+    };
+    let sto = certify_ultimate_pit(&meta, &sto_prob, &sto_pit).unwrap();
+    meta.plan_id.clone_from(&req.det_plan_id);
+    let det = certify_ultimate_pit(&meta, &det_prob, &det_pit).unwrap();
+    let keyed = |plan_digest, training: &[i128], held_out: &[i128]| PlanPayoffs {
+        plan_digest,
+        optimization: design
+            .optimization
+            .iter()
+            .copied()
+            .zip(training.iter().copied())
+            .collect(),
+        evaluation: design
+            .evaluation
+            .iter()
+            .copied()
+            .zip(held_out.iter().copied())
+            .collect(),
+    };
+    let paired = PairedVss::evaluate(
+        &design,
+        calibration,
+        &det,
+        &keyed(
+            det.certificate_digest,
+            &req.det_opt_values_scaled,
+            &req.det_eval_values_scaled,
+        ),
+        &sto,
+        &keyed(
+            sto.certificate_digest,
+            &req.sto_opt_values_scaled,
+            &req.sto_eval_values_scaled,
+        ),
+    )
+    .expect("keyed opt and held-out draws");
+    assert_eq!(paired.result(), &eval);
+    let signer = SigningKey::from_bytes(&[27; 32]);
+    let signature = signer.sign(paired.evidence()).to_bytes();
+    let signed = paired
+        .verify_signature(signer.verifying_key().to_bytes(), signature)
+        .unwrap();
+    let tmp = TempDir::new("plancert");
+    fs::write(tmp.path().join("design.bin"), &design_bytes).unwrap();
+    fs::write(tmp.path().join("posterior.txt"), calibration).unwrap();
+    let pairs_path = tmp.path().join("vss-pairs.bin");
+    fs::write(&pairs_path, signed.evidence()).unwrap();
+    meta.plan_id.clone_from(&req.sto_plan_id);
+    let meta = meta.with_stochastic_vss(signed);
     let plan_cert = certify_ultimate_pit(&meta, &sto_prob, &sto_pit).expect("seal plancert");
     assert_eq!(plan_cert.color, PlanColor::Validated);
     assert_eq!(plan_cert.saa, Some(eval.sto_saa_gap.clone()));
@@ -333,13 +411,23 @@ fn test_bd270_calibrated_strata_stochastic_lom_vss_and_plancert_verify() {
             && !plan_cert.regulatory_compliance_claim
     );
 
-    let tmp = TempDir::new("plancert");
     let cert_path = tmp.path().join("sto_lom.pcert");
     let cert_bytes = plan_cert.to_bytes().expect("encode");
     fs::write(&cert_path, &cert_bytes).expect("write");
     let verified = verify_plan_cert_file(&cert_path, None).expect("offline verify");
     assert_eq!(verified.certificate_digest, plan_cert.certificate_digest);
     assert_eq!(verified.vss, Some(eval.vss_certificate));
+    assert_eq!(
+        verify_plan_cert_file(&cert_path, Some(tmp.path())).unwrap(),
+        verified
+    );
+    fs::write(pairs_path, b"substituted pairs").unwrap();
+    assert_eq!(
+        verify_plan_cert_file(&cert_path, Some(tmp.path()))
+            .unwrap_err()
+            .exit_code(),
+        8
+    );
 
     let mut tampered = cert_bytes;
     let mid = tampered.len() / 2;

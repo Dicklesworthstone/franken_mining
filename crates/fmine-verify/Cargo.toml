@@ -19,6 +19,7 @@ fmine-object = { path = "../fmine-object" }
 fmine-sync = { path = "../fmine-sync" }
 
 [dev-dependencies]
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["zeroize"] }
 fmine-array = { path = "../fmine-array" }
 fmine-authz = { path = "../fmine-authz" }
 fmine-calib = { path = "../fmine-calib" }

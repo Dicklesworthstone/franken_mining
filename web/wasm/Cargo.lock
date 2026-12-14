@@ -98,6 +98,20 @@ dependencies = [
  "fmine-core",
  "fmine-evidence",
  "fmine-numerics",
+ "fmine-plan",
+ "fmine-units",
+]
+
+[[package]]
+name = "fmine-plan"
+version = "0.1.0"
+dependencies = [
+ "fmine-calib",
+ "fmine-claim",
+ "fmine-core",
+ "fmine-evidence",
+ "fmine-numerics",
+ "fmine-time",
  "fmine-units",
 ]
 

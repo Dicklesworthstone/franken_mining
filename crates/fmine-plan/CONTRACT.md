@@ -24,6 +24,10 @@ Pushback planning kernel crate implementing registered blend-window forms (linea
 - All outputs permanently carry `reserve_disclosure_claim = false`, `execution_authorized = false`, and `regulatory_compliance_claim = false` (`INV-002`).
 
 ## 4. Invariants
+- DESIGN (bd-l66s). The descriptive LOM comparison pairs complete rows by position on a single common
+  period horizon. SLOM v2 commits every ordered cash flow, candidate identity, baseline flag, discount
+  rate, input calibration state and interval bounds. Non-finite reductions refuse with FMINE-REF-207.
+  Selection and estimation share the sample. No held-out value or recommendation follows from this route.
 - **Unit-basis discipline (`G-UNIT-4`, `FMINE-REF-105`):** Total sulfur in Pueblo Viejo Table 15-4 must be a mass fraction in `[0, 1]` (`0.0904`, never `9.04`); weight-percent inputs are refused with `FMINE-REF-105`. Metric tonnes and short tons convert only via exact `0.90718474` t/st.
 - **Conservation (`INV-005`):** Diluted parcel mass equals ore mass + dilution mass; every deleterious attribute is mass-conserved. Route-split direct + flotation + rejected tonnes equal parcel tonnes identically, and total autoclave sulfur never exceeds `Cap_S`.
 - **Two-sided blend feasibility:** Every refractory window verifies both lower and upper inequalities `L * Σx <= Σ a_s x_s <= U * Σx`.

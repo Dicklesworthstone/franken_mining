@@ -88,7 +88,7 @@ pub struct StochasticLomReport {
     pub vss: PairedCi95,
     /// Expected Value of Perfect Information (`EVPI = WS - RP >= 0`) with paired 95% CI.
     pub evpi: PairedCi95,
-    /// True when the lower 95% CI bound of VSS is strictly positive (statistically positive VSS).
+    /// In-sample lower bound above zero. Selection used the same rows.
     pub vss_statistically_positive_95: bool,
     pub plan_distributions: Vec<PlanNpvDistribution>,
     pub evidence_class: EvidenceClass,
@@ -109,7 +109,18 @@ fn percentile_sorted(sorted: &[f64], q: f64) -> f64 {
     sorted[lo] * (1.0 - frac) + sorted[hi] * frac
 }
 
-fn paired_ci95(diffs: &[f64]) -> PairedCi95 {
+fn finite(value: f64) -> Result<f64, Refusal> {
+    if value.is_finite() {
+        Ok(value)
+    } else {
+        Err(Refusal::new(
+            RefusalCode::NumericalCertificateFailed207,
+            "non-finite stochastic plan valuation or uncertainty",
+        ))
+    }
+}
+
+fn paired_ci95(diffs: &[f64]) -> Result<PairedCi95, Refusal> {
     let n = diffs.len() as f64;
     let mean = diffs.iter().sum::<f64>() / n;
     let se = if diffs.len() >= 2 {
@@ -119,12 +130,12 @@ fn paired_ci95(diffs: &[f64]) -> PairedCi95 {
         0.0
     };
     let half = 1.959_963_984_540_054 * se;
-    PairedCi95 {
-        mean_usd: Qty::new(mean),
-        std_error_usd: Qty::new(se),
-        ci95_low_usd: Qty::new(mean - half),
-        ci95_high_usd: Qty::new(mean + half),
-    }
+    Ok(PairedCi95 {
+        mean_usd: Qty::new(finite(mean)?),
+        std_error_usd: Qty::new(finite(se)?),
+        ci95_low_usd: Qty::new(finite(mean - half)?),
+        ci95_high_usd: Qty::new(finite(mean + half)?),
+    })
 }
 
 fn discounted_npv(cfs: &[Qty<Usd>], discount_rate: f64) -> Result<f64, Refusal> {
@@ -141,7 +152,7 @@ fn discounted_npv(cfs: &[Qty<Usd>], discount_rate: f64) -> Result<f64, Refusal> 
         df *= step;
         npv += cf * df;
     }
-    Ok(npv)
+    finite(npv)
 }
 
 /// Evaluate candidate LOM plans across calibrated Strata realizations and compute VSS & EVPI with CIs.
@@ -179,6 +190,18 @@ pub fn evaluate_stochastic_lom(input: &StochasticLomInput) -> Result<StochasticL
         ));
     }
 
+    // DESIGN (bd-l66s). Rectangular, positional comparisons only. Bind every
+    // losing plan and period too, even when it leaves all reported means unchanged.
+    let periods = input.candidate_plans[0].realization_period_cashflows_usd[0].len();
+    let norm = |x: f64| if x == 0.0 { 0.0 } else { x };
+    let mut enc = Encoder::new_frame(*b"SLOM", 2);
+    enc.put_str(&input.study_id);
+    enc.put_u64(norm(discount_rate).to_bits());
+    enc.put_u8(u8::from(input.reconciliation_calibrated));
+    enc.put_u64(m as u64);
+    enc.put_u64(periods as u64);
+    enc.put_u64(input.candidate_plans.len() as u64);
+
     // Compute per-plan per-realization NPV matrix `npvs[plan_idx][realization_idx]`.
     let mut npvs: Vec<Vec<f64>> = Vec::with_capacity(input.candidate_plans.len());
     let mut plan_distributions = Vec::with_capacity(input.candidate_plans.len());
@@ -198,17 +221,23 @@ pub fn evaluate_stochastic_lom(input: &StochasticLomInput) -> Result<StochasticL
                 plan.realization_period_cashflows_usd.len()
             )));
         }
+        enc.put_str(&plan.plan_id);
+        enc.put_u8(u8::from(plan.is_deterministic_mean_plan));
         let mut plan_npvs = Vec::with_capacity(m);
-        for cfs in &plan.realization_period_cashflows_usd {
-            if cfs.is_empty() {
+        for (i, cfs) in plan.realization_period_cashflows_usd.iter().enumerate() {
+            if cfs.is_empty() || cfs.len() != periods {
                 return Err(domain_err(format!(
-                    "fmine-plan::stochastic: plan '{}' contains empty period schedule",
-                    plan.plan_id
+                    "plan '{}' realization {i} requires the common non-empty horizon of {periods} periods, got {}",
+                    plan.plan_id,
+                    cfs.len()
                 )));
             }
             plan_npvs.push(discounted_npv(cfs, discount_rate)?);
+            for cf in cfs {
+                enc.put_u64(norm(cf.value()).to_bits());
+            }
         }
-        let mean = plan_npvs.iter().sum::<f64>() / (m as f64);
+        let mean = finite(plan_npvs.iter().sum::<f64>() / (m as f64))?;
         let var = plan_npvs
             .iter()
             .map(|&v| (v - mean) * (v - mean))
@@ -222,7 +251,7 @@ pub fn evaluate_stochastic_lom(input: &StochasticLomInput) -> Result<StochasticL
             plan_id: plan.plan_id.clone(),
             is_deterministic_mean_plan: plan.is_deterministic_mean_plan,
             expected_npv_usd: Qty::new(mean),
-            npv_std_usd: Qty::new(sqrt(var)),
+            npv_std_usd: Qty::new(sqrt(finite(var)?)),
             npv_p10_usd: Qty::new(percentile_sorted(&sorted, 0.10)),
             npv_p50_usd: Qty::new(percentile_sorted(&sorted, 0.50)),
             npv_p90_usd: Qty::new(percentile_sorted(&sorted, 0.90)),
@@ -260,25 +289,25 @@ pub fn evaluate_stochastic_lom(input: &StochasticLomInput) -> Result<StochasticL
 
     let eev_usd = plan_distributions[det_idx].expected_npv_usd.value();
     let rp_usd = plan_distributions[best_idx].expected_npv_usd.value();
-    let ws_usd = ws_npvs.iter().sum::<f64>() / (m as f64);
+    let ws_usd = finite(ws_npvs.iter().sum::<f64>() / (m as f64))?;
 
     let vss_diffs: Vec<f64> = (0..m)
         .map(|w| npvs[best_idx][w] - npvs[det_idx][w])
         .collect();
     let evpi_diffs: Vec<f64> = (0..m).map(|w| ws_npvs[w] - npvs[best_idx][w]).collect();
-    let vss = paired_ci95(&vss_diffs);
-    let evpi = paired_ci95(&evpi_diffs);
+    let vss = paired_ci95(&vss_diffs)?;
+    let evpi = paired_ci95(&evpi_diffs)?;
 
-    let norm = |x: f64| if x == 0.0 { 0.0 } else { x };
-    let mut enc = Encoder::new_frame(*b"SLOM", 1);
-    enc.put_str(&input.study_id);
-    enc.put_u64(m as u64);
     enc.put_str(&plan_distributions[det_idx].plan_id);
     enc.put_str(&plan_distributions[best_idx].plan_id);
     enc.put_u64(norm(eev_usd).to_bits());
     enc.put_u64(norm(rp_usd).to_bits());
     enc.put_u64(norm(ws_usd).to_bits());
     enc.put_u64(norm(vss.mean_usd.value()).to_bits());
+    for interval in [vss, evpi] {
+        enc.put_u64(norm(interval.ci95_low_usd.value()).to_bits());
+        enc.put_u64(norm(interval.ci95_high_usd.value()).to_bits());
+    }
     let digest_hex = blake3_hash(&enc.finish()).to_hex();
 
     Ok(StochasticLomReport {
@@ -303,4 +332,46 @@ pub fn evaluate_stochastic_lom(input: &StochasticLomInput) -> Result<StochasticL
         execution_authorized: false,
         regulatory_compliance_claim: false,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn same_sample_comparison_binds_each_row_and_refuses_incompatible_support() {
+        let plan = |name: &str, baseline, amount| CandidateLomPlan {
+            plan_id: name.into(),
+            is_deterministic_mean_plan: baseline,
+            realization_period_cashflows_usd: vec![vec![Qty::new(amount), Qty::new(0.0)]; 2],
+        };
+        let mut input = StochasticLomInput {
+            study_id: "synthetic".into(),
+            discount_rate: Qty::new(0.0),
+            reconciliation_calibrated: false,
+            candidate_plans: vec![plan("det", true, 4.0), plan("alt", false, 6.0)],
+        };
+        let before = evaluate_stochastic_lom(&input).unwrap();
+        assert_eq!(before.vss.mean_usd.value(), 2.0);
+        input.candidate_plans[1].realization_period_cashflows_usd =
+            vec![vec![Qty::new(5.0), Qty::new(1.0)]; 2];
+        let after = evaluate_stochastic_lom(&input).unwrap();
+        assert_eq!(before.vss, after.vss);
+        assert_ne!(before.digest_hex, after.digest_hex);
+        input.reconciliation_calibrated = true;
+        assert_ne!(
+            after.digest_hex,
+            evaluate_stochastic_lom(&input).unwrap().digest_hex
+        );
+        input.candidate_plans[1].realization_period_cashflows_usd[1].pop();
+        assert_eq!(
+            evaluate_stochastic_lom(&input).unwrap_err().code,
+            "FMINE-REF-109"
+        );
+        input.candidate_plans[1] = plan("overflow", false, f64::MAX);
+        assert_eq!(
+            evaluate_stochastic_lom(&input).unwrap_err().code,
+            "FMINE-REF-207"
+        );
+    }
 }

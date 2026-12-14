@@ -7,7 +7,12 @@ rust-version.workspace = true
 publish = false
 description = "Pushback optimisation kernels: ultimate pit limits by Hochbaum pseudoflow on an i64 CSR precedence graph, with an independently checkable certificate."
 
+[features]
+default = ["signed-vss"]
+signed-vss = ["dep:ed25519-dalek"]
+
 [dependencies]
+ed25519-dalek = { version = "=2.2.0", default-features = false, features = ["zeroize"], optional = true }
 fmine-core = { path = "../fmine-core" }
 fmine-evidence = { path = "../fmine-evidence" }
 fmine-numerics = { path = "../fmine-numerics" }

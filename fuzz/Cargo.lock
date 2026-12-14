@@ -585,6 +585,7 @@ dependencies = [
 name = "fmine-optimize"
 version = "0.1.0"
 dependencies = [
+ "ed25519-dalek",
  "fmine-core",
  "fmine-evidence",
  "fmine-numerics",

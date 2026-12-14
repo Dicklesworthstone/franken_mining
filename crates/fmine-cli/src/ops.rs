@@ -1043,20 +1043,29 @@ fn parse_plan_worksheet(
     if plan_rows.is_empty() {
         return Ok((roaster, pv, None));
     }
+    if top_req_bool(doc, "reconciliation_calibrated")? {
+        return Err(Refusal::new(
+            fmine_evidence::RefusalCode::CalibrationRequired205,
+            "plan worksheets carry no reconciliation evidence. Set reconciliation_calibrated = \"false\" for a descriptive comparison",
+        ));
+    }
     let mut plans = Vec::with_capacity(plan_rows.len());
     for row in plan_rows {
         let raw_cf = row_req_str(row, "realizations_semicolon_csv")?;
         let mut mat = Vec::new();
-        for seg in raw_cf.split(';') {
-            let trimmed = seg.trim();
-            if !trimmed.is_empty() {
-                mat.push(
-                    parse_f64_csv(trimmed, "realizations_semicolon_csv")?
-                        .into_iter()
-                        .map(Qty::new)
-                        .collect(),
-                );
+        for (i, seg) in raw_cf.split(';').enumerate() {
+            if seg.trim().is_empty() {
+                return Err(invalid_input(format!(
+                    "empty realization {i} in candidate plan at line {}",
+                    row.line
+                )));
             }
+            mat.push(
+                parse_f64_csv(seg, "realizations_semicolon_csv")?
+                    .into_iter()
+                    .map(Qty::new)
+                    .collect(),
+            );
         }
         plans.push(CandidateLomPlan {
             plan_id: row_req_str(row, "plan_id")?.to_string(),
@@ -1070,7 +1079,7 @@ fn parse_plan_worksheet(
         Some(StochasticLomInput {
             study_id: top_req_str(doc, "study_id")?.to_string(),
             discount_rate: Qty::new(top_req_f64(doc, "discount_rate")?),
-            reconciliation_calibrated: top_req_bool(doc, "reconciliation_calibrated")?,
+            reconciliation_calibrated: false,
             candidate_plans: plans,
         }),
     ))
@@ -1110,7 +1119,7 @@ pub(super) fn execute_plan(input: &SliceInput, root: &Path) -> Envelope {
 
     let lom_json = match &lom {
         Some(l) => format!(
-            "{{\"study_id\":{},\"realization_count\":{},\"deterministic_plan_id\":{},\"best_stochastic_plan_id\":{},\"eev_usd\":{},\"rp_usd\":{},\"ws_usd\":{},\"vss_mean_usd\":{},\"vss_ci95_low_usd\":{},\"vss_ci95_high_usd\":{},\"evpi_mean_usd\":{},\"vss_statistically_positive_95\":{},\"evidence_class\":{},\"digest_hex\":{}}}",
+            "{{\"study_id\":{},\"realization_count\":{},\"comparison_scope\":\"in_sample_descriptive\",\"pairing\":\"by_row_position\",\"deterministic_plan_id\":{},\"best_stochastic_plan_id\":{},\"eev_usd\":{},\"rp_usd\":{},\"ws_usd\":{},\"vss_mean_usd\":{},\"vss_ci95_low_usd\":{},\"vss_ci95_high_usd\":{},\"evpi_mean_usd\":{},\"vss_statistically_positive_95\":{},\"evidence_class\":{},\"digest_hex\":{}}}",
             js(&l.study_id),
             l.realization_count,
             js(&l.deterministic_plan_id),
@@ -1158,9 +1167,10 @@ pub(super) fn execute_plan(input: &SliceInput, root: &Path) -> Envelope {
     if let Some(l) = &lom {
         let _ = writeln!(
             md,
-            "- Stochastic LOM (`{}`): best `{}`, VSS `${}` (digest `{}`)",
+            "- Stochastic LOM `{}` selected `{}` on the same {} rows used to estimate VSS of `${}`. The interval is descriptive. Row positions define pairs. Digest `{}`.",
             l.study_id,
             l.best_stochastic_plan_id,
+            l.realization_count,
             fmt_f64(l.vss.mean_usd.value()),
             l.digest_hex,
         );
@@ -1180,6 +1190,58 @@ mod tests {
 
     fn s(items: &[&str]) -> Vec<String> {
         items.iter().map(|v| (*v).to_string()).collect()
+    }
+
+    #[test]
+    fn plan_worksheet_preserves_draw_positions_and_cannot_assert_calibration() {
+        let parse = |rows: &str, calibrated: bool| {
+            let text = format!(
+                r#"
+schema = "fmine.plan-refractory.v1"
+block_id = "block"
+grade_opt = "0.145"
+arsenic_ppm = 420
+parcel_id = "parcel"
+sulfur_basis = "mass_fraction"
+total_sulfur_value = "0.09"
+power_price_usd_per_kwh = "0.08"
+ore_mining_cost_usd_per_t = 3
+waste_mining_cost_usd_per_t = 2
+ore_tsf_sustaining_usd_per_t = 1
+waste_tsf_sustaining_usd_per_t = 0
+study_id = "sample"
+discount_rate = 0
+reconciliation_calibrated = "{calibrated}"
+[[candidate_plan]]
+plan_id = "base"
+is_deterministic_mean_plan = "true"
+realizations_semicolon_csv = "3,4;5,6"
+[[candidate_plan]]
+plan_id = "other"
+is_deterministic_mean_plan = "false"
+realizations_semicolon_csv = "{rows}"
+"#
+            );
+            let doc = fmine_registry::toml_subset::parse_subset(&text).unwrap();
+            let (_, _, input) = parse_plan_worksheet(&doc)?;
+            evaluate_stochastic_lom(&input.unwrap())
+        };
+        let comparison = parse("5,6;7,8", false).unwrap();
+        assert_eq!(comparison.realization_count, 2);
+        assert_eq!(comparison.vss.mean_usd.value(), 4.0);
+        for rows in ["5,6; ;7,8", ";5,6;7,8", "5,6;7,8;"] {
+            assert_eq!(parse(rows, false).unwrap_err().code, "FMINE-REF-105");
+        }
+        assert_eq!(parse("5,6;7", false).unwrap_err().code, "FMINE-REF-109");
+        assert_eq!(parse("5,6;7,8", true).unwrap_err().code, "FMINE-REF-205");
+        let report = execute_plan(&SliceInput::Synthetic, Path::new("."));
+        assert_eq!(report.status, "ok");
+        assert!(
+            report
+                .payload_json
+                .contains("\"comparison_scope\":\"in_sample_descriptive\"")
+        );
+        assert!(report.rendered_markdown.unwrap().contains("same 4 rows"));
     }
 
     #[test]

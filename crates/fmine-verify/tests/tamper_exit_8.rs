@@ -323,7 +323,7 @@ fn test_fmine_verify_plancert_pit_and_pcpsp_roundtrip_and_tamper_exits_8() {
     let problem = ClosureProblem::from_requirements(vec![-4, 10, -20], &[vec![], vec![0], vec![0]])
         .expect("valid closure");
     let pit_sol = pitflow::solve(&problem).expect("pit solves");
-    let pit_cert = certify_ultimate_pit(
+    let mut pit_cert = certify_ultimate_pit(
         &PlanCertMetadata {
             plan_id: "pit-strategic-2026".to_string(),
             horizon: PlanHorizon::Strategic,
@@ -341,17 +341,7 @@ fn test_fmine_verify_plancert_pit_and_pcpsp_roundtrip_and_tamper_exits_8() {
                 ci_lo_scaled: 4,
                 ci_hi_scaled: 8,
             }),
-            vss: Some(VssCertificate {
-                det_plan_id: "pit-det-2026".to_string(),
-                sto_plan_id: "pit-strategic-2026".to_string(),
-                opt_set_id: "rset-opt-200".to_string(),
-                eval_set_id: "rset-eval-1000".to_string(),
-                n_eval: 1000,
-                vss_oos_lo_scaled: 1,
-                vss_oos_hi_scaled: 3,
-                vss_in_sample_scaled: 4,
-                optimism_scaled: 2,
-            }),
+            vss: None,
             calibration: PlanCalibrationStatus::Calibrated {
                 ledger_ref: "cal-2026q3".to_string(),
                 n_resolved: 40,
@@ -369,6 +359,21 @@ fn test_fmine_verify_plancert_pit_and_pcpsp_roundtrip_and_tamper_exits_8() {
         &pit_sol,
     )
     .expect("certify ultimate pit");
+    pit_cert.verify().expect("verified optimizer output");
+    // DESIGN (bd-tzgq). Exercise the historical wire format with summary-only
+    // VSS. New issuance with actual pairs is covered by bd_270_stochastic_lom_vss.
+    pit_cert.vss = Some(VssCertificate {
+        det_plan_id: "pit-det-2026".to_string(),
+        sto_plan_id: "pit-strategic-2026".to_string(),
+        opt_set_id: "rset-opt-200".to_string(),
+        eval_set_id: "rset-eval-1000".to_string(),
+        n_eval: 1000,
+        vss_oos_lo_scaled: 1,
+        vss_oos_hi_scaled: 3,
+        vss_in_sample_scaled: 4,
+        optimism_scaled: 2,
+    });
+    pit_cert.certificate_digest = pit_cert.compute_digest().expect("legacy digest");
     let pit_bytes = pit_cert.to_bytes().expect("encode pit cert");
     let pit_path = tmp.path().join("pit.fpcert");
     fs::write(&pit_path, &pit_bytes).expect("write pit cert");
@@ -381,6 +386,7 @@ fn test_fmine_verify_plancert_pit_and_pcpsp_roundtrip_and_tamper_exits_8() {
     ]);
     assert_eq!(code, 0, "clean pit plancert must exit 0: {stdout}");
     assert!(stdout.contains("\"kind\":\"fmt-pcert-1\""), "{stdout}");
+    assert!(stdout.contains("\"has_vss\":true"), "{stdout}");
     assert!(stdout.contains("\"color\":\"Validated\""), "{stdout}");
     assert!(stdout.contains("\"opt_gap_numerator\":0"), "{stdout}");
     assert!(

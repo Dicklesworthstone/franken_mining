@@ -12,7 +12,7 @@ use fmine_core::codec::Encoder;
 use fmine_core::hash::{Digest32, sha256};
 use fmine_core::plan_cert::{
     BoundKind, CertifiedBound, PlanCalibrationStatus, PlanCertError, PlanCertificate,
-    PlanCertificateRequest, PlanHorizon, SaaGap, VssCertificate,
+    PlanCertificateRequest, PlanHorizon, SaaGap,
 };
 use fmine_evidence::{Refusal, RefusalCode};
 
@@ -21,7 +21,7 @@ use crate::pitflow::{self, ClosureProblem, PitSolution};
 use crate::toposort::cpit::RATE_SCALE;
 use crate::toposort::pcpsp::{self, PcpspModel};
 use crate::toposort::search::{DISCOUNT_SCALE, discount_factors, discounted_value};
-use crate::toposort::stochastic::StochasticVssEvaluation;
+use crate::toposort::stochastic::SignedVss;
 use crate::toposort::{ScheduleProblem, check, lp};
 
 /// Caller-supplied plan metadata, sampling/VSS gaps, and calibration status for [`PlanCertificate`] sealing.
@@ -37,7 +37,7 @@ pub struct PlanCertMetadata {
     /// The builder multiplies it by the schedule share and discount scales.
     pub value_scale_denominator: u128,
     pub saa: Option<SaaGap>,
-    pub vss: Option<VssCertificate>,
+    pub vss: Option<SignedVss>,
     pub calibration: PlanCalibrationStatus,
     pub inputs: Vec<InputDigest>,
     pub extra_refusal_codes: Vec<String>,
@@ -54,14 +54,35 @@ impl PlanCertMetadata {
         self
     }
 
-    /// Attach out-of-sample SAA sampling gap and paired [`VssCertificate`] from a certified
-    /// [`StochasticVssEvaluation`] (`BD-270`, `G-PUSH-4`, `G-PUSH-5`, plan §15.2 & §15.9).
+    /// DESIGN (bd-tzgq). Rebuild the parent before attaching the paired gaps.
+    /// Any later change of schedule, scale, calibration or inputs breaks this link.
     #[must_use]
-    pub fn with_stochastic_vss(mut self, eval: &StochasticVssEvaluation) -> Self {
-        self.opt_set_id = eval.sto_saa_gap.opt_set_id.clone();
-        self.saa = Some(eval.sto_saa_gap.clone());
-        self.vss = Some(eval.vss_certificate.clone());
+    pub fn with_stochastic_vss(mut self, eval: SignedVss) -> Self {
+        self.vss = Some(eval);
         self
+    }
+
+    fn seal(&self, mut req: PlanCertificateRequest) -> Result<PlanCertificate, Refusal> {
+        if req.inputs.iter().any(|i| i.role == "vss_pairs") {
+            return Err(Refusal::new(
+                RefusalCode::CalibrationRequired205,
+                "vss_pairs is reserved for checked plan comparisons",
+            ));
+        }
+        if let Some(paired) = &self.vss {
+            let parent = PlanCertificate::build(req.clone()).map_err(map_cert_error)?;
+            let input = paired.input(parent.certificate_digest)?;
+            if req.inputs.iter().any(|i| i.locator == input.locator) {
+                return Err(Refusal::new(
+                    RefusalCode::CalibrationRequired205,
+                    "VSS evidence path collides with an existing plan input",
+                ));
+            }
+            req.inputs.push(input);
+            req.saa = Some(paired.result().sto_saa_gap.clone());
+            req.vss = Some(paired.result().vss_certificate.clone());
+        }
+        PlanCertificate::build(req).map_err(map_cert_error)
     }
 }
 
@@ -147,7 +168,7 @@ pub fn certify_whole_block_schedule(
         }
     }
 
-    PlanCertificate::build(PlanCertificateRequest {
+    meta.seal(PlanCertificateRequest {
         plan_id: meta.plan_id.clone(),
         horizon: meta.horizon,
         code_revision: meta.code_revision.clone(),
@@ -166,12 +187,11 @@ pub fn certify_whole_block_schedule(
             verifier_id: "fmine-optimize::toposort::lp::lagrangian_value".into(),
         }),
         saa: meta.saa.clone(),
-        vss: meta.vss.clone(),
+        vss: None,
         calibration: meta.calibration.clone(),
         inputs: meta.inputs.clone(),
         refusal_codes: meta.extra_refusal_codes.clone(),
     })
-    .map_err(map_cert_error)
 }
 
 fn map_cert_error(err: PlanCertError) -> Refusal {
@@ -304,7 +324,7 @@ pub fn certify_ultimate_pit(
     let model_digest = closure_model_digest(problem);
     let witness_digest = pit_witness_digest(solution.in_pit(), solution.arc_flow());
 
-    PlanCertificate::build(PlanCertificateRequest {
+    meta.seal(PlanCertificateRequest {
         plan_id: meta.plan_id.clone(),
         horizon: meta.horizon,
         code_revision: meta.code_revision.clone(),
@@ -321,12 +341,11 @@ pub fn certify_ultimate_pit(
             verifier_id: "fmine-optimize::pitflow::verify".to_string(),
         }),
         saa: meta.saa.clone(),
-        vss: meta.vss.clone(),
+        vss: None,
         calibration: meta.calibration.clone(),
         inputs: meta.inputs.clone(),
         refusal_codes: meta.extra_refusal_codes.clone(),
     })
-    .map_err(map_cert_error)
 }
 
 /// Independently re-check a PCPSP [`pcpsp::planning::Plan`] (schedule feasibility, exact discounted
@@ -412,7 +431,7 @@ pub fn certify_pcpsp_plan(
     let model_digest = pcpsp_model_digest(model);
     let witness_digest = pcpsp_witness_digest(plan);
 
-    PlanCertificate::build(PlanCertificateRequest {
+    meta.seal(PlanCertificateRequest {
         plan_id: meta.plan_id.clone(),
         horizon: meta.horizon,
         code_revision: meta.code_revision.clone(),
@@ -429,12 +448,11 @@ pub fn certify_pcpsp_plan(
             verifier_id: "fmine-optimize::toposort::pcpsp::lp::lagrangian_value".to_string(),
         }),
         saa: meta.saa.clone(),
-        vss: meta.vss.clone(),
+        vss: None,
         calibration: meta.calibration.clone(),
         inputs: meta.inputs.clone(),
         refusal_codes: meta.extra_refusal_codes.clone(),
     })
-    .map_err(map_cert_error)
 }
 
 /// Seal a heuristic plan that carries NO verified dual bound (`G-PUSH-3`, plan §15.4).
@@ -450,7 +468,7 @@ pub fn certify_unbounded_heuristic(
     if !refusals.iter().any(|c| c == "FMINE-REF-205") {
         refusals.push("FMINE-REF-205".to_string());
     }
-    PlanCertificate::build(PlanCertificateRequest {
+    meta.seal(PlanCertificateRequest {
         plan_id: meta.plan_id.clone(),
         horizon: meta.horizon,
         code_revision: meta.code_revision.clone(),
@@ -461,12 +479,11 @@ pub fn certify_unbounded_heuristic(
         primal_scaled,
         bound: None,
         saa: meta.saa.clone(),
-        vss: meta.vss.clone(),
+        vss: None,
         calibration: meta.calibration.clone(),
         inputs: meta.inputs.clone(),
         refusal_codes: refusals,
     })
-    .map_err(map_cert_error)
 }
 
 #[cfg(test)]
@@ -501,6 +518,160 @@ mod tests {
             )],
             extra_refusal_codes: vec![],
         }
+    }
+
+    #[cfg(feature = "signed-vss")]
+    #[test]
+    fn paired_vss_requires_disjoint_draws_and_both_sealed_parents() {
+        use crate::toposort::stochastic::{
+            Draw, PairedVss, PlanPayoffs, ReconciliationCalibrationRecord, VssDesign,
+        };
+        use ed25519_dalek::{Signer, SigningKey};
+        use fmine_core::rand::RngKey;
+
+        let draw = |i: u32| Draw {
+            stream: RngKey {
+                seed_root: 42,
+                partition: 1,
+                domain: 1,
+                var_group: 1,
+                realization: i,
+                brick: 0,
+            },
+            world_sha256: sha256(&i.to_le_bytes()),
+            scenario_sha256: sha256(b"same price scenario"),
+        };
+        let evidence = b"synthetic cut";
+        let design = VssDesign {
+            origin: "seeded".into(),
+            inputs_sha256: sha256(b"ore"),
+            support_sha256: sha256(b"whole pit"),
+            discounts_sha256: sha256(b"undiscounted"),
+            horizon: PlanHorizon::Strategic,
+            calibration: ReconciliationCalibrationRecord {
+                evidence_cut_id: "cut".into(),
+                reconciled_periods: 12,
+                applied_factor_bps: 9_800,
+            },
+            calibration_sha256: sha256(evidence),
+            conf_bps: 9_500,
+            opt_set_id: "opt-set-1".into(),
+            eval_set_id: "eval".into(),
+            optimization: vec![draw(0), draw(1)],
+            evaluation: (2..202).map(draw).collect(),
+        };
+        let mut bad = design.clone();
+        bad.eval_set_id = "renamed".into();
+        bad.evaluation[199].stream = draw(1).stream;
+        assert_eq!(bad.bytes().unwrap_err().code, "FMINE-REF-205");
+        bad.evaluation[199] = draw(201);
+        bad.evaluation[199].world_sha256 = draw(0).world_sha256;
+        assert!(bad.bytes().is_err());
+        bad.evaluation[199] = draw(2);
+        assert!(bad.bytes().is_err());
+        bad.evaluation.pop();
+        assert!(bad.bytes().is_err());
+
+        let mut meta = base_meta(PlanCalibrationStatus::Calibrated {
+            ledger_ref: "cut".into(),
+            n_resolved: 12,
+            cov80_bps: 8_333,
+            bias_bps: -200,
+        });
+        meta.saa = None;
+        meta.inputs.push(InputDigest::new(
+            "vss_design",
+            "design.bin",
+            sha256(&design.bytes().unwrap()),
+        ));
+        let problem = ClosureProblem::from_requirements(vec![10], &[vec![]]).unwrap();
+        let pit = pitflow::solve(&problem).unwrap();
+        let build = |m: &PlanCertMetadata| certify_ultimate_pit(m, &problem, &pit).unwrap();
+        let det = build(&meta);
+        meta.plan_id = "stochastic".into();
+        let sto = build(&meta);
+        let payoffs = |plan: &PlanCertificate| PlanPayoffs {
+            plan_digest: plan.certificate_digest,
+            optimization: design.optimization.iter().map(|&k| (k, 10)).collect(),
+            evaluation: design.evaluation.iter().map(|&k| (k, 10)).collect(),
+        };
+        let baseline = payoffs(&det);
+        let candidate = payoffs(&sto);
+        let compare = |right: &PlanPayoffs| {
+            PairedVss::evaluate(&design, evidence, &det, &baseline, &sto, right)
+        };
+        let result = compare(&candidate).unwrap();
+        assert_eq!(result.result().vss_oos_mean_scaled, 0);
+        let key = SigningKey::from_bytes(&[42; 32]);
+        let trusted = key.verifying_key().to_bytes();
+        let signature = key.sign(result.evidence()).to_bytes();
+        let wrong_key = SigningKey::from_bytes(&[43; 32]).verifying_key().to_bytes();
+        assert_eq!(
+            result
+                .clone()
+                .verify_signature(wrong_key, signature)
+                .unwrap_err()
+                .code,
+            "FMINE-REF-505"
+        );
+        let signed = result.clone().verify_signature(trusted, signature).unwrap();
+        let cert = build(&meta.clone().with_stochastic_vss(signed.clone()));
+        assert_eq!(cert.vss.unwrap().n_eval, 200);
+        let mut wrong = candidate.clone();
+        wrong.evaluation.reverse();
+        assert!(compare(&wrong).is_err());
+        wrong = candidate.clone();
+        wrong.evaluation[0].0.scenario_sha256 = sha256(b"different case");
+        assert!(compare(&wrong).is_err());
+        wrong = candidate.clone();
+        wrong.optimization.pop();
+        assert!(compare(&wrong).is_err());
+        wrong = candidate.clone();
+        wrong.plan_digest = det.certificate_digest;
+        assert!(compare(&wrong).is_err());
+        assert!(PairedVss::evaluate(&design, b"other", &det, &baseline, &sto, &candidate).is_err());
+
+        // Equal summary statistics cannot conceal a changed payoff assignment.
+        wrong = candidate.clone();
+        wrong.optimization[0].1 += 1;
+        wrong.optimization[1].1 -= 1;
+        let changed = compare(&wrong).unwrap();
+        assert_eq!(
+            changed.result().vss_certificate,
+            result.result().vss_certificate
+        );
+        assert_ne!(changed.result().digest_hex, result.result().digest_hex);
+        assert_ne!(changed.evidence(), result.evidence());
+        assert_eq!(
+            changed
+                .verify_signature(trusted, signature)
+                .unwrap_err()
+                .code,
+            "FMINE-REF-505"
+        );
+        let mut altered = meta.clone().with_stochastic_vss(signed);
+        altered.horizon = PlanHorizon::Tactical;
+        assert_eq!(
+            certify_ultimate_pit(&altered, &problem, &pit)
+                .unwrap_err()
+                .code,
+            "FMINE-REF-205"
+        );
+        meta.calibration = PlanCalibrationStatus::Uncalibrated;
+        let unverified = build(&meta);
+        meta.plan_id = det.plan_id.clone();
+        let other = build(&meta);
+        assert!(
+            PairedVss::evaluate(
+                &design,
+                evidence,
+                &other,
+                &payoffs(&other),
+                &unverified,
+                &payoffs(&unverified),
+            )
+            .is_err()
+        );
     }
 
     #[test]
