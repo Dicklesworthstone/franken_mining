@@ -326,5 +326,116 @@ fn snapshot(root: &Path, issuer: Option<&str>, through: Option<&str>) -> Result<
 }
 
 #[cfg(test)]
+fn pdf_workspace(rows: &[(&str, &str, &str)]) -> (std::path::PathBuf, String) {
+    let root = tests::workspace();
+    let path = root.join("registries/sources/synthetic.toml");
+    let mut sources = std::fs::read_to_string(&path).expect("registry");
+    let mut entries = "schema = \"fmine.transcriptions.v1\"\nissuer = \"synthetic\"\n".to_string();
+    for name in ["one.pdf", "two.pdf"] {
+        let bytes = format!("Invented document {name}");
+        let digest = sha256(bytes.as_bytes()).to_hex();
+        std::fs::write(root.join("corpus").join(name), &bytes).expect("document");
+        sources.push_str(&format!("\n[[document]]\nfile = \"{name}\"\nkind = \"mda\"\nurl = \"https://example.invalid/{name}\"\nurl_basis = \"W1 table\"\npublished_at = \"2030-01-01\"\npublished_at_basis = \"FACT: invented fixture date\"\npages = 1\nbytes = {}\nsha256 = \"{digest}\"\n", bytes.len()));
+        for &(_, quantity, token) in rows.iter().filter(|row| row.0 == name) {
+            for reader in ["reader-a", "reader-b"] {
+                entries.push_str(&format!("\n[[entry]]\ndoc = \"{name}\"\ndoc_sha256 = \"{digest}\"\npage = 1\ntable = \"Invented\"\nrow = \"{quantity}\"\ncol = \"amount\"\ntoken = \"{token}\"\nquantity = \"{quantity}\"\nunit = \"usd_m\"\nbasis = \"100%\"\nperiod = \"2030FY\"\nreader = \"{reader}\"\n"));
+            }
+        }
+    }
+    std::fs::write(&path, sources).expect("document registry");
+    std::fs::create_dir_all(root.join("registries/transcriptions")).expect("transcription dir");
+    (root, entries)
+}
+
+#[test]
+fn issued_pdf_identities_match_preview_and_bind_every_declared_document() {
+    let (root, entries) = pdf_workspace(&[
+        ("one.pdf", "synthetic_total", "10"),
+        ("one.pdf", "first", "4"),
+        ("one.pdf", "second", "6"),
+    ]);
+    let definitions = root.join("registries/pdf_tables/synthetic.toml");
+    std::fs::create_dir_all(definitions.parent().unwrap()).unwrap();
+    let readings = root.join("registries/transcriptions/synthetic.toml");
+    let recipe = r#"schema = "fmine.table-identities.v1"
+issuer = "synthetic"
+[[identity]]
+id = "total"
+doc = "one.pdf"
+family = "total"
+kind = "sum"
+total = "synthetic_total"
+total_period = "2030FY"
+unit = "usd_m"
+basis = "100%"
+construction = "rounded_once"
+convention = "closed"
+[[term]]
+identity = "total"
+quantity = "first"
+period = "2030FY"
+sign = 1
+role = "member"
+[[term]]
+identity = "total"
+quantity = "second"
+period = "2030FY"
+sign = 1
+role = "member"
+"#;
+    let issue = || prepare(&root, Some("synthetic"), None);
+    let bounded = || prepare(&root, Some("synthetic"), Some("2030Q1")).unwrap();
+    let historical = bounded();
+    std::fs::write(&definitions, recipe).unwrap();
+    assert_eq!(issue().unwrap_err().code, "FMINE-REF-506");
+
+    std::fs::write(&readings, entries).unwrap();
+    let profile = fmine_public::load_issuer_profile(&root, "synthetic").unwrap();
+    let mut preview = fmine_public::run_public_assurance(&profile, &root).unwrap();
+    assert_eq!(
+        preview.pdf_tables.as_ref().unwrap().ledger().counts(),
+        [1, 0, 0, 0, 0]
+    );
+    let issued = issue().unwrap();
+    assert_eq!(issued.anchor, preview.ledger_anchor);
+    assert_eq!(
+        issued.envelope,
+        crate::report_envelope(&mut preview, None, None, None)
+    );
+    assert!(fmine_public::citation::uncited(&issued.envelope.to_json()).is_empty());
+    let changed = recipe.replace("one.pdf", "two.pdf");
+    std::fs::write(&definitions, &changed).unwrap();
+    let revised = issue().unwrap();
+    assert_ne!(revised.anchor, issued.anchor);
+    assert_ne!(revised.input_manifest_root, issued.input_manifest_root);
+    let snapshot = snapshot(&root, Some("synthetic"), None).unwrap();
+    assert_eq!(
+        snapshot
+            .report
+            .pdf_tables
+            .as_ref()
+            .unwrap()
+            .ledger()
+            .counts(),
+        [0, 0, 0, 0, 1]
+    );
+    assert_eq!(
+        snapshot.inputs["registries/pdf_tables/synthetic.toml"],
+        Some(sha256(changed.as_bytes()))
+    );
+    assert_eq!(
+        snapshot.inputs["corpus/two.pdf"],
+        Some(sha256(b"Invented document two.pdf"))
+    );
+    std::fs::write(root.join("corpus/two.pdf"), b"altered").unwrap();
+    assert_eq!(issue().unwrap_err().code, "FMINE-REF-505");
+    std::fs::write(&definitions, "invalid").unwrap();
+    assert_eq!(issue().unwrap_err().code, "FMINE-REF-202");
+    let rerun = bounded();
+    assert_eq!(rerun.input_manifest_root, historical.input_manifest_root);
+    assert_eq!(rerun.envelope, historical.envelope);
+}
+
+#[cfg(test)]
 #[path = "../../xtask/testdata/reliance_binding_controls.rs"]
 mod tests;

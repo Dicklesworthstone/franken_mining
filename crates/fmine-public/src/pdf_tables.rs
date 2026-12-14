@@ -836,7 +836,7 @@ mod tests {
         let report = assess(&definitions, &rows, std::slice::from_ref(&doc));
         assert_eq!(report.counts(), [0, 0, 0, 0, 1]);
         assert!(report.instances[0].reason.contains("no agreed reading"));
-        assert_eq!(report.documents, [doc.clone()]);
+        assert_eq!(report.documents.as_slice(), std::slice::from_ref(&doc));
         rows.push(reading(&doc, "b", "2.0", "gold"));
         rows[2].readers.truncate(1);
         assert_eq!(
