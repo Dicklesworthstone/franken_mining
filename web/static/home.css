@@ -595,6 +595,30 @@
   }
 }
 
+.field-review {
+  display: grid;
+  align-items: center;
+  gap: clamp(1.5rem, 5vw, 6rem);
+  padding-block: clamp(2rem, 5vw, 5rem);
+  border-top: 1px solid var(--line);
+}
+@media (min-width: 900px) {
+  .field-review { grid-template-columns: 1fr 1fr }
+}
+.field-review h2 { margin-top: .9rem }
+.field-review p:not(.kick) { margin-top: 1rem; color: var(--soft); max-width: 62ch }
+.field-review a {
+  display: grid;
+  grid-template-columns: 1fr 1.3rem;
+  align-items: center;
+  column-gap: 1.25rem;
+  border-bottom: 1px solid var(--line-2);
+  padding-block: 1rem;
+}
+.field-review span { color: var(--life-2); font: .8rem/1.6 var(--mono) }
+.field-review svg { width: 100%; grid-area: 1 / 2 / 3 / 3; color: var(--life) }
+.field-review a:hover b { text-decoration: underline; text-underline-offset: .2rem }
+
 /* ---------- Chapters and sections ---------- */
 .chapter {
   position: relative;

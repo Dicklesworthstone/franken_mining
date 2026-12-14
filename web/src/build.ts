@@ -2,15 +2,16 @@ import { blurbs } from "./blurbs";
 import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { home, homeNav } from "./home";
+import { review } from "./review";
 import { keep } from "./html";
-import { origin, shell, type Shell } from "./layout";
+import { host, origin, shell, type Shell } from "./layout";
 import { bytes, definitions, entries, ref, render, version, words } from "./plan";
 import { library, missing, reader, readerDock, search } from "./reader";
 
 const root = resolve(import.meta.dir, "..");
 const out = process.env.OUT_DIR ? resolve(process.env.OUT_DIR) : join(root, "out");
 // Pagefind leaves content-addressed shards from previous runs in its output directory.
-rmSync(out, { recursive: true, force: true });
+if (existsSync(out)) rmSync(out, { recursive: true, force: true });
 
 function emit(path: string, data: string | Uint8Array) {
   const dest = join(out, path);
@@ -51,7 +52,7 @@ const engine = `/assets/engine-${hash(wasmBytes)}.wasm`;
 const rows = (file: string, table: string) =>
   readFileSync(join(root, "..", "registries", file), "utf8").split("\n").filter((l) => l.trim() === `[[${table}]]`).length;
 const bundle = await Bun.build({
-  entrypoints: [join(root, "src/client/home.ts")],
+  entrypoints: ["home", "review"].map((entry) => join(root, `src/client/${entry}.ts`)),
   define: { __FM_VERBS__: String(rows("verbs.toml", "verb")), __FM_REFUSALS__: String(rows("refusals.toml", "refusal")) },
   target: "browser",
   format: "esm",
@@ -62,11 +63,14 @@ const bundle = await Bun.build({
 });
 if (!bundle.success) throw new AggregateError(bundle.logs, "The figures did not bundle");
 let client = "";
+let reviewClient = "";
 for (const file of bundle.outputs) {
   const path = `/assets/${file.path.replace(/^\.?\//, "")}`;
-  if (file.kind === "entry-point") client = path;
+  if (file.kind === "entry-point" && path.startsWith("/assets/home-")) client = path;
+  if (file.kind === "entry-point" && path.startsWith("/assets/review-")) reviewClient = path;
   emit(path, new Uint8Array(await file.arrayBuffer()));
 }
+if (!client || !reviewClient) throw Error("Missing home or review bundle");
 
 /* ---------- Pages ---------- */
 /** A page's share card, drawn by `bun run stills`. A page without one yet shows the home card. */
@@ -99,6 +103,34 @@ page({
   nav: homeNav,
   head: `${js}<meta name="fmine-engine" content="${engine}"><link rel="stylesheet" href="${asset("/home.css")}"><link rel="modulepreload" href="${client}"><script type="module" src="${client}" onerror="document.documentElement.classList.remove('js')"></script>`,
 });
+const reviewCard = share("review", "Kibali and Pueblo Viejo. A mine reconciliation review illustrated with a haul truck.");
+page({
+  path: "/review/",
+  share: reviewCard,
+  title: "What do ounces leave out? · Mine review",
+  description: "Trace tonnes, grade and gold at Kibali and Pueblo Viejo. Check two partners’ filings, replay a disputed stockpile survey and test a frozen forecast.",
+  solid: true,
+  head: `<link rel="stylesheet" href="${asset("/review.css")}"><script type="module" src="${reviewClient}"></script>`,
+  body: review(),
+});
+// A forwardable copy for a meeting on a disconnected laptop. No issuer files,
+// network-dependent controls, online fonts or separate script dependencies.
+const portable = await Bun.build({
+  entrypoints: [join(root, "src/client/review.ts")], target: "browser", format: "iife", minify: true,
+});
+if (!portable.success || portable.outputs.length !== 1) throw Error("Offline review failed to bundle");
+const css = ["site", "review"].map((name) => readFileSync(join(root, `static/${name}.css`), "utf8")).join("\n")
+  .replace(/@font-face\s*\{[^}]*\}/g, "")
+  .replace("/media/lineup.webp", `data:image/webp;base64,${readFileSync(join(root, "media/lineup.webp")).toString("base64")}`);
+emit("mine-review.html", `<!doctype html><html lang="en"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>FrankenMining · Offline mine review</title>
+<meta property="og:image" content="${host + reviewCard.src}"><meta property="og:image:alt" content="${reviewCard.alt}">
+<meta name="twitter:image" content="${host + reviewCard.wide}"><meta name="twitter:image:alt" content="${reviewCard.alt}">
+<style>${css}.review {padding-top:3rem}</style></head><body data-pagefind-ignore="all">
+<main>${review(true).replaceAll('href="/#', `href="${origin}/#`)}</main>
+<script>${(await portable.outputs[0]!.text()).replaceAll("</script", "<\\/script")}</script></body></html>`);
 for (const entry of entries) {
   const { html, used } = render(entry);
   const cards: Record<string, [string, string]> = {};
@@ -152,6 +184,7 @@ emit(
   "sitemap.xml",
   `<?xml version="1.0" encoding="UTF-8"?><urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">${[
     "/",
+    "/review/",
     "/plan/",
     "/search/",
     ...entries.map((e) => e.url),

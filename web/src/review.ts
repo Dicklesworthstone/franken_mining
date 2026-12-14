@@ -1,0 +1,191 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { escape, repo } from "./layout";
+import { decision, holdbacks, micro } from "./reconciliation";
+
+const root = resolve(import.meta.dir, "../..");
+const source = `${repo}/blob/main`;
+const record = "forecasts/q1-2027";
+const proof = `${source}/docs/delivery/GATE-TOUCH-06.md`;
+const periods = ["2025Q1", "2025Q2", "2025Q3", "2025Q4", "2026Q1", "2026Q2", "2026Q3"];
+
+type Pin = { file: string; sha256: string; bytes: number; published_at: string };
+function registry(issuer: string) {
+  return Bun.TOML.parse(readFileSync(resolve(root, "registries/sources", issuer + ".toml"), "utf8"));
+}
+
+export function pairs() {
+  const books = registry("barrick") as { url_prefix: string; source: (Pin & { quarter: string; kind: string; path: string })[] };
+  const filings = registry("anglogold_ashanti") as { html: (Pin & { release: string; url: string })[] };
+  const matches = periods.map((period) => {
+    const [book, ...others] = books.source.filter((s) => s.quarter === period && s.kind === "mine_stats");
+    const [filing, ...extra] = filings.html.filter((s) => s.release === period && s.file.startsWith("aga"));
+    if (!book || !filing || others.length || extra.length) throw Error(`Ambiguous source pair ${period}`);
+    const row = period === "2026Q3" ? 16 : 17;
+    const table = ["2025Q2", "2025Q3"].includes(period) ? 4 : 5;
+    return { period, book: { ...book, url: books.url_prefix + book.path }, filing, row, table };
+  });
+  // FACT. The seven zero differences apply only to these exact pairs and locators.
+  const inputs = matches.map((p) => [p.period, p.book.sha256, p.row, p.filing.sha256, p.table].join("/")).join("\n");
+  if (createHash("sha256").update(inputs).digest("hex") !== "2bc75cfc923168c59557590c9d6b919784909617ca2f8b71d216f692f84631a1")
+    throw Error("Recheck Kibali production before publishing revised sources");
+  return matches;
+}
+
+// FACT. Same length framing as fmine-calib/src/record.rs. The timestamp proof
+// belongs to this exact digest. A candidate or a new cohort cannot inherit it.
+export function frozen(read = (name: string) => readFileSync(resolve(root, record, name), "utf8")) {
+  const frame = (tag: string, ...parts: string[]) => createHash("sha256")
+    .update(tag + "\n" + parts.map((p) => `${Buffer.byteLength(p)}\n${p}`).join("")).digest("hex");
+  const csv = read("forecasts.csv"), manifest = read("manifest.toml");
+  const digest = frame("FMREC1", manifest, csv), rules = frame("FMRUL1", read("rules.toml"));
+  if (digest !== "571253d215ab8a8e33a9638dddd38296a29189b2f153c55e670f3b3efd0c3d4e" ||
+      digest !== read("record.sha256").trim() || rules !== read("rules.sha256").trim() ||
+      rules !== (Bun.TOML.parse(manifest) as { rules_sha256: string }).rules_sha256) throw Error("Forecast or scoring rules changed");
+  const rows = csv.trim().split("\n").slice(1).map((line) => {
+    const [site, target, point, lo, hi, flag] = line.split(",");
+    if (!site || target !== "production" || flag !== "true" || !point || !lo || !hi ||
+        micro(lo) > micro(point) || micro(point) > micro(hi)) throw Error("Invalid forecast");
+    return { site, point, lo, hi };
+  });
+  return { digest, rows };
+}
+
+function variances(values: number[], caption: string) {
+  return `<figure class="variances"><figcaption>${caption}</figcaption>${values.map((v, i) =>
+    `<div><span>${["Tonnes", "Gold grade", "Gold ounces"][i]}</span><i aria-hidden="true"><b style="width:${Math.abs(v) / 0.30}%;${v > 0 ? "left:50%" : "right:50%;background:var(--sky)"}"></b></i><strong>${v > 0 ? "+" : "−"}${Math.abs(v).toFixed(1)}%</strong></div>`
+  ).join("")}<small>−15% <span>Reference</span> +15%</small></figure>`;
+}
+
+function report(name: string, locator: string, digest: string) {
+  return `<div class="citation">Barrick · ${name} technical report · 27 Feb 2026 · ${locator} · <a href="${proof}">Calculation record</a><code>SHA-256 ${digest}</code></div>`;
+}
+
+function publicCases() {
+  const { html } = registry("newmont") as { html: (Pin & { url: string })[] };
+  const newmont = html.find((p) => p.file === "nem-20251231.htm")!;
+  return `<div class="cases">
+  <section id="kibali">
+    <p class="micro">01 / DRC · AngloGold Ashanti 45%</p><h2>Kibali</h2>
+    <p>Truck counts and grade control indicated more tonnes at a lower grade than the planned open-pit blocks. The two differences largely cancelled in the gold total.</p>
+    ${variances([12.8, -12.7, -1.5], "Truck-based estimate vs surveyed block depletion")}
+    <p><b>Geology</b> Would the same pattern survive a cut by bench and destination? The report describes dilution close to expectations. These figures alone cannot establish ore loss.</p>
+    <p><b>One check to pursue</b> In the separate 2024 table, dividing mill check-out ounces by the grade-control call gives a ratio 6.16 percentage points above the printed factor. Ask which adjustments apply before treating it as an error.</p>
+    ${report("Kibali", "Tables 15-24 and 15-27, pp. 206, 208", "12dc4972e13079a1b8a25ab2771a6d02c19b8d83924aefe23cff71513475d07e")}
+    <a class="next" href="#partners">Compare both partners’ figures ↓</a>
+  </section>
+  <section id="pueblo-viejo">
+    <p class="micro">02 / Dominican Republic · Newmont 40%</p><h2>Pueblo Viejo</h2>
+    <p>Stockpiles supplied <strong>70.58%</strong> of crusher feed by mass. A direct comparison of pit deliveries with mill feed could mix ore from different periods.</p>
+    ${variances([-4.5, 3.4, -1.2], "Mill check-out vs grade-control call to the mill")}
+    <p><b>Metallurgy</b> Which parcels came back off the pile? The report associates its largest variances with local grade variability in stockpiles.</p>
+    <p><b>One check to pursue</b> Closing stocks minus opening stocks plus reclaim implies 4,559.5 thousand tonnes added if there were no other movements. Check that inference against haul records and surveys before using it in the next blend forecast.</p>
+    ${report("Pueblo Viejo", "Table 15-10, p. 221", "6e82b9582a50ef2bf665bb495ac7733f803f4fe73fa0aec907a09b2b9c3dfd1f")}
+    <details class="screen"><summary>Check Newmont’s interest</summary><a href="${escape(newmont.url)}">Newmont 2025 Form 10-K</a> · HTML table 13, row 11. Ownership alone cannot establish a common accounting basis.<code>SHA-256 ${newmont.sha256}</code></details>
+    <a class="next" href="#shift">Replay a stockpile dispute ↓</a>
+  </section></div>
+  <p class="note">Calculations use 2025 project totals at 100% for both mines. Each bar shows (comparison ÷ reference − 1) × 100, using each published column separately. Reclaim share uses stocks to crusher ÷ actual crusher feed. Both sites already reconcile production.</p>`;
+}
+
+function partnerCheck() {
+  const link = (pin: Pin & { url: string }, issuer: string, locator: string) =>
+    `<div data-bytes="${pin.bytes}" data-hash="${pin.sha256}"><a href="${escape(pin.url)}" target="_blank" rel="noopener noreferrer">${issuer} ↗</a> · ${locator}<small>${escape(pin.file)} · ${pin.published_at}</small><code>SHA-256 ${pin.sha256}</code></div>`;
+  return `<section id="partners">
+    <p class="micro">03 / Joint venture · Public filings</p><h2>Would the partners agree?</h2>
+    <p>Barrick and AngloGold Ashanti each report a 45% share of Kibali. We compared the current quarter’s attributable gold produced in thousands of ounces. All <strong>7 of 7</strong> pairs agree at published precision from Q1 2025 through Q3 2026.</p>
+    <p class="note">That verifies a narrow comparison. The two reports may share upstream data. Agreement says nothing about physical accuracy, costs, dividends or the remaining interest. Independent human review is still open.</p>
+    <div class="screen">
+    <p>Open a quarter to see both source locations. Save the original workbook and filing as linked. <span data-interactive hidden>Select the two unmodified files together to recalculate locally. Only these exact public files are accepted. Nothing is uploaded.</span></p>
+    <div class="pairs">${pairs().map(({ period, book, filing, row, table }) =>
+      `<details data-row="${row}" data-table="${table}"><summary>${period.slice(4)} ${period.slice(0,4)} <span>0 koz difference</span></summary>
+      ${link(book, "Barrick Mine Stats", `QTD!C${row}`)}
+      ${link(filing, "AngloGold Ashanti 6-K", `Table ${table}, row 9, current-quarter column`)}
+      <label data-interactive hidden>Recheck ${period} locally <input type="file" multiple accept=".xlsx,.htm,.html"></label><output aria-live="polite"></output></details>`
+    ).join("")}</div></div>
+    <p class="print">Source locators · <a href="${source}/registries/sources/barrick.toml">Mine Stats</a> QTD!C17 (C16 in Q3 2026) and <a href="${source}/registries/sources/anglogold_ashanti.toml">AngloGold Ashanti 6-K</a> table 5 (4 in Q2 and Q3 2025), row 9, current-quarter column. Both registers list file hashes.</p>
+  </section>`;
+}
+
+function exercise() {
+  return `<section id="shift"><p class="micro">04 / Synthetic shift · Browser calculation</p><h2>Can finance close the pile?</h2>
+    <p>Two lots, one reclaim. A survey correction arrives after the first review. Revisit either moment with just the evidence available then.</p>
+    <div class="flow">
+      <div>Opening<b>100 dry t</b>1 g/t · US$1,000</div>
+      <div>Receipt<b>+100 dry t</b>4 g/t · US$2,000</div>
+      <div>Reclaim<b>−100 dry t</b>Belt confirms mass</div>
+      <div>Expected close<b>100 dry t</b>Mix unknown</div>
+    </div>
+    <p class="note">The receipt and reclaim each weigh 125 wet tonnes at 20% moisture. The receipt comes first. The exercise uses 100% project ownership and a weighted-average cost per dry tonne.</p>
+    <div class="workbench">
+      <div class="screen" hidden data-interactive>
+        <fieldset><legend>Evidence available</legend>
+        <label><input type="radio" name="asof" value="29"> First survey · 103 t</label>
+        <label><input type="radio" name="asof" value="30" checked> Correction · 100 t</label></fieldset>
+        <label class="blend">Richer lot left on pile <b id="mix-label">50 dry t</b>
+          <input id="mix" type="range" min="0" max="100" value="50" step="1"></label>
+      </div>
+      <div class="first-state">${decision(29, 50)}</div>
+      <div id="decision" aria-live="polite">${decision(30, 50)}</div>
+    </div>
+    <p><b>What changes the decision?</b> Every split from 100 to 400 g of contained gold fits the corrected mass. The range crosses the grade threshold. A traceable reclaim sequence or a representative assay could narrow it. The correction never changes the earlier decision.</p>
+    <p class="note"><a href="${source}/crates/xtask/tests/forecast_plant_outcome.rs#L716">Inspect the native stockpile test</a> · <a href="/#plant">Explore the plant</a> · <a href="/#ledger">Follow the costs</a></p>
+    <div id="holdback">
+      <h3>Would you trade gold for a higher recovery rate?</h3>
+      <p>In a separate synthetic shift, holding back the high-grade pocket puts recovery above 85% across the assumed range. It also reduces gold recovered that shift by 18–51.2 g. Which measure matters more for the plan?</p>
+      <div class="screen">
+        <p class="note">The tested pile holds 80 g of gold at 90–95% recovery. The marginal pad holds 4–8 g and the high-grade pocket 45–64 g, both at 40–80% recovery. The model adds recoveries with no replacement feed. A blending interaction would invalidate the comparison.</p>
+        <label hidden data-interactive>Recovery target <output id="target-label" for="target">85%</output><input type="range" id="target" min="60" max="95" value="85"></label>
+        <table><thead><tr><th>Hold back</th><th>Recovery</th><th>Gold (g)</th><th id="threshold">At 85%</th></tr></thead>
+        <tbody>${holdbacks(85).map((r) => `<tr><th scope="row">${r.held}</th><td>${r.recovery}</td><td>${r.grams}</td><td data-result="${r.verdict}">${r.verdict}</td></tr>`).join("")}</tbody></table>
+        <p class="note">“Meets” requires every admitted blend to reach the target. “Misses” means all fall short. Compare with the <a href="${source}/tests/decisions/stockpile_holdback.toml">original worksheet</a>.</p>
+        <code>fmine decide recovery-bounds tests/decisions/stockpile_holdback.toml --format markdown</code>
+      </div>
+      <p class="print">Assumes additive recovery and no replacement feed. <a href="${source}/tests/decisions/stockpile_holdback.toml">Read the synthetic worksheet</a>.</p>
+    </div>
+  </section>`;
+}
+
+function forecasts() {
+  const { rows, digest } = frozen();
+  return `<section id="forecast"><p class="micro">05 / Frozen 8 Dec 2026 · Outcomes pending</p><h2>What would count as a miss?</h2>
+    <p>FrankenMining’s independent Q1 2027 gold production estimates use public data through Q3 2026. These are <b>uncalibrated</b>. The nominal 80% ranges have yet to earn that coverage. Each target uses the whole project in thousands of ounces (koz).</p>
+    <table><thead><tr><th>Mine</th><th>Estimate</th><th>Low · P10</th><th>High · P90</th></tr></thead>
+    <tbody>${rows.map((r) => `<tr><th scope="row">${escape(r.site)}</th><td>${r.point}</td><td>${r.lo}</td><td>${r.hi}</td></tr>`).join("")}</tbody></table>
+    <div class="score screen" data-interactive hidden>
+      <label>Mine<select id="site">${rows.map(({ site, lo, hi }) => `<option data-lo="${lo}" data-hi="${hi}">${escape(site)}</option>`).join("")}</select></label>
+      <label>Hypothetical outcome (koz)<input id="outcome" inputmode="decimal" autocomplete="off" placeholder="Try 200"></label>
+      <output id="score" aria-live="polite">Enter a value to try a score.</output>
+    </div>
+    <p class="print" id="print-score" hidden></p>
+    <p>Lower scores are better. Start with the width of the range and add ten times the distance outside it. A wide interval costs points even on a hit. Trying an outcome leaves the record unchanged.</p>
+    <p class="note">Only Barrick’s first Q1 2027 Mine Stats release can resolve these targets. Compare all three with a simple run-rate forecast and any eligible quarterly guidance on the same sites. Keep missing results open.</p>
+    <div class="citation"><a href="${source}/${record}/forecasts.csv">Forecast rows</a> · <a href="${source}/${record}/rules.toml">Scoring rules</a> · <a href="${source}/${record}/record.tsr">Timestamp proof</a> · <a href="/#journal">Explore the journal</a><code>Record SHA-256 ${digest}</code></div>
+  </section>`;
+}
+
+function pilot() {
+  return `<section id="pilot"><p class="micro">06 / Proposed evaluation · No site results yet</p><h2>Start with a public review.</h2>
+    <p>Give a site metallurgist and a controller twenty minutes with either case. Which question would their current close already answer? What evidence would they need before changing a forecast? The first discussion needs no mine files.</p>
+    <ol>
+      <li><b>Agree on one decision.</b> Choose one wholly owned site with a documented variance. Set materiality, acceptable false alarms and review hours before seeing any results. Keep the existing close as the comparison.</li>
+      <li><b>Replay 8–12 quarters only with approval.</b> Work on site from read-only exports of dispatch, survey, assays, plant and inventory. Rebuild each month using only records then available. Withhold the later investigation. Have the site’s qualified person, metallurgist and controller judge anonymized findings blind.</li>
+      <li><b>Run alongside the team for two future quarters.</b> Freeze both forecasts before results. Compare misses, time to a material finding, false alarms and staff hours. Stop if nothing material surfaces earlier, the burden exceeds the agreed limit or the evidence cannot be reconstructed.</li>
+    </ol>
+    <p class="note">The intended role is independent review. Site staff retain sign-off, the ERP retains the accounts and control systems stay isolated. No personnel monitoring. Financial benefit and forecast improvement remain unproven.</p>
+    <div class="actions screen"><a class="btn go" href="/#capital">Explore capital decisions →</a><a class="btn" href="/#stack">See the proposed connections</a></div>
+  </section>`;
+}
+
+export function review(offline = false) {
+  return `<article class="review wrap"${offline ? "" : " data-pagefind-body"}>
+    <header class="opening"><p class="micro">FrankenMining / Mine reconciliation</p>
+    <h1>What do <em class="g">ounces leave out?</em></h1>
+    <p class="lede">At Kibali and Pueblo Viejo, the gold totals below differ by less than 2% from their respective estimates. FrankenMining helps teams trace the larger differences in tonnes and grade before relying on the next forecast.</p>
+    <div class="actions screen"><a class="btn go" href="#shift">Try the disputed close ↓</a><button class="btn" id="print" data-interactive hidden>Print or save PDF</button>${offline ? "" : '<a class="btn" href="/mine-review.html" download="FrankenMining-review.html">Save offline copy</a>'}<a href="#pilot">Evaluate at a site</a></div>
+    <p class="note">Independent analysis of public reports. No issuer affiliation or endorsement. No confidential data required.</p></header>
+    ${publicCases()}
+    <div class="review-page">${partnerCheck()}${exercise()}</div>
+    <div class="review-page">${forecasts()}${pilot()}</div>
+  </article>`;
+}

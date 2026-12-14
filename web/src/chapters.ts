@@ -332,7 +332,7 @@ export function renderChapters(ref: Refs) {
         eyebrow: "Public assurance",
         title: "Checked against *what was published*.",
         kicker:
-          "FrankenMining reads a producer’s public quarterly workbooks and checks every identity in them. It holds 22,732 published operating figures as claims, each with its source cell, recomputes 2,915 AISC identities across 20 registered workbooks, and lists every restatement that came without a note.",
+          "Across 20 Barrick workbooks through Q3 2026, the public run counted 33,722 visible numeric cells. Of 2,915 all-in sustaining cost checks, 101 were undecidable and 70 lacked a published figure. The record keeps those gaps visible.",
         more: ["Hallmark: disclosure", "24"],
         body: fig("public", "Run the check", "live"),
       }) +
@@ -392,9 +392,9 @@ export function renderChapters(ref: Refs) {
         ref,
         id: "stack",
         eyebrow: "Alongside your systems",
-        title: "It reads *the systems you already run*.",
+        title: "Keep *the systems you already run*.",
         kicker:
-          "ERP, fleet management, historians, laboratory systems and geology tools stay where they are. FrankenMining reads from them, keeps the evidence, and gives people and agents one place to ask.",
+          "The design connects approved exports from geology, dispatch, plant historians, labs and finance. A site would map its own fields and timestamps first. The ERP keeps the books and operators keep control of equipment.",
         more: ["Alongside the systems of record", "1.5"],
         body: fig("stack", "Pick a system to see what flows", "live"),
       }) +

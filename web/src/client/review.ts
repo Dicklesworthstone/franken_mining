@@ -1,0 +1,84 @@
+import { decision, holdbacks, score } from "../reconciliation";
+
+const mix = document.querySelector<HTMLInputElement>("#mix")!;
+const panel = document.querySelector<HTMLElement>("#decision")!;
+const first = document.querySelector<HTMLInputElement>('input[value="29"]')!;
+function replay() {
+  const rich = mix.valueAsNumber;
+  mix.disabled = first.checked;
+  panel.toggleAttribute("data-hold", first.checked);
+  document.getElementById("mix-label")!.textContent = first.checked ? "On hold" : `${rich} dry t`;
+  panel.innerHTML = decision(first.checked ? 29 : 30, rich);
+}
+mix.addEventListener("input", replay);
+document.querySelectorAll('input[name="asof"]').forEach((e) => e.addEventListener("change", replay));
+replay();
+
+const target = document.querySelector<HTMLInputElement>("#target")!;
+function compareLots() {
+  document.getElementById("target-label")!.textContent = target.value + "%";
+  document.getElementById("threshold")!.textContent = `At ${target.value}%`;
+  const results = holdbacks(target.valueAsNumber);
+  document.querySelectorAll<HTMLElement>("[data-result]").forEach((cell, i) => {
+    cell.textContent = cell.dataset.result = results[i]!.verdict;
+  });
+}
+target.addEventListener("input", compareLots);
+compareLots();
+
+const site = document.querySelector<HTMLSelectElement>("#site")!;
+const outcome = document.querySelector<HTMLInputElement>("#outcome")!;
+function simulate() {
+  const { lo, hi } = site.selectedOptions[0]!.dataset;
+  const display = document.getElementById("score")!;
+  const printed = document.getElementById("print-score")!;
+  printed.hidden = true;
+  printed.textContent = "";
+  if (!outcome.value) {
+    display.textContent = "Enter a value to try a score.";
+    return;
+  }
+  try {
+    const { covered, value } = score(lo!, hi!, outcome.value);
+    display.textContent = `${covered ? "Inside" : "Outside"} the range · Score ${value} koz`;
+    printed.textContent = `Hypothetical · ${site.value} at ${outcome.value} koz · ${display.textContent}`;
+    printed.hidden = false;
+  } catch {
+    display.textContent = "Use 1–9 digits and up to six decimal places. Zero is valid.";
+  }
+}
+site.addEventListener("change", simulate);
+outcome.addEventListener("input", simulate);
+simulate();
+
+async function check(files: File[], pair: HTMLElement) {
+  if (files.length !== 2) return "Choose the two original files together.";
+  if (!crypto.subtle) return "File checks require a secure browser context.";
+  const verified: ArrayBuffer[] = [];
+  for (const pin of pair.querySelectorAll<HTMLElement>("[data-hash]")) {
+    const index = files.findIndex((f) => f.size === Number(pin.dataset.bytes));
+    if (index < 0) return "File size differs. Choose the linked originals for this quarter.";
+    const bytes = await files.splice(index, 1)[0]!.arrayBuffer();
+    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+    if (Array.from(digest, (v) => v.toString(16).padStart(2, "0")).join("") !== pin.dataset.hash)
+      return "SHA-256 differs. This revision cannot be compared.";
+    verified.push(bytes);
+  }
+  const { compare } = await import("./partner");
+  const diff = compare(verified[0]!, verified[1]!, Number(pair.dataset.row), Number(pair.dataset.table));
+  return `Both hashes verified. Barrick minus AngloGold Ashanti = ${diff} koz at 45% each.`;
+}
+for (const pair of document.querySelectorAll<HTMLElement>("[data-row]")) {
+  const input = pair.querySelector("input")!;
+  const status = pair.querySelector("output")!;
+  let version = 0;
+  input.addEventListener("change", async () => {
+    const current = ++version;
+    status.textContent = "Checking the source files…";
+    const message = await check([...(input.files ?? [])], pair).catch(() => "Cannot read both production rows. No comparison made.");
+    if (current === version) status.textContent = message;
+  });
+}
+document.querySelectorAll<HTMLElement>("[data-interactive]").forEach((el) => el.hidden = false);
+document.querySelector(".review")!.classList.add("interactive");
+document.getElementById("print")!.addEventListener("click", () => window.print());

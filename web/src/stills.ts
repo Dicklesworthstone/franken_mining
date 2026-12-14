@@ -42,7 +42,7 @@ const browser = await chromium.launch({
 const HIDE = `header.top,.dock,.hero-copy,.console-wrap,.lineup::after,.skip,.pins,.scene-labels,.label3d{display:none!important}html{scroll-behavior:auto!important;scroll-padding:0!important}body::before,body::after{display:none!important}`;
 /** Opens the home page (with its stages reachable) with everything but the pictures out of the way. */
 async function open(w: number, h: number, scale: number, css: string) {
-  const page = await browser.newPage({ viewport: { width: w, height: h }, deviceScaleFactor: scale });
+  const page = await browser.newPage({ userAgent: "OpenAI File Downloader, XaiImageApiFetch/1.0", viewport: { width: w, height: h }, deviceScaleFactor: scale });
   page.on("pageerror", (e) => console.log("pageerror:", String(e).slice(0, 200)));
   await page.goto(`${base}/?stage`, { waitUntil: "load" });
   await page.addStyleTag({ content: HIDE + css });
@@ -237,6 +237,7 @@ const cards: Card[] = entries.map((e, i) => {
   };
 });
 cards.push(
+  { id: "review", eyebrow: "Mine reconciliation", title: "What do ounces leave out?", sub: "A public review of Kibali and Pueblo Viejo", tag: "Mine review", numeral: "", colour: "#f2a33c", art: "haul" },
   { id: "library", eyebrow: "The plan", title: "The full design", sub: `${entries.length - 1} sections and appendices, cross-linked`, tag: "Library", numeral: "", colour: "#f2a33c", art: "pit-top" },
   { id: "search", eyebrow: "Search", title: "Find anything", sub: "Claims, refusals, kriging, tailings, AISC and the maths", tag: "Search", numeral: "", colour: "#60c3f0", art: "underground" },
 );
@@ -315,7 +316,7 @@ h1 em{font-style:normal;background:linear-gradient(100deg,#ffe39a,#ffc35c 30%,#f
 .hud{position:absolute;right:54px;bottom:${h > 615 ? 48 : 38}px;display:flex;align-items:center;gap:10px;font:500 18px/1.35 Mono;color:#f3ebe3;padding:10px 15px;border:1px solid rgb(255 255 255/.16);border-radius:99px;background:rgb(12 10 9/.82);z-index:2}
 .hud::before{content:"";width:11px;height:11px;border-radius:50%;background:#f2a33c}
 .hud b{font-weight:700;color:#fff}.hud i{font:600 13px/1.4 Mono;font-style:normal;letter-spacing:.06em;color:#5fd38d;border:1px solid currentColor;border-radius:99px;padding:1px 8px;background:rgb(95 211 141/.1)}
-</style><img class="art" src="${base}/.art/hero-${h}.png"><div class="veil"></div>${chips(`hero-${h}`, h, 800)}<div class="brand">${mark}FrankenMining</div><span class="where">frankenmining.com</span><div class="copy"><p class="eyebrow">System of record for mining</p><h1>Every number<br>in the mine,<br>with its <em>evidence</em>.</h1></div><div class="foot"><span class="pill">11 of 11 pits exact</span><span class="pill">22,732 figures as claims</span><span class="pill">0 third-party crates</span></div><i class="line"></i></div>`;
+</style><img class="art" src="${base}/.art/hero-${h}.png"><div class="veil"></div>${chips(`hero-${h}`, h, 800)}<div class="brand">${mark}FrankenMining</div><span class="where">frankenmining.com</span><div class="copy"><p class="eyebrow">Mine to mill</p><h1>Every number<br>in the mine,<br>with its <em>evidence</em>.</h1></div><div class="foot"><span class="pill">2 public mine reviews</span><span class="pill">7 quarterly comparisons</span><span class="pill">3 frozen forecasts</span></div><i class="line"></i></div>`;
 
 const manifestPath = join(dir, "manifest.json");
 const manifest: Record<string, string> = existsSync(manifestPath) ? JSON.parse(readFileSync(manifestPath, "utf8")) : {};
@@ -351,7 +352,7 @@ if (due.length || homeDue) {
   for (const s of Object.keys(SCENES)) if (wanted.has(s) && (all || !existsSync(shot(s)))) await sceneShot(s, 1200, 630);
   for (const c of due) c.art = artOf(c.art);
 
-  const page = await browser.newPage({ viewport: { width: 1200, height: 630 }, deviceScaleFactor: 1 });
+  const page = await browser.newPage({ userAgent: "OpenAI File Downloader, XaiImageApiFetch/1.0", viewport: { width: 1200, height: 630 }, deviceScaleFactor: 1 });
   const draw = async (name: string, h: number, of?: Card) => {
     await page.setViewportSize({ width: 1200, height: h });
     const c = of ?? cards.find((x) => x.id === name);

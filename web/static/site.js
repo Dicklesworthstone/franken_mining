@@ -102,6 +102,7 @@ async function direct(term, limit) {
   return out.slice(0, limit);
 }
 const place = (url) => {
+  if (new URL(url, location.href).pathname === "/review/") return "Mine review";
   const id = new URL(url, location.href).pathname.split("/")[2] ?? "";
   return id.startsWith("appendix-") ? `Appendix ${id.at(-1).toUpperCase()}` : /^\d/.test(id) ? `§${id}` : "Plan";
 };

@@ -6,9 +6,13 @@
  *   bun run smoke https://frankenmining.com        # a deployment
  */
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { chromium, type Page } from "playwright-core";
+import { pairs } from "./review";
 
 const base = new URL(process.argv[2] ?? "http://localhost:8787").origin;
+const userAgent = "OpenAI File Downloader, XaiImageApiFetch/1.0";
 const browser = await chromium.launch({
   channel: "chrome",
   headless: true,
@@ -24,8 +28,35 @@ const watch = (page: Page) => {
 };
 const overflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
 
+// Optional, local-only check of the originals outside the public build.
+async function originals(page: Page) {
+  assert(["localhost", "127.0.0.1"].includes(new URL(page.url()).hostname) || page.url().startsWith("file:"));
+  const raw = resolve(import.meta.dir, "../../corpus_of_input_docs/downloaded");
+  for (const [i, { book, filing }] of pairs().entries()) {
+    const row = page.locator(".pairs details").nth(i);
+    const input = row.locator("input");
+    const xlsx = resolve(raw, "mine_stats", book.file);
+    const htm = resolve(raw, "partners", filing.file);
+    await row.locator("summary").click();
+    await input.setInputFiles([htm, xlsx]);
+    await row.locator("output").filter({ hasText: /Both hashes verified.* = 0 koz/ }).waitFor({ timeout: 5000 });
+    if (i === 0) {
+      const bytes = readFileSync(xlsx);
+      bytes[0] = bytes[0]! ^ 1;
+      await input.setInputFiles([
+        { name: book.file, mimeType: "application/octet-stream", buffer: bytes },
+        { name: filing.file, mimeType: "text/html", buffer: readFileSync(htm) },
+      ]);
+      await row.locator("output").filter({ hasText: "SHA-256 differs" }).waitFor({ timeout: 5000 });
+      await input.setInputFiles([xlsx, xlsx]);
+      await row.locator("output").filter({ hasText: "File size differs" }).waitFor({ timeout: 5000 });
+    }
+    await row.locator("summary").click();
+  }
+}
+
 try {
-  const page = watch(await browser.newPage({ baseURL: base, viewport: { width: 1440, height: 900 } }));
+  const page = watch(await browser.newPage({ userAgent, baseURL: base, viewport: { width: 1440, height: 900 } }));
 
   /* The hero: live, its tallies are numbers, and its labels follow the desk they are read from. */
   await page.goto("/");
@@ -74,6 +105,46 @@ try {
   await page.keyboard.press("Escape");
   await palette.waitFor({ state: "hidden" });
 
+  await page.locator(".hero-copy a[href='/review/']").click();
+  await page.locator(".review.interactive").waitFor();
+  assert.equal(await page.locator(".pairs details").count(), 7);
+  if (process.env.FM_REVIEW_CORPUS === "1") await originals(page);
+  await page.getByLabel("First survey").check();
+  assert(await page.locator("#mix").isDisabled());
+  assert.match(await page.locator("#decision").innerText(), /FMINE-REF-101/);
+  await page.getByLabel("Correction").check();
+  await page.locator("#mix").press("Home");
+  assert.match(await page.locator("#decision").innerText(), /100 g.*below.*400 g/s);
+  await page.locator("#mix").press("End");
+  assert.match(await page.locator("#decision").innerText(), /400 g.*above.*100 g/s);
+  await page.locator("#target").press("ArrowRight");
+  assert.equal(await page.locator('[data-result="Meets"]').count(), 0);
+  await page.locator("#outcome").fill("200");
+  assert.match(await page.locator("#score").innerText(), /Outside.*263\.752433/);
+  await page.locator("#site").selectOption({ label: "Pueblo Viejo" });
+  assert.match(await page.locator("#score").innerText(), /Inside.*103\.364997/);
+  await page.emulateMedia({ media: "print" });
+  assert.match(await page.evaluate(() => getComputedStyle(document.documentElement).colorScheme), /light/);
+  assert.match(await page.locator("#print-score").innerText(), /Hypothetical.*Pueblo Viejo.*200 koz.*103\.364997/);
+  await page.emulateMedia({ media: "screen" });
+  await page.locator("#outcome").fill("-2");
+  assert.doesNotMatch(await page.locator("#score").innerText(), /Score/);
+  assert.equal(await page.locator("#print-score").textContent(), "");
+  await page.goto('/search/?q="disputed close"');
+  await page.locator('#results a[href^="/review/"]').first().waitFor({ timeout: 10000 });
+
+  if (process.env.OUT_DIR) {
+    const offline = watch(await browser.newPage({ userAgent }));
+    const requests: string[] = [];
+    offline.on("request", (req) => { if (req.url().startsWith("http")) requests.push(req.url()); });
+    await offline.context().setOffline(true);
+    await offline.goto(Bun.pathToFileURL(resolve(process.env.OUT_DIR, "mine-review.html")).href);
+    await offline.locator(".review.interactive").waitFor({ timeout: 5000 });
+    if (process.env.FM_REVIEW_CORPUS === "1") await originals(offline);
+    assert.deepEqual(requests, []);
+    await offline.close();
+  }
+
   /* The library and the search page. */
   await page.goto("/plan/");
   assert((await page.locator('a[href^="/plan/"]').count()) >= 58);
@@ -91,7 +162,7 @@ try {
   assert.equal(missing!.status(), 404);
 
   /* Headings step down one level at a time. */
-  for (const path of ["/", "/plan/13/", "/plan/20/", "/plan/appendix-k/"]) {
+  for (const path of ["/", "/review/", "/plan/13/", "/plan/20/", "/plan/appendix-k/"]) {
     await page.goto(path);
     const skip = await page.evaluate(() => {
       let last = 0;
@@ -106,7 +177,7 @@ try {
   }
 
   /* Share cards. */
-  for (const path of ["/", "/plan/", "/search/", "/plan/introduction/", "/plan/13/", "/plan/20/", "/plan/appendix-k/"]) {
+  for (const path of ["/", "/review/", "/plan/", "/search/", "/plan/introduction/", "/plan/13/", "/plan/20/", "/plan/appendix-k/"]) {
     await page.goto(path);
     const meta = await page.evaluate(() =>
       Object.fromEntries(
@@ -135,9 +206,9 @@ try {
 
   /* Phones: no sideways scrolling anywhere, the menu opens, and the reader has its dock. */
   const phone = watch(
-    await browser.newPage({ baseURL: base, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }),
+    await browser.newPage({ userAgent, baseURL: base, viewport: { width: 390, height: 844 }, isMobile: true, hasTouch: true }),
   );
-  for (const path of ["/", "/plan/", "/plan/13/", "/plan/appendix-k/", "/search/"]) {
+  for (const path of ["/", "/review/", "/plan/", "/plan/13/", "/plan/appendix-k/", "/search/"]) {
     await phone.goto(path);
     await phone.evaluate(() => document.fonts.ready);
     const end = await phone.evaluate(() => document.documentElement.scrollHeight);
@@ -153,17 +224,23 @@ try {
   }
 
   /* Without JavaScript the text is all there. */
-  const plain = await browser.newContext({ javaScriptEnabled: false, baseURL: base });
+  const plain = await browser.newContext({ userAgent, javaScriptEnabled: false, baseURL: base });
   const text = await plain.newPage();
   await text.goto("/");
   assert((await text.locator("main").innerText()).length > 8000);
   assert(await text.locator('img[src*="/media/lineup"]').first().isVisible());
+  await text.goto("/review/");
+  assert.match(await text.locator("#shift").innerText(), /FMINE-REF-101.*US\$1,500/s);
+  assert.equal(await text.locator("#forecast tbody tr").count(), 3);
+  assert.equal(await text.locator("[data-interactive]:visible").count(), 0);
   await text.goto("/plan/13/");
   assert((await text.locator("main").innerText()).length > 30_000);
   await plain.close();
 
   assert.deepEqual(errors, []);
-  console.log(`Verified ${ids.length} figures, the palette, search, share cards, headings and phone layout at ${base}`);
+  console.log(`Verified ${ids.length} figures, the mine review, palette, search, share cards, headings and phone layout at ${base}`);
+  if (process.env.FM_REVIEW_CORPUS === "1")
+    console.log(`Verified 7/7 original pairs, altered bytes and duplicate-file refusals${process.env.OUT_DIR ? " online and offline" : ""}.`);
 } finally {
   await browser.close();
 }

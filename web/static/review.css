@@ -1,0 +1,173 @@
+.review {
+  --wide: 72rem;
+  padding-block: clamp(7rem, 10vw, 10rem) 6rem;
+  color: var(--soft);
+  font-size: clamp(1rem, 1.2vw, 1.1rem);
+  font-variant-numeric: tabular-nums;
+}
+.review [hidden], .review .print { display: none }
+.review h1, .review h2, .review b, .review strong { color: var(--text) }
+.review h1, .review h2 { letter-spacing: -.048em; line-height: 1.06; text-wrap: balance }
+.review h1 { font-size: clamp(3rem, 6.2vw, 5.7rem); font-weight: 800 }
+.review h2 { font-size: clamp(2.1rem, 4vw, 3.65rem) }
+.review p, .review li { text-wrap: pretty; max-width: 76ch }
+.review .micro { color: var(--life-2); letter-spacing: .13em }
+.review .note, .review .citation, .review details, .review .print { font-size: .88em; color: var(--muted) }
+.review a:not(.btn), .review summary { color: var(--life-2); text-decoration: underline; text-underline-offset: .2em; text-decoration-color: var(--line-3) }
+.review a:not(.btn):hover, .review summary:hover { text-decoration-color: currentColor }
+.review .opening { position: relative; isolation: isolate; padding-bottom: clamp(2rem, 4vw, 4rem) }
+.review .opening::before {
+  content: "";
+  position: absolute;
+  inset: -6rem calc(50% - 50vw) 0 31%;
+  z-index: -1;
+  background: linear-gradient(to right, var(--ink), transparent 85%),
+    linear-gradient(to top, var(--ink), transparent 60%), url(/media/lineup.webp) center right / cover;
+  opacity: .37;
+}
+.review .lede { max-width: 54ch }
+.review .actions { display: flex; flex-wrap: wrap; gap: .85rem; align-items: center; font-size: .95rem; padding-block: .45rem }
+.review .opening > * + *, .review section > * + *, .review li + li { margin-top: 1.1rem }
+.review .cases { display: grid; gap: clamp(2rem, 5vw, 5rem); margin-bottom: 1rem }
+.review section { padding-block: clamp(2rem, 4vw, 4rem); border-top: 1px solid var(--line-2); min-width: 0 }
+.review .cases section { padding-block: 1.8rem 1rem; border-color: var(--life) }
+.review .cases + .note { max-width: none; margin: 0 0 3rem }
+.review .next { display: inline-block; font-weight: 650 }
+.review code, .review small { display: block; overflow-wrap: anywhere; line-height: 1.5; margin-top: .4rem }
+.review code { font: .74rem/1.55 var(--mono); color: var(--muted) }
+.variances, .workbench, .score, .flow {
+  border: 1px solid var(--line-2);
+  background: var(--panel);
+  border-radius: 1rem;
+  padding: clamp(1rem, 2vw, 1.6rem);
+}
+.variances { --key: 7rem; --value: 5rem; font-size: .91em }
+.variances figcaption { font-weight: 600; line-height: 1.4; padding-bottom: 1rem }
+.variances div { display: grid; grid-template-columns: var(--key) 1fr var(--value); align-items: center; line-height: 2.55 }
+.variances i {
+  position: relative;
+  height: 100%;
+  background: linear-gradient(to right, transparent calc(50% - .5px), var(--muted) 50%, transparent calc(50% + .5px)),
+    repeating-linear-gradient(to right, var(--line-2) 0 1px, transparent 1px calc(100% / 6));
+  border-right: 1px solid var(--line-2);
+}
+.variances i b { position: absolute; inset-block: 34%; background: var(--life); border-radius: .12rem }
+.variances strong { font: 600 1em var(--mono); text-align: right }
+.variances small { display: flex; justify-content: space-between; margin-inline: var(--key) var(--value); color: var(--muted); font: .73rem/1 var(--mono) }
+.review summary { cursor: pointer; padding-block: .55rem; font-weight: 600 }
+.review .pairs { columns: 2 22rem; column-gap: 2.5rem }
+.pairs details { break-inside: avoid; border-top: 1px solid var(--line-2); padding-block: .3rem }
+.pairs details[open] { column-span: all; padding-block: 1rem }
+.pairs summary span { float: right; font: .85rem/1.65 var(--mono); color: var(--teal) }
+.pairs [data-hash], .pairs output:not(:empty) { display: block; padding: .8rem 1rem; margin-block: .65rem; background: var(--panel) }
+.review output { color: var(--text) }
+.review input, .review select, .review fieldset { min-width: 0; font: inherit; accent-color: var(--life); color: var(--text) }
+.review input[type=file] { display: block; max-width: 100%; margin-block: .5rem }
+.review input::file-selector-button, .review select, #outcome { background: var(--panel-2); border: 1px solid var(--line-3); padding: .5rem .75rem; color: var(--text); border-radius: .45rem }
+.review input::file-selector-button, .review select, .review label { cursor: pointer }
+.flow, .workbench, .score { display: grid; gap: 1.4rem; font-size: .92em }
+.flow { grid-template-columns: repeat(2, 1fr); color: var(--muted) }
+.flow b { display: block; margin-block: .3rem; font: 600 clamp(1rem, 2vw, 1.5rem)/1.3 var(--mono) }
+.flow div:last-child b, .workbench strong { color: var(--life-2) }
+.workbench p { margin-top: .5rem }
+.review fieldset { margin: 0; border: 0; padding: 0 }
+.review legend { font-weight: 650; margin-bottom: .4rem }
+.review fieldset label { display: block; padding-block: .35rem }
+.review .blend { display: block; margin-top: 1.4rem }
+#mix-label { float: right; font-family: var(--mono) }
+#mix { width: 100%; height: 2rem; margin: 0 }
+#mix:disabled { opacity: .45 }
+#decision[data-hold] strong { color: var(--coral) }
+#holdback { margin-top: 2.5rem; border-left: 2px solid var(--life); padding-left: clamp(.7rem, 2vw, 1.8rem) }
+#holdback h3 { color: var(--text); line-height: 1.2; font-size: 1.55em; letter-spacing: -.03em }
+#holdback p, #holdback label { display: block; margin-top: .8rem }
+#holdback .print { display: none }
+#target { display: block; width: 100%; margin: .3rem 0 1rem }
+#target-label, .review [data-result="Meets"] { color: var(--teal) }
+.review [data-result="Misses"] { color: var(--coral) }
+.review table { width: 100%; border-collapse: collapse; text-align: right; font: .94rem/1.4 var(--mono) }
+.review th, .review td { padding: .85rem .25rem; border-block: 1px solid var(--line-2) }
+.review th { font-family: var(--sans); color: var(--text) }
+.review th:first-child { text-align: left }
+.review tbody td:nth-child(2) { color: var(--life-2) }
+.review .score { align-items: center }
+.score select, #outcome { display: block; margin-top: .4rem; width: 100% }
+.review ol { list-style: decimal-leading-zero; max-width: 80ch; padding-left: 2.1rem }
+.review li::marker { font: 600 1em var(--mono); color: var(--life) }
+.review li { padding-left: .5rem }
+@media screen {
+  .review.interactive .first-state { display: none }
+}
+@media (min-width: 860px) {
+  .review .cases { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+  .review .cases section { display: grid; grid-template-rows: auto auto minmax(7em, auto) auto; align-content: start }
+  .review .flow { grid-template-columns: repeat(4, 1fr) }
+  .review .workbench { grid-template-columns: 3fr 5fr; gap: 2.5rem }
+  .review .score { grid-template-columns: 1fr 1fr 2fr }
+}
+@media (max-width: 580px) {
+  .review .opening::before { opacity: .2; left: 0 }
+  .review .actions { font-size: .9rem; flex-direction: column; align-items: stretch; text-align: center }
+  .review .actions .btn { justify-content: center }
+  .review table { font-size: clamp(.72rem, 2.9vw, .95rem) }
+  .review th, .review td { padding-inline: .12rem }
+  .review .flow { font-size: .83em; gap: .9rem }
+  .variances { --key: 5.7rem; --value: 4rem; font-size: .83rem }
+  .variances small { font-size: .63rem }
+  .variances small span { font-size: 0 }
+  .variances small span::before { content: "0"; font-size: .63rem }
+}
+@media screen and (max-width: 470px) {
+  .review table, .review tbody { display: block }
+  .review thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden }
+  .review tbody tr { display: grid; grid-template-columns: 1fr 1fr; padding-block: .5rem; border-block-start: 1px solid var(--line-2) }
+  .review td, .review th { border: 0; padding: .4rem 0; text-align: left; font-size: .85rem }
+  .review tbody th { grid-column: span 2; font-size: 1rem }
+  .review td::before { display: block; color: var(--muted); font: .75rem var(--sans); margin-bottom: .25rem }
+  .review td:nth-child(2)::before { content: "Estimate" }
+  .review td:nth-child(3)::before { content: "Low · P10" }
+  .review td:nth-child(4)::before { content: "High · P90" }
+  #holdback td:nth-child(2)::before { content: "Recovery" }
+  #holdback td:nth-child(3)::before { content: "Gold (g)" }
+  #holdback td:nth-child(4)::before { content: "Target" }
+}
+@page {
+  size: A4;
+  margin: 15mm 16mm;
+  background: #fff;
+  @bottom-left { content: "FrankenMining   /   Independent public review"; font: 8pt var(--sans); color: #554e48 }
+  @bottom-right { content: counter(page) "   /   " counter(pages); font: 8pt var(--mono); color: #554e48 }
+}
+@media print {
+  .review {
+    --text: #161616; --soft: #26221f; --muted: #554e48; --life: #a34808; --life-2: #90410a;
+    --sky: #1e6388; --panel: #faf8f5; --line-2: #ddd2c8; --line-3: #9e8875;
+    padding: 0; font-size: 10.5pt; line-height: 1.42; print-color-adjust: exact;
+  }
+  .review .print { display: block }
+  #holdback { margin-top: 1.3rem }
+  #holdback h3 { font-size: 14pt }
+  #holdback .print { display: block }
+  .review .opening::before, .review .screen, .review .next, .review .first-state:has(+ #decision[data-hold]) { display: none }
+  .skip { display: none }
+  :root, body { color-scheme: only light; background: white }
+  .review .review-page { break-before: page }
+  .review .review-page::before { content: "FrankenMining   /   Mine reconciliation                                         frankenmining.com"; white-space: pre; color: var(--muted); font: 8.3pt var(--mono) }
+  .review .opening { padding-bottom: 1rem }
+  .review h1 { font-size: 30pt }
+  .review h2 { font-size: 21pt }
+  .review .lede { font-size: 12pt; max-width: none; line-height: 1.45 }
+  .review section, .review .cases section { padding: .85rem 0 }
+  .review .opening > * + *, .review section > * + *, .review li + li { margin-top: .58rem }
+  .review .cases { gap: 1.6rem; grid-template-columns: repeat(2, minmax(0, 1fr)); margin: 0 }
+  .review .cases + .note { margin-bottom: 0 }
+  .review .micro { font-size: 7.6pt; letter-spacing: .06em }
+  .review code { font-size: 7.4pt }
+  .review p, .review ol, .review li { max-width: none }
+  .review .variances { --key: 5.2rem; --value: 3.2rem; padding: .6rem; font-size: 9pt }
+  .variances small { font-size: 6pt }
+  .flow, .workbench { padding: .85rem; gap: .8rem }
+  .review .flow { grid-template-columns: repeat(4, 1fr); font-size: 8.4pt }
+  .review .workbench { grid-template-columns: 2fr 3fr }
+  .review th, .review td { padding-block: .48rem; font-size: 9pt }
+}
