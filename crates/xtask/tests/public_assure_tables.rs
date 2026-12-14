@@ -927,6 +927,7 @@ fn registered_population_refuses_bad_sources_and_same_period_competing_readings(
         "altered",
         "missing",
         "disagreement",
+        "duplicate_reader",
         "pending_competitor",
         "missing_readings",
     ] {
@@ -951,7 +952,7 @@ fn registered_population_refuses_bad_sources_and_same_period_competing_readings(
                     .expect("retain readings");
                 "FMINE-REF-506"
             }
-            "pending_competitor" => {
+            "duplicate_reader" | "pending_competitor" => {
                 let mut readings = std::fs::read_to_string(root.join(READINGS)).expect("readings");
                 let entry = readings
                     .split("\n[[entry]]")
@@ -961,13 +962,29 @@ fn registered_population_refuses_bad_sources_and_same_period_competing_readings(
                     .expect("accepted opening reading")
                     .replace("row = \"opening\"", "row = \"competing opening\"");
                 readings.push_str("\n[[entry]]");
-                readings.push_str(&entry);
-                std::fs::write(root.join(READINGS), readings).expect("add pending competitor");
-                "FMINE-REF-202"
+                // DESIGN (bd-cpyu). A repeated reader fails registry validation before
+                // the identity check can see a competing location from another reader.
+                if mode == "duplicate_reader" {
+                    readings.push_str(&entry);
+                    std::fs::write(root.join(READINGS), readings).expect("repeat reader");
+                    "FMINE-REF-506"
+                } else {
+                    readings.push_str(&entry.replace("reader_a", "reader_c"));
+                    std::fs::write(root.join(READINGS), readings).expect("add pending competitor");
+                    "FMINE-REF-202"
+                }
             }
             _ => "FMINE-REF-202",
         };
-        assert_refusal(invoke(&root, &BASELINE), code);
+        let report = invoke(&root, &BASELINE);
+        let refusal = report.refusal.as_ref().expect("typed PDF refusal");
+        assert_eq!(refusal.code, code, "{mode}");
+        if mode == "pending_competitor" {
+            assert!(refusal.what.contains("competing pending reading"));
+        } else if mode == "duplicate_reader" {
+            assert!(refusal.what.contains("enters quantity \"opening\" twice"));
+        }
+        assert_refusal(report, code);
     }
 }
 
