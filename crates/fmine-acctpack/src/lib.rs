@@ -11,6 +11,7 @@ use fmine_flow::balance::ExtensiveQuantities;
 use fmine_metalacct::{AccountClose, Route, StockBasis, StockClass, StockInput, close_stocks};
 use fmine_units::{Currency, ExactQty, Money, UnitsError};
 
+pub mod composites;
 pub mod heap;
 mod reclaim;
 

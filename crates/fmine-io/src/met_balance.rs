@@ -24,6 +24,7 @@ use fmine_core::hash::Digest32;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_object::store::CasStore;
 use fmine_registry::RegistryCatalog;
+use fmine_units::ExactQty;
 
 use crate::dialects::{IoDialectRegistry, PiiClass, ResolvedColumn, ResolvedUnit};
 use crate::quarantine::{ImportReport, SourceStore, import_csv_through_quarantine};
@@ -101,6 +102,42 @@ pub struct RecoveryLedImportFile {
 }
 
 impl RecoveryLedImportFile {
+    /// The optional comparison substitutes plant-lot assays into measured
+    /// period grades on declared dry tonnes. A wet assay is not interchangeable.
+    pub fn check_composite_basis(&self) -> Result<(), Refusal> {
+        use crate::dialects::{ColumnBasis, ColumnSupport};
+        let support = match self.family {
+            RecoveryLedFamily::MetBalanceMonth => ColumnSupport::PeriodAggregate,
+            RecoveryLedFamily::AssayRecord | RecoveryLedFamily::SamplerRecord => {
+                ColumnSupport::PlantLot
+            }
+            _ => return Ok(()),
+        };
+        for col in &self.report.resolved_columns {
+            let name = col.column_name.as_str();
+            let (unit, basis) = match name {
+                "GRADE_PCT" | "ASSAY_PCT" | "DETECTION_LIMIT_PCT" => ("wt_pct", ColumnBasis::Dry),
+                "GRADE_GPT" | "ASSAY_GPT" => ("g_per_t", ColumnBasis::Dry),
+                "DRY_TONNES" => ("t", ColumnBasis::Dry),
+                "DRY_KT" => ("kt", ColumnBasis::Dry),
+                "WET_TONNES" => ("t", ColumnBasis::Wet),
+                "MOISTURE_PCT" => ("wt_pct", ColumnBasis::Wet),
+                "SAMPLE_ID" | "COMPOSITE_SAMPLE_ID" => ("none", ColumnBasis::None),
+                _ => continue,
+            };
+            expect_unit(self, name, unit)?;
+            if col.basis != Some(basis) || col.support != Some(support) {
+                return Err(Refusal::new(
+                    RefusalCode::UndeclaredUnitBasisOrTz107,
+                    format!(
+                        "composite comparison requires {name} on {basis:?} basis at {support:?} support"
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    }
+
     /// Renders one deterministic structured NDJSON log line (`BD-336` e2e log contract).
     #[must_use]
     pub fn to_log_json(&self) -> String {
@@ -338,6 +375,142 @@ pub fn import_recovery_led_csv_from_workspace(
     )
 }
 
+/// Read one bounded export. A rejected row makes the source unusable for
+/// comparisons, even when the remaining rows would produce a result.
+pub fn import_one(
+    cas: &Path,
+    root: &Path,
+    path: &Path,
+    family: RecoveryLedFamily,
+    policy: PersonalColumnPolicy,
+) -> Result<RecoveryLedImportFile, Refusal> {
+    let (bytes, _) = crate::source::read_bytes(
+        &root.join(path),
+        family.label(),
+        crate::quarantine::MAX_QUARANTINE_BYTES as u64,
+    )?;
+    let imp = import_recovery_led_csv_from_workspace(cas, root, family, &bytes, policy)?;
+    if let Some(rej) = imp.report.rejected_rows.first() {
+        return Err(Refusal::new(
+            RefusalCode::SourceCellUnusable208,
+            format!(
+                "{} quarantined {} row(s); first at row {} col '{}' ({}): {}",
+                family.label(),
+                imp.rejected_count,
+                rej.row_index,
+                rej.column,
+                rej.code,
+                rej.explanation
+            ),
+        ));
+    }
+    if imp.admitted_rows.is_empty() {
+        return Err(Refusal::new(
+            RefusalCode::NotObservable202,
+            format!("{} contains zero admitted data rows", family.label()),
+        ));
+    }
+    Ok(imp)
+}
+
+pub fn cell<'a>(row: &'a VerifiedImportRow, col: &str) -> Result<&'a str, Refusal> {
+    opt_cell(row, col).ok_or_else(|| {
+        Refusal::new(
+            RefusalCode::NotObservable202,
+            format!("row {} missing required column '{col}'", row.row_index),
+        )
+    })
+}
+
+pub fn opt_cell<'a>(row: &'a VerifiedImportRow, col: &str) -> Option<&'a str> {
+    row.raw_cells
+        .get(col)
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+}
+
+pub fn unit_of<'a>(imp: &'a RecoveryLedImportFile, col: &str) -> Result<&'a str, Refusal> {
+    imp.column_units
+        .get(col)
+        .map(String::as_str)
+        .ok_or_else(|| {
+            Refusal::new(
+                RefusalCode::UndeclaredUnitBasisOrTz107,
+                format!(
+                    "column '{col}' missing registered unit in dialect '{}'",
+                    imp.dialect_id
+                ),
+            )
+        })
+}
+
+pub fn expect_unit(imp: &RecoveryLedImportFile, col: &str, want: &str) -> Result<(), Refusal> {
+    let got = unit_of(imp, col)?;
+    if got != want {
+        return Err(Refusal::new(
+            RefusalCode::UndeclaredUnitBasisOrTz107,
+            format!("column '{col}' has unit '{got}', expected '{want}'"),
+        ));
+    }
+    Ok(())
+}
+
+/// Returns the printed value in its stated unit. Conversion to a fraction
+/// belongs to the registered grade unit.
+pub fn dec(raw: &str, col: &str, allow_pct: bool) -> Result<ExactQty, Refusal> {
+    let trimmed = raw.trim();
+    let stripped = if allow_pct {
+        trimmed.strip_suffix('%').unwrap_or(trimmed).trim()
+    } else if trimmed.ends_with('%') {
+        return Err(Refusal::new(
+            RefusalCode::SourceCellUnusable208,
+            format!("unexpected '%' in non-percent column '{col}': '{raw}'"),
+        ));
+    } else {
+        trimmed
+    };
+    printed_decimal_precision(stripped)?;
+    ExactQty::from_decimal_str(&stripped.replace(',', "")).map_err(|e| {
+        Refusal::new(
+            RefusalCode::SourceCellUnusable208,
+            format!("invalid decimal in '{col}' ('{raw}'): {e}"),
+        )
+    })
+}
+
+pub fn parse_i64(row: &VerifiedImportRow, col: &str) -> Result<i64, Refusal> {
+    let raw = cell(row, col)?;
+    raw.parse::<i64>().map_err(|e| {
+        Refusal::new(
+            RefusalCode::SourceCellUnusable208,
+            format!(
+                "row {} invalid integer in '{col}' ('{raw}'): {e}",
+                row.row_index
+            ),
+        )
+    })
+}
+
+pub fn parse_pos_u64(row: &VerifiedImportRow, col: &str) -> Result<u64, Refusal> {
+    let raw = cell(row, col)?;
+    let n = raw.parse::<u64>().map_err(|e| {
+        Refusal::new(
+            RefusalCode::SourceCellUnusable208,
+            format!(
+                "row {} invalid unsigned integer in '{col}' ('{raw}'): {e}",
+                row.row_index
+            ),
+        )
+    })?;
+    if n == 0 {
+        return Err(Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            format!("row {} '{col}' must be positive", row.row_index),
+        ));
+    }
+    Ok(n)
+}
+
 fn resolved_unit_symbol(col: &ResolvedColumn) -> Result<String, Refusal> {
     match &col.unit {
         ResolvedUnit::None => Ok("none".to_string()),
@@ -400,6 +573,41 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
         dir
+    }
+
+    #[test]
+    fn composite_assays_must_be_dry_and_on_the_declared_lot() {
+        use crate::dialects::{ColumnBasis, ColumnSupport};
+        let mut file = import_one(
+            &temp_cas("composite-assays"),
+            &workspace_root(),
+            Path::new("tests/plant/composite_assay.csv"),
+            RecoveryLedFamily::AssayRecord,
+            PersonalColumnPolicy::Refuse,
+        )
+        .unwrap();
+        file.check_composite_basis().unwrap();
+        let grade = file
+            .report
+            .resolved_columns
+            .iter()
+            .position(|c| c.column_name == "ASSAY_PCT")
+            .unwrap();
+        file.report.resolved_columns[grade].basis = Some(ColumnBasis::Wet);
+        assert_eq!(
+            file.check_composite_basis().unwrap_err().code,
+            "FMINE-REF-107"
+        );
+        file.report.resolved_columns[grade].basis = Some(ColumnBasis::Dry);
+        file.report.resolved_columns[grade].support = Some(ColumnSupport::PointCore);
+        assert_eq!(
+            file.check_composite_basis().unwrap_err().code,
+            "FMINE-REF-107"
+        );
+        assert_eq!(
+            dec("1.04%%", "ASSAY_PCT", true).unwrap_err().code,
+            "FMINE-REF-208"
+        );
     }
 
     #[test]

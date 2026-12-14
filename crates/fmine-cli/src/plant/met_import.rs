@@ -1,18 +1,20 @@
 //! DESIGN (BD-336 / bd-chwo): recovery-led GATE-DATA-03 CSV quarantine + exact monthly parity CLI.
 //! Determinism: Exact (pure rational arithmetic, canonical BTreeMap ordering, root-last FMT-CAS-1).
 
+mod composites;
 mod restatement;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+use fmine_acctpack::composites::Evidence;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_io::met_balance::{
-    PersonalColumnPolicy, RecoveryLedFamily, RecoveryLedImportFile, VerifiedImportRow,
-    import_recovery_led_csv_from_workspace, printed_decimal_precision,
+    PersonalColumnPolicy, RecoveryLedFamily, RecoveryLedImportFile, VerifiedImportRow, cell, dec,
+    expect_unit, import_one, opt_cell, parse_i64, parse_pos_u64, printed_decimal_precision,
+    unit_of,
 };
-use fmine_io::quarantine::MAX_QUARANTINE_BYTES;
 use fmine_plant::import::{
     AssayRecord, FeedTag, GradeReading, GradeUnit, MET_IMPORT_PARITY_NO_CLAIM, MetBalanceMonth,
     MonthParityVerdict, ParityState, PrintedRecovery, RecoveryMethodLabel, RowMethod,
@@ -81,105 +83,8 @@ pub(super) fn parse(args: &[String]) -> Result<Args, String> {
     })
 }
 
-fn cell<'a>(row: &'a VerifiedImportRow, col: &str) -> Result<&'a str, Refusal> {
-    opt_cell(row, col).ok_or_else(|| {
-        Refusal::new(
-            RefusalCode::NotObservable202,
-            format!("row {} missing required column '{col}'", row.row_index),
-        )
-    })
-}
-
-fn opt_cell<'a>(row: &'a VerifiedImportRow, col: &str) -> Option<&'a str> {
-    row.raw_cells
-        .get(col)
-        .map(String::as_str)
-        .map(str::trim)
-        .filter(|s| !s.is_empty())
-}
-
-fn unit_of<'a>(imp: &'a RecoveryLedImportFile, col: &str) -> Result<&'a str, Refusal> {
-    imp.column_units
-        .get(col)
-        .map(String::as_str)
-        .ok_or_else(|| {
-            Refusal::new(
-                RefusalCode::UndeclaredUnitBasisOrTz107,
-                format!(
-                    "column '{col}' missing registered unit in dialect '{}'",
-                    imp.dialect_id
-                ),
-            )
-        })
-}
-
-fn expect_unit(imp: &RecoveryLedImportFile, col: &str, want: &str) -> Result<(), Refusal> {
-    let got = unit_of(imp, col)?;
-    if got != want {
-        return Err(Refusal::new(
-            RefusalCode::UndeclaredUnitBasisOrTz107,
-            format!("column '{col}' has unit '{got}', expected '{want}'"),
-        ));
-    }
-    Ok(())
-}
-
-fn dec(raw: &str, col: &str, allow_pct: bool) -> Result<ExactQty, Refusal> {
-    let trimmed = raw.trim();
-    let stripped = if allow_pct {
-        trimmed.trim_end_matches('%').trim()
-    } else if trimmed.ends_with('%') {
-        return Err(Refusal::new(
-            RefusalCode::SourceCellUnusable208,
-            format!("unexpected '%' in non-percent column '{col}': '{raw}'"),
-        ));
-    } else {
-        trimmed
-    };
-    let _ = printed_decimal_precision(stripped)?;
-    ExactQty::from_decimal_str(&stripped.replace(',', "")).map_err(|e| {
-        Refusal::new(
-            RefusalCode::SourceCellUnusable208,
-            format!("invalid decimal in '{col}' ('{raw}'): {e}"),
-        )
-    })
-}
-
 fn pct_frac(imp: &RecoveryLedImportFile, raw: &str, col: &str) -> Result<ExactQty, Refusal> {
     GradeUnit::parse(unit_of(imp, col)?)?.to_mass_fraction(dec(raw, col, true)?)
-}
-
-fn parse_i64(row: &VerifiedImportRow, col: &str) -> Result<i64, Refusal> {
-    let raw = cell(row, col)?;
-    raw.parse::<i64>().map_err(|e| {
-        Refusal::new(
-            RefusalCode::SourceCellUnusable208,
-            format!(
-                "row {} invalid integer in '{col}' ('{raw}'): {e}",
-                row.row_index
-            ),
-        )
-    })
-}
-
-fn parse_pos_u64(row: &VerifiedImportRow, col: &str) -> Result<u64, Refusal> {
-    let raw = cell(row, col)?;
-    let n = raw.parse::<u64>().map_err(|e| {
-        Refusal::new(
-            RefusalCode::SourceCellUnusable208,
-            format!(
-                "row {} invalid unsigned integer in '{col}' ('{raw}'): {e}",
-                row.row_index
-            ),
-        )
-    })?;
-    if n == 0 {
-        return Err(Refusal::new(
-            RefusalCode::OutsidePhysicalDomain109,
-            format!("row {} '{col}' must be positive", row.row_index),
-        ));
-    }
-    Ok(n)
 }
 
 fn stamp(row: &VerifiedImportRow, seq: u64) -> Result<QuadTemporalStamp, Refusal> {
@@ -200,83 +105,34 @@ fn stamp(row: &VerifiedImportRow, seq: u64) -> Result<QuadTemporalStamp, Refusal
         .map_err(|e| Refusal::new(RefusalCode::TemporalConeViolation110, e.to_string()))
 }
 
-fn import_one(
-    cas: &Path,
-    root: &Path,
-    path: &Path,
-    family: RecoveryLedFamily,
-    policy: PersonalColumnPolicy,
-) -> Result<RecoveryLedImportFile, Refusal> {
-    let (bytes, _) = worksheet_input::read_bytes(
-        &root.join(path),
-        family.label(),
-        MAX_QUARANTINE_BYTES as u64,
-    )?;
-    let imp = import_recovery_led_csv_from_workspace(cas, root, family, &bytes, policy)?;
-    if let Some(rej) = imp.report.rejected_rows.first() {
-        return Err(Refusal::new(
-            RefusalCode::SourceCellUnusable208,
-            format!(
-                "{} quarantined {} row(s); first at row {} col '{}' ({}): {}",
-                family.label(),
-                imp.rejected_count,
-                rej.row_index,
-                rej.column,
-                rej.code,
-                rej.explanation
-            ),
-        ));
-    }
-    if imp.admitted_rows.is_empty() {
-        return Err(Refusal::new(
-            RefusalCode::NotObservable202,
-            format!("{} contains zero admitted data rows", family.label()),
-        ));
-    }
-    Ok(imp)
-}
-
-fn build_months(imp: &RecoveryLedImportFile) -> Result<Vec<MetBalanceMonth>, Refusal> {
+fn build_months(
+    imp: &RecoveryLedImportFile,
+    evidence: &mut Evidence,
+) -> Result<Vec<MetBalanceMonth>, Refusal> {
     let mut grouped: BTreeMap<(String, Species), (PrintedRecovery, Vec<StreamRow>)> =
         BTreeMap::new();
     for (idx, row) in imp.admitted_rows.iter().enumerate() {
         let period = cell(row, "PERIOD")?.to_string();
         let species = Species::parse(cell(row, "SPECIES")?)?;
         let stream = StreamRole::parse(cell(row, "STREAM")?)?;
+        if let Some(sample) = opt_cell(row, "COMPOSITE_SAMPLE_ID") {
+            evidence.link(&period, &species, stream, row.row_index, sample)?;
+        }
         let method = RowMethod::parse(cell(row, "METHOD")?)?;
-        let wet_tonnes = opt_cell(row, "WET_TONNES")
-            .map(|r| {
-                TonneUnit::parse(unit_of(imp, "WET_TONNES")?)?.to_tonnes(dec(
-                    r,
-                    "WET_TONNES",
-                    false,
-                )?)
-            })
-            .transpose()?;
+        let mass = |name: &str| {
+            opt_cell(row, name)
+                .map(|raw| {
+                    let unit = TonneUnit::parse(unit_of(imp, name)?)?;
+                    Ok::<_, Refusal>((unit.to_tonnes(dec(raw, name, false)?)?, raw))
+                })
+                .transpose()
+        };
+        let wet_tonnes = mass("WET_TONNES")?.map(|(t, _)| t);
         let moisture_fraction = opt_cell(row, "MOISTURE_PCT")
             .map(|r| pct_frac(imp, r, "MOISTURE_PCT"))
             .transpose()?;
-        let dry_t = opt_cell(row, "DRY_TONNES")
-            .map(|r| {
-                Ok::<_, Refusal>((
-                    TonneUnit::parse(unit_of(imp, "DRY_TONNES")?)?.to_tonnes(dec(
-                        r,
-                        "DRY_TONNES",
-                        false,
-                    )?)?,
-                    r,
-                ))
-            })
-            .transpose()?;
-        let dry_kt = opt_cell(row, "DRY_KT")
-            .map(|r| {
-                Ok::<_, Refusal>((
-                    TonneUnit::parse(unit_of(imp, "DRY_KT")?)?
-                        .to_tonnes(dec(r, "DRY_KT", false)?)?,
-                    r,
-                ))
-            })
-            .transpose()?;
+        let dry_t = mass("DRY_TONNES")?;
+        let dry_kt = mass("DRY_KT")?;
         let (dry_tonnes, raw_dry_token) = match (dry_t, dry_kt) {
             (Some((a, tok)), Some((b, _))) => {
                 if a != b {
@@ -329,15 +185,7 @@ fn build_months(imp: &RecoveryLedImportFile) -> Result<Vec<MetBalanceMonth>, Ref
             raw_token: stated_raw,
             method_label: RecoveryMethodLabel::parse(opt_cell(row, "STATED_METHOD").unwrap_or(""))?,
         };
-        let stated_contained_t = opt_cell(row, "CONTAINED_T")
-            .map(|r| {
-                TonneUnit::parse(unit_of(imp, "CONTAINED_T")?)?.to_tonnes(dec(
-                    r,
-                    "CONTAINED_T",
-                    false,
-                )?)
-            })
-            .transpose()?;
+        let stated_contained_t = mass("CONTAINED_T")?.map(|(t, _)| t);
         let entry = grouped
             .entry((period, species))
             .or_insert_with(|| (stated.clone(), Vec::new()));
@@ -377,64 +225,56 @@ fn build_months(imp: &RecoveryLedImportFile) -> Result<Vec<MetBalanceMonth>, Ref
         .collect())
 }
 
-fn parse_samplers(imp: &RecoveryLedImportFile) -> Result<Vec<SamplerRecord>, Refusal> {
-    imp.admitted_rows
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            Ok(SamplerRecord {
-                sampler_id: cell(r, "SAMPLER_ID")?.to_string(),
-                stream: StreamRole::parse(cell(r, "STREAM")?)?,
-                lot: cell(r, "LOT_ID")?.to_string(),
-                increments: parse_pos_u64(r, "INCREMENTS")?,
-                cut_interval_s: parse_pos_u64(r, "CUT_INTERVAL_S")?,
-                stamp: stamp(r, i as u64 + 1)?,
-            })
-        })
-        .collect()
+fn parse_sampler(r: &VerifiedImportRow, seq: u64) -> Result<SamplerRecord, Refusal> {
+    Ok(SamplerRecord {
+        sampler_id: cell(r, "SAMPLER_ID")?.to_string(),
+        stream: StreamRole::parse(cell(r, "STREAM")?)?,
+        lot: cell(r, "LOT_ID")?.to_string(),
+        increments: parse_pos_u64(r, "INCREMENTS")?,
+        cut_interval_s: parse_pos_u64(r, "CUT_INTERVAL_S")?,
+        stamp: stamp(r, seq)?,
+    })
 }
 
-fn parse_assays(imp: &RecoveryLedImportFile) -> Result<Vec<AssayRecord>, Refusal> {
-    imp.admitted_rows
-        .iter()
-        .enumerate()
-        .map(|(i, r)| {
-            let (col, raw, allow_pct) = match (opt_cell(r, "ASSAY_PCT"), opt_cell(r, "ASSAY_GPT")) {
-                (Some(_), Some(_)) => {
-                    return Err(Refusal::new(
-                        RefusalCode::FrozenRecordMutation507,
-                        format!("row {} supplies both ASSAY_PCT and ASSAY_GPT", r.row_index),
-                    ));
-                }
-                (Some(v), None) => ("ASSAY_PCT", v, true),
-                (None, Some(v)) => ("ASSAY_GPT", v, false),
-                (None, None) => {
-                    return Err(Refusal::new(
-                        RefusalCode::NotObservable202,
-                        format!("row {} requires ASSAY_PCT or ASSAY_GPT", r.row_index),
-                    ));
-                }
-            };
-            Ok(AssayRecord {
-                sample_id: cell(r, "SAMPLE_ID")?.to_string(),
-                lab: cell(r, "LAB")?.to_string(),
-                method: cell(r, "METHOD")?.to_string(),
-                batch: cell(r, "BATCH")?.to_string(),
-                certificate: cell(r, "CERTIFICATE")?.to_string(),
-                crm_results: opt_cell(r, "CRM_RESULTS").unwrap_or("").to_string(),
-                species: Species::parse(cell(r, "SPECIES")?)?,
-                value_mass_fraction: GradeUnit::parse(unit_of(imp, col)?)?
-                    .to_mass_fraction(dec(raw, col, allow_pct)?)?,
-                detection_limit_fraction: pct_frac(
-                    imp,
-                    cell(r, "DETECTION_LIMIT_PCT")?,
-                    "DETECTION_LIMIT_PCT",
-                )?,
-                raw_token: raw.to_string(),
-                stamp: stamp(r, i as u64 + 1)?,
-            })
-        })
-        .collect()
+fn parse_assay(
+    imp: &RecoveryLedImportFile,
+    r: &VerifiedImportRow,
+    seq: u64,
+) -> Result<AssayRecord, Refusal> {
+    let (col, raw, allow_pct) = match (opt_cell(r, "ASSAY_PCT"), opt_cell(r, "ASSAY_GPT")) {
+        (Some(_), Some(_)) => {
+            return Err(Refusal::new(
+                RefusalCode::FrozenRecordMutation507,
+                format!("row {} supplies both ASSAY_PCT and ASSAY_GPT", r.row_index),
+            ));
+        }
+        (Some(v), None) => ("ASSAY_PCT", v, true),
+        (None, Some(v)) => ("ASSAY_GPT", v, false),
+        (None, None) => {
+            return Err(Refusal::new(
+                RefusalCode::NotObservable202,
+                format!("row {} requires ASSAY_PCT or ASSAY_GPT", r.row_index),
+            ));
+        }
+    };
+    Ok(AssayRecord {
+        sample_id: cell(r, "SAMPLE_ID")?.to_string(),
+        lab: cell(r, "LAB")?.to_string(),
+        method: cell(r, "METHOD")?.to_string(),
+        batch: cell(r, "BATCH")?.to_string(),
+        certificate: cell(r, "CERTIFICATE")?.to_string(),
+        crm_results: opt_cell(r, "CRM_RESULTS").unwrap_or("").to_string(),
+        species: Species::parse(cell(r, "SPECIES")?)?,
+        value_mass_fraction: GradeUnit::parse(unit_of(imp, col)?)?
+            .to_mass_fraction(dec(raw, col, allow_pct)?)?,
+        detection_limit_fraction: pct_frac(
+            imp,
+            cell(r, "DETECTION_LIMIT_PCT")?,
+            "DETECTION_LIMIT_PCT",
+        )?,
+        raw_token: raw.to_string(),
+        stamp: stamp(r, seq)?,
+    })
 }
 
 fn parse_shipment(
@@ -685,18 +525,32 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
             RecoveryLedFamily::MetBalanceMonth,
             policy,
         )?;
-        let months = build_months(&bal)?;
+        let mut evidence = Evidence::default();
+        let linked = bal.column_units.contains_key("COMPOSITE_SAMPLE_ID");
+        let months = build_months(&bal, &mut evidence)?;
         let table = evaluate_parity_table(&months)?;
         files.push(bal);
         let mut counts = [table.verdicts.len(), 0, 0, 0, 0];
         if let Some(p) = &args.sampler {
             let f = import_one(&cas, root, p, RecoveryLedFamily::SamplerRecord, policy)?;
-            counts[1] = parse_samplers(&f)?.len();
+            counts[1] = f.admitted_rows.len();
+            for (i, row) in f.admitted_rows.iter().enumerate() {
+                let sampler = parse_sampler(row, i as u64 + 1)?;
+                if linked && let Some(id) = opt_cell(row, "SAMPLE_ID") {
+                    evidence.add_sampler(row.row_index, id, sampler);
+                }
+            }
             files.push(f);
         }
         if let Some(p) = &args.assay {
             let f = import_one(&cas, root, p, RecoveryLedFamily::AssayRecord, policy)?;
-            counts[2] = parse_assays(&f)?.len();
+            counts[2] = f.admitted_rows.len();
+            for (i, row) in f.admitted_rows.iter().enumerate() {
+                let assay = parse_assay(&f, row, i as u64 + 1)?;
+                if linked {
+                    evidence.add_assay(row.row_index, assay);
+                }
+            }
             files.push(f);
         }
         let mut shipments = ShipmentReport::default();
@@ -719,6 +573,7 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
             counts[4] = parse_feed_tags(&f)?.len();
             files.push(f);
         }
+        let (review, review_md) = composites::report(&months, &evidence, &files, linked)?;
         let digest_hex = table.table_digest.to_hex();
         let files_json = files
             .iter()
@@ -738,7 +593,7 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
             .collect::<Vec<_>>()
             .join(",");
         let payload = format!(
-            "{{\"schema\":\"fmine.plant-met-import.v1\",\"table_digest\":{},\"files\":[{files_json}],\"record_counts\":{{\"months\":{},\"samplers\":{},\"assays\":{},\"shipments\":{},\"feed_tags\":{}}},\"months\":[{months_json}],\"verdict_details\":[{details_json}],\"shipment_settlements\":[{}],\"shipment_restatement\":{restatement_json},\"no_claim\":{}}}",
+            "{{\"schema\":\"fmine.plant-met-import.v1\",\"table_digest\":{},\"files\":[{files_json}],\"record_counts\":{{\"months\":{},\"samplers\":{},\"assays\":{},\"shipments\":{},\"feed_tags\":{}}},\"months\":[{months_json}],\"verdict_details\":[{details_json}],\"composite_review\":{review},\"shipment_settlements\":[{}],\"shipment_restatement\":{restatement_json},\"no_claim\":{}}}",
             quoted(&digest_hex),
             counts[0],
             counts[1],
@@ -749,13 +604,9 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
             quoted(MET_IMPORT_PARITY_NO_CLAIM)
         );
         let mut envelope = Envelope::ok(VERB, payload, vec![]);
-        envelope.rendered_markdown = Some(render_markdown(
-            &digest_hex,
-            &files,
-            &table.verdicts,
-            counts,
-            &shipments,
-        ));
+        envelope.rendered_markdown = Some(
+            render_markdown(&digest_hex, &files, &table.verdicts, counts, &shipments) + &review_md,
+        );
         Ok(envelope)
     };
     let mut envelope = run().unwrap_or_else(|refusal| Envelope::refused(VERB, refusal, actions()));

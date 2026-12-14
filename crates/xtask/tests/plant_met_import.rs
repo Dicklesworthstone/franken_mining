@@ -120,6 +120,276 @@ PERIOD_OR_LOT,FRESH_FRACTION,TRANSITIONAL_FRACTION,PHYSICAL_START_NS,PHYSICAL_EN
 2026-02,0.70,0.25,4000,5000,5000,6000
 ";
 
+mod composites {
+    use super::{TempDir, run_cli};
+    use fmine_io::omf::json::{Json, parse};
+
+    const BAL: &str = include_str!("../../../tests/plant/composite_balance.csv");
+    const SMP: &str = include_str!("../../../tests/plant/composite_sampler.csv");
+    const LAB: &str = include_str!("../../../tests/plant/composite_assay.csv");
+
+    fn run(balance: &str, sampler: &str, assay: &str, markdown: bool) -> String {
+        let tmp = TempDir::new("composites");
+        let bal = tmp.write("balance.csv", balance);
+        let smp = tmp.write("sampler.csv", sampler);
+        let lab = tmp.write("assay.csv", assay);
+        let cas = tmp.path().join("cas");
+        let mut args = vec![
+            "plant",
+            "met-import",
+            "--cas",
+            cas.to_str().unwrap(),
+            "--balance",
+            bal.to_str().unwrap(),
+            "--sampler",
+            smp.to_str().unwrap(),
+            "--assay",
+            lab.to_str().unwrap(),
+        ];
+        if markdown {
+            args.extend(["--format", "markdown"]);
+        } else {
+            args.push("--json");
+        }
+        let (exit, out) = run_cli(&args);
+        assert_eq!(exit, 0, "{out}");
+        out
+    }
+
+    fn check(balance: &str, sampler: &str, assay: &str) -> Json {
+        let result = parse(run(balance, sampler, assay, false).as_bytes()).unwrap();
+        result
+            .get("payload")
+            .unwrap()
+            .get("composite_review")
+            .unwrap()
+            .clone()
+    }
+
+    fn months(review: &Json) -> &[Json] {
+        review.get("months").unwrap().as_array().unwrap()
+    }
+
+    #[test]
+    fn statement_parity_survives_a_different_assay_and_a_late_result() {
+        let out = run(BAL, SMP, LAB, false);
+        assert_eq!(out, run(BAL, SMP, LAB, false));
+        let parsed = parse(out.as_bytes()).unwrap();
+        let payload = parsed.get("payload").unwrap();
+        assert_eq!(months(payload).len(), 3);
+        for statement in months(payload) {
+            assert_eq!(
+                statement.get("state").unwrap().as_str(),
+                Some("state_i_reproduced")
+            );
+        }
+        let review = payload.get("composite_review").unwrap();
+        assert_eq!(review.get("review").unwrap().u64(), Some(1));
+        assert_eq!(review.get("held").unwrap().u64(), Some(1));
+        let rows = months(review);
+        assert_eq!(rows[0].get("status").unwrap().as_str(), Some("consistent"));
+        assert_eq!(rows[1].get("status").unwrap().as_str(), Some("review"));
+        let feb = rows[1].get("comparison").unwrap();
+        // 10,000 dry tonnes at 1.04% yield 104 t, versus 91 + 9 t out.
+        // 100 * 91 / 104 = 87.5%. The assay became available exactly at the cut.
+        assert_eq!(feb.get("recovery_pct").unwrap().as_str(), Some("175/2"));
+        assert_eq!(feb.get("matches_printed"), Some(&Json::Bool(false)));
+        assert_eq!(feb.get("unaccounted_t").unwrap().as_str(), Some("4"));
+        let feed = &feb.get("streams").unwrap().as_array().unwrap()[0];
+        assert_eq!(
+            feed.get("assay_minus_balance_t").unwrap().as_str(),
+            Some("4")
+        );
+        assert_eq!(feed.get("certificate").unwrap().as_str(), Some("Check-201"));
+        for key in ["balance_row", "sampler_row", "assay_row"] {
+            assert_eq!(feed.get(key).unwrap().u64(), Some(5));
+        }
+        assert_eq!(rows[2].get("comparison"), Some(&Json::Null));
+        assert!(!out.contains("Check-301"));
+        let md = run(BAL, SMP, LAB, true);
+        assert!(md.contains("2025-03 · CuT · close 2025-04-02T00:00:00Z"));
+        assert!(md.contains("87.5% (outside printed interval)"));
+        assert!(md.contains("| Feed | Feb-F | Check-201 | 5 / 5 / 5 | 100 | 104 | 4 |"));
+        assert!(md.contains("FMINE-REF-201") && md.contains("Mar-F"));
+    }
+
+    #[test]
+    fn compare_sampler_cuts_to_the_calendar_without_assuming_uptime() {
+        let sampler = |n| SMP.replace("Jan-head,1488,", &format!("Jan-head,{n},"));
+        for n in [1, 1489, u64::MAX] {
+            let report = check(BAL, &sampler(n), LAB);
+            let jan = &months(&report)[0];
+            assert_eq!(jan.get("comparison"), Some(&Json::Null));
+            assert_eq!(
+                jan.get("refusal").unwrap().get("code").unwrap().as_str(),
+                Some("FMINE-REF-102")
+            );
+        }
+        let report = check(BAL, &sampler(1400), LAB);
+        let jan = &months(&report)[0];
+        assert_eq!(jan.get("status").unwrap().as_str(), Some("review"));
+        assert!(
+            jan.get("next_check")
+                .unwrap()
+                .as_str()
+                .unwrap()
+                .contains("operating hours")
+        );
+        let c = jan.get("comparison").unwrap();
+        assert_eq!(c.get("recovery_pct").unwrap().as_str(), Some("91"));
+        let feed = &c.get("streams").unwrap().as_array().unwrap()[0];
+        assert_eq!(feed.get("increments").unwrap().u64(), Some(1400));
+        assert_eq!(feed.get("calendar_cuts").unwrap().u64(), Some(1488));
+    }
+
+    #[test]
+    fn missing_ambiguous_or_incompatible_sources_never_impute_a_grade() {
+        let duplicate = format!("{LAB}{}\n", LAB.lines().nth(1).unwrap());
+        for (balance, sampler, assay, code) in [
+            (
+                BAL.to_owned(),
+                SMP.replace(",Jan-F", ",other"),
+                LAB.to_owned(),
+                "201",
+            ),
+            (
+                BAL.to_owned(),
+                SMP.replace("Feed,Jan-head", "Tail,Jan-head"),
+                LAB.to_owned(),
+                "102",
+            ),
+            (
+                BAL.to_owned(),
+                SMP.to_owned(),
+                LAB.replace("101,CuT", "101,Au"),
+                "201",
+            ),
+            (BAL.to_owned(), SMP.to_owned(), duplicate, "507"),
+            (
+                BAL.to_owned(),
+                SMP.to_owned(),
+                LAB.replacen("1735689600000000000", "1735689600000000001", 1),
+                "102",
+            ),
+            (
+                BAL.to_owned(),
+                SMP.to_owned(),
+                LAB.replace("101,CuT,1.00", "101,CuT,0.001"),
+                "202",
+            ),
+            (
+                BAL.replace("Mass_Measured", "Unstated"),
+                SMP.to_owned(),
+                LAB.to_owned(),
+                "202",
+            ),
+            (
+                BAL.replace(",Jan-F", ","),
+                SMP.to_owned(),
+                LAB.to_owned(),
+                "201",
+            ),
+        ] {
+            let report = check(&balance, &sampler, &assay);
+            let jan = &months(&report)[0];
+            assert_eq!(jan.get("comparison"), Some(&Json::Null), "{jan:?}");
+            assert_eq!(
+                jan.get("refusal")
+                    .unwrap()
+                    .get("code")
+                    .unwrap()
+                    .as_str()
+                    .unwrap(),
+                format!("FMINE-REF-{code}")
+            );
+        }
+    }
+
+    #[test]
+    fn eight_quarters_replay_each_close_before_later_assays_and_corrections() {
+        use fmine_time::CivilDate;
+        use std::fmt::Write;
+        let start = |i: i32| {
+            CivilDate::new(2024 + i / 12, (i % 12 + 1) as u8, 1)
+                .unwrap()
+                .to_epoch_days()
+                * 86_400_000_000_000
+        };
+        let header = |s: &str| format!("{}\n", s.lines().next().unwrap());
+        let mut balance = header(BAL);
+        let mut samples = header(SMP);
+        let mut assays = header(LAB);
+        let mut later = String::new();
+        for i in 0..24 {
+            let (lo, hi) = (start(i), start(i + 1));
+            let cut = hi + 86_400_000_000_000;
+            let increments = (hi - lo) / 1_800_000_000_000;
+            let month = format!("{}-{:02}", 2024 + i / 12, i % 12 + 1);
+            for (role, dry, grade, metal) in [
+                ("Feed", 10000, "1", 100),
+                ("Concentrate", 1000, "9.1", 91),
+                ("Tail", 9000, "0.1", 9),
+            ] {
+                let id = format!("{month}-{role}");
+                writeln!(balance,"{month},{role},{dry},CuT,{grade},{metal},Measured,91.0,Mass_Measured,{lo},{hi},{hi},{cut},{id}").unwrap();
+                writeln!(
+                    samples,
+                    "S-{role},{role},L-{id},{increments},1800,{lo},{hi},{hi},{hi},{id}"
+                )
+                .unwrap();
+                let biased = role == "Feed" && i % 3 == 1;
+                let assay = if biased { "1.04" } else { grade };
+                if role != "Feed" || i % 3 != 2 {
+                    writeln!(
+                        assays,
+                        "{id},Lab,ICP,B,C-{id},CuT,{assay},0.005,{lo},{hi},{hi},{cut}"
+                    )
+                    .unwrap();
+                }
+                if role == "Feed" {
+                    writeln!(
+                        later,
+                        "{id},Lab,ICP,B,LATE-{id},CuT,1.2,0.005,{lo},{hi},{hi},{}",
+                        cut + 1
+                    )
+                    .unwrap();
+                }
+            }
+        }
+        let original = check(&balance, &samples, &assays);
+        let replay = check(&balance, &samples, &(assays + &later));
+        assert_eq!(original, replay);
+        assert_eq!(months(&replay).len(), 24);
+        assert_eq!(replay.get("held").unwrap().u64(), Some(8));
+        assert_eq!(replay.get("review").unwrap().u64(), Some(8));
+        for (i, row) in months(&replay).iter().enumerate() {
+            assert_eq!(
+                row.get("status").unwrap().as_str().unwrap(),
+                ["consistent", "review", "held"][i % 3]
+            );
+        }
+    }
+
+    #[test]
+    fn two_product_uses_its_own_formula_and_common_bias_can_hide_in_the_rate() {
+        let balance = BAL.replace("Mass_Measured", "Two_Product");
+        let review = check(&balance, SMP, LAB);
+        let feb = months(&review)[1].get("comparison").unwrap();
+        // 100 × 9.1 × (1.04 - .1) / (1.04 × (9.1 - .1)).
+        assert_eq!(feb.get("recovery_pct").unwrap().as_str(), Some("1645/18"));
+        let common = LAB
+            .replace("101,CuT,1.00", "101,CuT,1.05")
+            .replace("102,CuT,9.10", "102,CuT,9.555")
+            .replace("103,CuT,0.10", "103,CuT,0.105");
+        let report = check(BAL, SMP, &common);
+        let jan = &months(&report)[0];
+        let c = jan.get("comparison").unwrap();
+        assert_eq!(c.get("recovery_pct").unwrap().as_str(), Some("91"));
+        assert_eq!(c.get("unaccounted_t").unwrap().as_str(), Some("0"));
+        assert_eq!(jan.get("status").unwrap().as_str(), Some("review"));
+    }
+}
+
 #[test]
 fn shipment_settlements_reconcile_each_source_row_on_exact_dry_copper() {
     use fmine_core::hash::sha256;

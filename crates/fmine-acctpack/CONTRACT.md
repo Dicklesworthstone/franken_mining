@@ -13,7 +13,16 @@ reclaim date when the policy supplies a degradation card.
 - **Layer:** E
 - **Subsystem:** Bullion
 - **LOC budget:** 22,000 planned / 25,000 ceiling
-- **Allowed Module Families:** `[lib, heap, reclaim]`
+- **Allowed Module Families:** `[lib, heap, reclaim, composites]`
+
+DESIGN (bd-7ehc). `composites::Evidence` compares a monthly statement with its declared
+full-period composite assays on the same project dry tonnes. The cut is the latest availability
+of the three required statement rows. Only unique, visible, same-stream and same-window samples
+and same-species lab results qualify. A composite needs at least two cuts. Treat the declared
+interval as fixed. More cuts than fit the half-open period invalidate the comparison. Fewer
+prompt an operating-hours check. This is a conditional arithmetic check on supplied records.
+It does not establish laboratory independence, representativeness, inventory change or physical loss.
+Unresolved months retain the statement and a refusal. No result posts to the stock ledger.
 
 ## 2. Inputs
 

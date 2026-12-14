@@ -479,6 +479,15 @@ pii_class = "none"
 
 [[column]]
 dialect = "met_balance_month_v1"
+column = "COMPOSITE_SAMPLE_ID"
+unit = "none"
+basis = "none"
+support = "period_aggregate"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_balance_month_v1"
 column = "GRADE_PCT"
 unit = "wt_pct"
 basis = "dry"
@@ -585,6 +594,15 @@ description = "Head, tail and concentrate metallurgical sampler records (BD-336)
 [[column]]
 dialect = "met_sampler_record_v1"
 column = "SAMPLER_ID"
+unit = "none"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_sampler_record_v1"
+column = "SAMPLE_ID"
 unit = "none"
 basis = "none"
 support = "plant_lot"

@@ -618,6 +618,9 @@ local test authority is an independent time witness. Its input fingerprints perm
 - `omf` (OMF 2 reader, block proportions, pit/shell/schedule/design adapters), `minelib_report`, `source`, `numfmt`, `numtok`, `styles`, `zip_inflate`.
 - `lab_certificate::{CertificateOriginal, IngestedCertificate, CertificateError, ingest_certificate, verify_certificate}`
 - `met_balance::{RecoveryLedFamily, PersonalColumnPolicy, VerifiedImportRow, RecoveryLedImportFile, printed_decimal_precision, import_recovery_led_csv, import_recovery_led_csv_from_workspace}` (`BD-336` / `bd-chwo`)
+- DESIGN (bd-7ehc). `met_balance::import_one` reads a bounded regular file and refuses rejected
+  rows. `check_composite_basis` checks the registered dry grade units and sample supports before
+  matching balance `COMPOSITE_SAMPLE_ID` to sampler and assay `SAMPLE_ID`. No link is inferred.
 
 ## 12. Proof obligations
 ### Proof obligations and controls (`PO-*`)

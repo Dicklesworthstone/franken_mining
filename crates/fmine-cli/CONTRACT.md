@@ -31,6 +31,21 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
 - DESIGN (BD-336 / bd-chwo, plan §17.5, §32.1, §34.4). `plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv>] [--feed-tag <csv>] [--strip-personal]`
   quarantines recovery-led metallurgical balance, sampler, laboratory assay, concentrate shipment, and ore feed-tag CSV exports into `FMT-CAS-1` (`CasStore`, root-last) against `registries/io_dialects.toml`, `units.toml`, and `crs.toml`, then evaluates exact-rational monthly recovery parity (`mass_measured` vs `two_product` on exact half-ULP printed rounding intervals, plus separate check-in/check-out MCF). Unregistered columns refuse (`FMINE-REF-107`); personal columns refuse by default (`FMINE-REF-303`, Zambia DPA s.70 `E514`) and are excluded before record construction only under `--strip-personal`; quarantined rows refuse (`FMINE-REF-208`). Parity states (i/ii/iii/iv) are data with exit 0; parity with a biased site statement is never physical truth (`MET_IMPORT_PARITY_NO_CLAIM`, all `INV-002` authority flags `false`).
 
+- DESIGN (bd-7ehc). In `plant met-import`, `COMPOSITE_SAMPLE_ID` on the balance requests a
+  separate `composite_review` for each period and species. Supply one site and circuit at 100%
+  project basis. This identifier declares one representative full-period sample per measured
+  stream, matched to `SAMPLE_ID` in the sampler and assay files. See `tests/plant/composite_*.csv`.
+  Require identical physical intervals, collection at or after period end, a unique available
+  sampler and same-species assay at the last required statement row's availability, and a
+  quantifiable assay. Missing or conflicting support holds the comparison with a typed refusal
+  and null result. A held month is a finding in a successful report. The submitted snapshot's
+  timestamps are declarations, without independent proof of historical completeness.
+  Signed stream differences are composite minus statement metal in metric tonnes. Residuals
+  are feed less concentrate and tail before inventory changes. Any difference prompts review,
+  even if it cancels in recovery. `table_digest` remains specific to the original parity table.
+  Source hashes and row numbers identify the inputs to this conditional comparison. The review
+  is null for legacy exports without the optional balance column.
+
 - DESIGN (bd-bud6, NS-10). To check stockpile evidence, append one `[[stockpile]]` followed by
   `[[reading]]` rows to the stock worksheet or to a production v2 worksheet with
   `supply_basis = "NS-10"`. The example in `crates/xtask/tests/forecast_plant_outcome.rs`

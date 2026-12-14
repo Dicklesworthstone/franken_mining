@@ -27,6 +27,30 @@ can assess forecasts against later outcomes. Each example below runs on checked-
 [blend planning](docs/cli/WORKED_EXAMPLES.md#bound-a-recovery-decision-with-untested-ore), and
 [forecast assessment](docs/cli/WORKED_EXAMPLES.md#assess-a-frozen-forecast-cohort).
 
+### Can the plant reproduce recovery from the lab records available at close?
+
+**FACT (synthetic example).** A controller and a metallurgist can compare three monthly statements
+with the sampler log and laboratory certificates. Run this from the repository root.
+
+```sh
+fmine plant met-import --cas runs/composite-review \
+  --balance tests/plant/composite_balance.csv \
+  --sampler tests/plant/composite_sampler.csv \
+  --assay tests/plant/composite_assay.csv --format markdown
+```
+
+All three statements reproduce 91% using their own figures. January's assays agree. In February,
+[certificate Check-201](tests/plant/composite_assay.csv#L5) gives 1.04% copper in
+[10,000 dry tonnes of feed](tests/plant/composite_balance.csv#L5). That puts 104 tonnes of copper
+in the feed against 91 in concentrate and 9 in tailings. Recovery becomes 87.5% at those weights.
+The four-tonne difference calls for a check of the certificate, adjustments and inventory before
+anyone attributes a loss. March's [feed assay](tests/plant/composite_assay.csv#L8) arrived two
+days after close. The comparison stays on hold. Use `--json` in place of `--format markdown`
+for the source hashes, exact amounts and per-month findings. This exercise assumes one circuit at
+100% project ownership. It provides no evidence of savings or performance at an operating mine.
+
+### Delivery status
+
 **FACT.** M0 public assurance remains open. The separate ultimate-pit gate records an exact match on
 11 MineLib instances in a local run. Operating-site validation remains open.
 The [delivery record](docs/delivery/README.md) lists the evidence and outstanding site tests by milestone.
