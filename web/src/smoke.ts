@@ -141,25 +141,30 @@ try {
   await page.locator("#outcome").fill("-2");
   assert.doesNotMatch(await page.locator("#score").innerText(), /Score/);
   assert.equal(await page.locator("#print-score").textContent(), "");
-  if (process.env.OUT_DIR) {
+  // Exercise the browser download even when smoke runs against a deployment
+  // without a local build. An ordinary fetch can miss edge-injected scripts.
+  {
     const [download] = await Promise.all([
       page.waitForEvent("download", { timeout: 5000 }),
       page.getByRole("link", { name: "Save offline copy" }).click(),
     ]);
-    const file = resolve(process.env.OUT_DIR, "mine-review.html");
     assert.equal(download.suggestedFilename(), "FrankenMining-review.html");
-    assert(readFileSync(await download.path()).equals(readFileSync(file)), "Download differs from the tested build");
+    const bytes = readFileSync(await download.path());
+    const file = process.env.OUT_DIR && resolve(process.env.OUT_DIR, "mine-review.html");
+    if (file) assert(bytes.equals(readFileSync(file)), "Download differs from the tested build");
     const offline = watch(await browser.newPage({ userAgent }));
     const requests: string[] = [];
     offline.on("request", (req) => { if (req.url().startsWith("http")) requests.push(req.url()); });
     await offline.context().setOffline(true);
-    await offline.goto(Bun.pathToFileURL(file).href);
+    if (file) await offline.goto(Bun.pathToFileURL(file).href);
+    else await offline.setContent(bytes.toString("utf8"));
+    assert.equal(await offline.locator("script[src]").count(), 0, "Offline copy contains an external script");
     await offline.locator(".review.interactive").waitFor({ timeout: 5000 });
     await offline.getByRole("slider", { name: "Recovery target" }).press("End");
     assert.match(await offline.locator("#pocket").innerText(), /Every blend misses the 95%/);
     await offline.locator("#outcome").fill("0");
     assert.match(await offline.locator("#score").innerText(), /Outside.*2263\.752433/);
-    if (process.env.FM_REVIEW_CORPUS === "1") await originals(offline);
+    if (file && process.env.FM_REVIEW_CORPUS === "1") await originals(offline);
     assert.deepEqual(requests, []);
     await offline.close();
   }

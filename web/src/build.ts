@@ -199,10 +199,22 @@ emit(
     .join("")}</urlset>`,
 );
 emit("robots.txt", `User-agent: *\nAllow: /\nSitemap: ${origin}/sitemap.xml\n`);
-// Read by hosts that take a headers file; everything under these paths has a hash in its name.
+// Cloudflare canonicalizes .html to the extensionless path. Serve the offline copy
+// as an attachment so HTML optimizations cannot inject scripts into its bytes.
 emit(
   "_headers",
-  "/assets/*\n  Cache-Control: public, max-age=31536000, immutable\n/assets/*.wasm\n  Content-Type: application/wasm\n/fonts/*\n  Cache-Control: public, max-age=31536000, immutable\n",
+  `/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+/assets/*.wasm
+  Content-Type: application/wasm
+/fonts/*
+  Cache-Control: public, max-age=31536000, immutable
+/mine-review
+  Content-Type: application/octet-stream
+  Content-Disposition: attachment; filename="FrankenMining-review.html"
+  Cache-Control: no-transform, max-age=0, must-revalidate
+  X-Content-Type-Options: nosniff
+`,
 );
 console.log(
   `Built plan ${version}: ${entries.length} reader entries, ${definitions.size} linked identifiers, ${bytes.length} Markdown bytes.`,
