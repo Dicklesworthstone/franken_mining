@@ -2006,8 +2006,12 @@ DESIGN (BD-225/BD-047, plan §22): decision `record` optionally accepts the comp
 `--forecast-journal`, `--forecast-head`, and `--forecast-cohorts`. It verifies the source journal's current
 pinned head and retains the cell, prefix, complete frozen cohorts and member identities in opt-in decision
 operation v4. A shared forecast lock remains held through append. Prefix clock upper < decision clock
-lower and decision clock upper < every member deadline/plant start are enforced on admission and replay;
-any recorded member outcome prevents admission. Legacy v1/v2/v3 decision encodings remain unchanged.
+lower and decision clock upper < every member deadline and plant or report-assumption physical start
+are enforced on admission. Any recorded member outcome prevents admission. Legacy v1/v2/v3 decision
+encodings remain unchanged. DESIGN (bd-2u9x.2). Both pinned comparison and assessment recheck the
+original decision clock against the reconstructed cutoff. Older v4 report cohorts can retain the exact
+earliest period end only if the decision strictly preceded the earliest physical start. Plain single-journal
+inspection shows the retained declaration and cannot independently check a forecast period.
 `decide journal assess` is read-only and requires both current heads, a decision ID and saved assessment
 digests. It reconstructs the retained prefix, verifies its ancestry and identities, then retrieves only
 persisted digest-bound reports for the original cohorts. Every committed cohort remains visible, including
@@ -2024,6 +2028,7 @@ original prefix before later outcomes enter replay. A missing or different prefi
 comparison. An empty history with the `fmine.decision/v1:` cell prefix cannot serve as a
 forecast journal. Unlinked decisions remain visible, with eligibility unknown. Within a choice, a
 member of two cohorts counts once. Registrations unused by any recorded choice have zero uses.
+Each registration shows its exclusive decision cutoff `prospective_until_ns` alongside `outcome_due_ns`.
 An explicit missing event differs from no event. Restatements keep the first publication digest
 and its availability and recording instants. Times are signed Unix nanoseconds encoded as strings.
 The view omits names, rationale, source paths, raw outcomes and scores. These local pins cannot

@@ -10,7 +10,7 @@ use fmine_core::ObjectId;
 
 use super::{
     Digest32, Entry, Journal, Refusal, RefusalCode, Replay, absent, apply, digest_is_bound,
-    invalid, late, persisted_report, replay, version_counts,
+    invalid, late, persisted_report, proof::registration_deadline, replay, version_counts,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -18,7 +18,7 @@ pub(crate) struct CohortReference {
     pub name: String,
     pub digest: Digest32,
     pub frozen_at_ns: i64,
-    /// The earliest frozen outcome deadline, or the start of an admitted plant support.
+    /// DESIGN. Earliest outcome deadline or physical start across the frozen cohort.
     pub prospective_until_ns: i64,
     pub members: Vec<ObjectId>,
 }
@@ -74,10 +74,8 @@ fn references(state: &Replay, names: &[String]) -> Result<Vec<CohortReference>, 
                         "decision forecast commitments must precede every recorded member outcome",
                     ));
                 }
-                prospective_until_ns = prospective_until_ns.min(forecast.freeze_time_ns);
-                if let Some(start) = state.plant_registration_starts.get(member) {
-                    prospective_until_ns = prospective_until_ns.min(*start);
-                }
+                prospective_until_ns =
+                    prospective_until_ns.min(registration_deadline(state, forecast));
             }
             Ok(CohortReference {
                 name,
@@ -115,14 +113,17 @@ pub(crate) fn admit(
 
 /// DESIGN (bd-2u9x.1). Verify each decision at its own prefix, before later outcomes
 /// enter the replay. Decisions can share a prefix or refer to prefixes out of order.
-fn verified_replay(journal: &Journal, mut checks: Vec<&Commitments>) -> Result<Replay, Refusal> {
-    checks.sort_by_key(|c| c.sequence);
+fn verified_replay(
+    journal: &Journal,
+    mut checks: Vec<(&Commitments, i64)>,
+) -> Result<Replay, Refusal> {
+    checks.sort_by_key(|(c, _)| c.sequence);
     let mut state = Replay {
         lane: "supplied".into(),
         ..Replay::default()
     };
     let mut next = 1;
-    for commitments in checks {
+    for (commitments, decision_latest_ns) in checks {
         let position = usize::try_from(commitments.sequence)
             .map_err(|_| invalid("decision forecast prefix sequence exceeds capacity"))?;
         let prefix = journal
@@ -147,7 +148,29 @@ fn verified_replay(journal: &Journal, mut checks: Vec<&Commitments>) -> Result<R
             .iter()
             .map(|c| c.name.clone())
             .collect::<Vec<_>>();
-        if references(&state, &names)? != commitments.cohorts {
+        let mut verified = references(&state, &names)?;
+        for (actual, stored) in verified.iter_mut().zip(&commitments.cohorts) {
+            if decision_latest_ns >= actual.prospective_until_ns {
+                return Err(late(
+                    "decision clock reaches a frozen member's prospective cutoff",
+                ));
+            }
+            // DESIGN (bd-2u9x.2). Earlier v4 writers retained the earliest period end
+            // for report-only cohorts. Accept that exact encoding only after checking
+            // the original decision against the independently replayed physical start.
+            if actual.prospective_until_ns != stored.prospective_until_ns
+                && actual
+                    .members
+                    .iter()
+                    .filter_map(|id| state.assumption_admissions.get(id))
+                    .map(|a| a.end)
+                    .min()
+                    == Some(stored.prospective_until_ns)
+            {
+                actual.prospective_until_ns = stored.prospective_until_ns;
+            }
+        }
+        if verified != commitments.cohorts {
             return Err(integrity(
                 "decision forecast cohorts differ from their retained identities or complete membership",
             ));
@@ -168,6 +191,7 @@ pub(crate) struct Publication {
 pub(crate) struct Registration {
     pub id: ObjectId,
     pub registered_ns: i64,
+    pub prospective_until_ns: i64,
     pub due_ns: i64,
     pub first_published: Option<Publication>,
     pub last_event: Option<Digest32>,
@@ -176,7 +200,7 @@ pub(crate) struct Registration {
 
 pub(crate) fn registrations(
     journal: &Journal,
-    checks: Vec<&Commitments>,
+    checks: Vec<(&Commitments, i64)>,
 ) -> Result<Vec<Registration>, Refusal> {
     let state = verified_replay(journal, checks)?;
     state
@@ -200,6 +224,7 @@ pub(crate) fn registrations(
             Ok(Registration {
                 id,
                 registered_ns: forecast.registered_ns,
+                prospective_until_ns: registration_deadline(&state, forecast),
                 due_ns: forecast.freeze_time_ns,
                 first_published: first.map(|event| Publication {
                     digest: event.digest,
@@ -218,13 +243,14 @@ pub(crate) fn assessments(
     path: &Path,
     head: Digest32,
     commitments: &Commitments,
+    decision_latest_ns: i64,
     selected: &[Digest32],
 ) -> Result<(Vec<SavedAssessment>, String), Refusal> {
     if selected.is_empty() || selected.len() > 64 {
         return Err(invalid("select one through 64 saved forecast assessments"));
     }
     let journal = Journal::open_read(path, Some(head))?;
-    let mut state = verified_replay(&journal, vec![commitments])?;
+    let mut state = verified_replay(&journal, vec![(commitments, decision_latest_ns)])?;
     let cohort_ids: BTreeSet<_> = commitments.cohorts.iter().map(|c| c.digest).collect();
     let mut seen = BTreeSet::new();
     let mut reports = Vec::new();

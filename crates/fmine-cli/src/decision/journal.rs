@@ -861,6 +861,7 @@ pub fn execute_with_clock(command: &Command, root: &Path, clock: &dyn WallClock)
                     &journal,
                     snapshot,
                     record.chain_head()?,
+                    record.time_bounds(journal.header())?.1,
                     &root.join(forecast_journal),
                     *forecast_head,
                     assessments,

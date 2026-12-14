@@ -148,7 +148,7 @@ impl ForecastLinks {
         {
             return Err(Refusal::new(
                 RefusalCode::LateRegistration206,
-                "decision forecast commitments must precede the decision's earliest possible time, and its latest possible time must precede every outcome deadline and plant support start",
+                "decision forecast commitments must precede the decision's earliest possible time, and its latest possible time must precede every outcome deadline and physical support start",
             ));
         }
         Ok(())
@@ -312,11 +312,7 @@ pub(super) fn coverage(
     {
         return Err(integrity("expected forecasts, found a decision journal"));
     }
-    let checks = snapshots
-        .iter()
-        .filter_map(|s| s.forecasts.as_ref().map(|f| &f.commitments))
-        .collect();
-    let registrations = decisions::registrations(&forecasts, checks)?;
+    let mut checks = Vec::new();
     let mut usage = BTreeMap::<ObjectId, usize>::new();
     let mut unlinked = 0;
     let mut choices = Vec::new();
@@ -330,6 +326,7 @@ pub(super) fn coverage(
         let mut members = BTreeSet::new();
         let (status, prefix) = if let Some(links) = &snapshot.forecasts {
             let c = &links.commitments;
+            checks.push((c, upper));
             let mut cohorts = Vec::new();
             for cohort in &c.cohorts {
                 members.extend(cohort.members.iter().copied());
@@ -371,15 +368,16 @@ pub(super) fn coverage(
     let mut rows = Vec::new();
     let mut unused = 0;
     markdown.push_str(
-        "\n| Forecast | Decisions | Latest event | First publication digest |\n|---|---|---|---|\n",
+        "\n| Forecast | Decisions | Decision before (Unix ns) | Latest event | First publication digest |\n|---|---|---|---|---|\n",
     );
-    for r in registrations {
+    for r in decisions::registrations(&forecasts, checks)? {
         let n = usage.remove(&r.id).unwrap_or_default();
         unused += usize::from(n == 0);
         let _ = writeln!(
             markdown,
-            "| `{}` | {n} | {} | {} |",
+            "| `{}` | {n} | {} | {} | {} |",
             r.id,
+            r.prospective_until_ns,
             r.status,
             r.first_published
                 .as_ref()
@@ -398,8 +396,8 @@ pub(super) fn coverage(
             .last_event
             .map_or_else(|| "null".to_owned(), |d| js(&d.to_hex()));
         rows.push(format!(
-            r#"{{"forecast_id":"{}","n_decisions":{n},"registered_ns":"{}","outcome_due_ns":"{}","latest_event":"{}","latest_event_digest":{last},"first_published":{first}}}"#,
-            r.id, r.registered_ns, r.due_ns, r.status
+            r#"{{"forecast_id":"{}","n_decisions":{n},"registered_ns":"{}","prospective_until_ns":"{}","outcome_due_ns":"{}","latest_event":"{}","latest_event_digest":{last},"first_published":{first}}}"#,
+            r.id, r.registered_ns, r.prospective_until_ns, r.due_ns, r.status
         ));
     }
     if !usage.is_empty() {
@@ -434,14 +432,20 @@ pub(super) fn review(
     journal: &Journal,
     snapshot: &Snapshot,
     decision_record_head: Digest32,
+    decision_latest_ns: i64,
     forecast_path: &Path,
     forecast_head: Digest32,
     selected: &[Digest32],
 ) -> Result<Envelope, Refusal> {
     let links = snapshot.forecasts.as_ref().ok_or_else(|| invalid(
         "this decision has no prospectively committed forecasts; links cannot be attached after recording"))?;
-    let (assessments, table) =
-        decisions::assessments(forecast_path, forecast_head, &links.commitments, selected)?;
+    let (assessments, table) = decisions::assessments(
+        forecast_path,
+        forecast_head,
+        &links.commitments,
+        decision_latest_ns,
+        selected,
+    )?;
     let mut rows = Vec::new();
     let mut missing = 0;
     let mut markdown = format!(

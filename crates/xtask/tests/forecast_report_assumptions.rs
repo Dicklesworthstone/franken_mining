@@ -10,10 +10,11 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use fmine_calib::record::{parse_hex32, parse_utc};
 use fmine_claim::forecast_journal::{Entry, Record, validate_chain};
+use fmine_cli::decision_journal::{self, Choice, Command as Decision, ForecastSelection};
 use fmine_cli::forecast_journal::{Command, execute_with_clock};
 use fmine_cli::{CliCommand, Envelope, parse_args};
 use fmine_core::{Digest32, hash::sha256};
-use fmine_io::forecast::Journal;
+use fmine_io::forecast::{Journal, encode_hex_field};
 use fmine_runtime::{ClockError, WallClock};
 
 const RULE: &str = "technical-report-assumptions/v1";
@@ -558,6 +559,133 @@ fn write_rechained(path: &Path, records: &mut [Record]) -> Digest32 {
         .collect();
     fs::write(path, bytes).expect("write rechained negative fixture");
     previous
+}
+
+#[test]
+fn decision_links_must_precede_report_support_even_on_legacy_replay() {
+    let mut f = Fixture::new(0);
+    f.registered();
+    let journal = f.root.join("decisions.journal");
+    let init = Decision::Init {
+        journal: journal.clone(),
+        cell_id: "synthetic".into(),
+        clock_skew_ns: 10,
+    };
+    let created = decision_journal::execute_with_clock(&init, &f.root, &FixedClock(ns(FREEZE)));
+    let record = Decision::Record {
+        journal: journal.clone(),
+        expected_head: digest(&created.payload_json, "head"),
+        model: f.write(include_str!("../../../tests/decisions/expansion.toml")),
+        expected_card_sha256: None,
+        decision_id: "expand".into(),
+        choice: Choice::ActNow("build".into()),
+        rationale: "Compare the frozen cost range".into(),
+        code_revision: "a".repeat(40),
+        forecasts: Some(ForecastSelection {
+            journal: f.path.clone(),
+            head: f.head,
+            cohorts: vec!["assumptions".into()],
+        }),
+    };
+    let bytes = || {
+        (
+            fs::read(&journal).expect("choices"),
+            fs::read(&f.path).expect("forecasts"),
+        )
+    };
+    let before = bytes();
+    for at in [ns(START) - 10, ns(START) + SECOND] {
+        refused(
+            &decision_journal::execute_with_clock(&record, &f.root, &FixedClock(at)),
+            "FMINE-REF-206",
+        );
+        assert_eq!(bytes(), before);
+    }
+    let timely = ns(START) - 11;
+    let saved = decision_journal::execute_with_clock(&record, &f.root, &FixedClock(timely));
+    assert_eq!(saved.exit_code, 0, "{saved:?}");
+    let pin = digest(&saved.payload_json, "head");
+    let records = Journal::open_read(&journal, Some(pin))
+        .expect("linked choice")
+        .records()
+        .to_vec();
+    f.ok(f.resolve("range"), ns(RESOLVE));
+    let result = f.ok(
+        Command::Assess {
+            journal: f.path.clone(),
+            head: f.head,
+            cohort: "assumptions".into(),
+            as_of: CUT.into(),
+            selector: "first-published".into(),
+            expected_digest: None,
+        },
+        ns(CUT),
+    );
+    let score = digest(assessment(&result), "digest");
+    let review = |path: &Path, head, error: Option<&str>| {
+        for command in [
+            Decision::ForecastCoverage {
+                journal: path.into(),
+                head,
+                forecast_journal: f.path.clone(),
+                forecast_head: f.head,
+            },
+            Decision::Assess {
+                journal: path.into(),
+                head,
+                decision_id: "expand".into(),
+                forecast_journal: f.path.clone(),
+                forecast_head: f.head,
+                assessments: vec![score],
+            },
+        ] {
+            let read = decision_journal::execute_with_clock(&command, &f.root, &FixedClock(0));
+            if let Some(code) = error {
+                refused(&read, code);
+                assert_eq!(read.payload_json, "null");
+            } else {
+                assert_eq!(read.exit_code, 0, "{read:?}");
+                if matches!(command, Decision::ForecastCoverage { .. }) {
+                    assert_eq!(
+                        string_field(&read.payload_json, "prospective_until_ns"),
+                        ns(START).to_string()
+                    );
+                    assert_eq!(
+                        string_field(&read.payload_json, "outcome_due_ns"),
+                        ns(END).to_string()
+                    );
+                    assert!(!read.payload_json.contains("Technical.pdf"));
+                    assert!(
+                        read.rendered_markdown
+                            .expect("table")
+                            .contains(&ns(START).to_string())
+                    );
+                } else {
+                    assert!(read.payload_json.contains(&score.to_hex()));
+                }
+            }
+        }
+    };
+    review(&journal, pin, None);
+
+    // DESIGN. Reproduce the original v4 encoding with a valid chain. Only the
+    // exact historic end is admissible, and only for a strictly timely choice.
+    for (cutoff, at, error) in [
+        (ns(END), timely, None),
+        (ns(END), timely + 1, Some("FMINE-REF-206")),
+        (ns(END) - 1, timely, Some("FMINE-REF-505")),
+    ] {
+        let mut legacy = records.clone();
+        let Entry::Operation(op) = &mut legacy[1].entry else {
+            panic!("decision operation")
+        };
+        let field = |t| encode_hex_field(format!("prospective_until_ns = \"{t}\"").as_bytes());
+        assert!(op.contains(&field(ns(START))));
+        *op = op.replacen(&field(ns(START)), &field(cutoff), 1);
+        legacy[1].observed_ns = at;
+        let path = f.root.join(format!("legacy-{at}-{cutoff}.journal"));
+        review(&path, write_rechained(&path, &mut legacy), error);
+    }
 }
 
 #[test]

@@ -39,7 +39,7 @@ fn strictly_before(upper_seconds: i64, boundary_ns: i64, boundary: &str) -> Resu
     Ok(())
 }
 
-fn registration_deadline(state: &Replay, forecast: &FrozenForecast) -> i64 {
+pub(super) fn registration_deadline(state: &Replay, forecast: &FrozenForecast) -> i64 {
     // A bounded host-clock admission cannot establish external existence before physical start.
     // Plant forecasts (including inherited corrections) and report assumptions retain that
     // earlier boundary separately from the end at which their outcomes can become available.
