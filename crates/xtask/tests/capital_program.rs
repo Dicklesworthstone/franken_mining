@@ -34,6 +34,11 @@ fn oracle() -> Command {
 #[test]
 fn capital_program_matches_independent_fraction_enumeration() {
     let output = oracle().output().expect("execute capital program oracle");
+    for line in String::from_utf8_lossy(&output.stdout).lines() {
+        if line.starts_with("bd-uzcq ") {
+            println!("{line}");
+        }
+    }
     assert!(
         output.status.success(),
         "{}\n{}",

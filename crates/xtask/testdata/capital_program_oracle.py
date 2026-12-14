@@ -16,10 +16,13 @@ from fractions import Fraction
 import hashlib
 import itertools
 import json
+import os
 from pathlib import Path
 import struct
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 
 
@@ -239,6 +242,14 @@ def weighted_tail_loss(payoffs, weights, mass):
     raise AssertionError("fixture weights do not cover the requested tail")
 
 
+def threshold_lp(payoffs, weights, mass):
+    # DESIGN (bd-uzcq). For a fixed free threshold t the LP's cheapest excess
+    # variables are max(loss - t, 0). Its piecewise-linear minimum is attained
+    # at a loss breakpoint, including when every loss is negative. No sorting.
+    return min(t + sum(weights[s] * max(-v - t, 0) for s, v in payoffs.items()) / mass
+               for t in (-v for v in payoffs.values()))
+
+
 def quantile(payoffs, weights, probability):
     cumulative = Fraction(0)
     for state in sorted(payoffs, key=lambda state: (payoffs[state], state)):
@@ -395,6 +406,92 @@ def enumerate_expected(spec):
 
 
 class CapitalProgramScenarios(unittest.TestCase):
+    def test_twenty_candidate_joint_certificate(self):
+        states = [("ordinary", "7/10"), ("delay", "2/10"), ("shock", "1/10")]
+        weights = {s: Fraction(w) for s, w in states}
+        for mass, expected in ((Fraction(1, 5), 20), (Fraction(1, 10), 30)):
+            example = dict(zip(weights, (0, -10, -30), strict=True))
+            self.assertEqual(threshold_lp(example, weights, mass), expected)
+            self.assertEqual(weighted_tail_loss(example, weights, mass), expected)
+        values = {f"c{i:02}": [1, 1, 1] for i in range(20)}
+        values.update(c16=[100, -20, -50], c17=[0]*3, c18=[0]*3, c19=[40, -10, -30])
+        spec = with_schedule(
+            specification(values, states=states, budget="3", cap="20", tail="1/5",
+                          groups={"c00": "royalty", "c01": "royalty"},
+                          requires=[("c19", "c18"), ("c18", "c17")]),
+            ["50"]*3, {}, {"first": {"c02": ["0", "0", "-31"]}},
+            periods=[("first", "2030-01-01/2030-06-30", "20")],
+        )
+        # FACT. The synthetic budget admits at most three unit costs. Every
+        # subset containing c02 loses 31 against 30 of headroom in shock.
+        failed, scored = {}, {}
+        for mask in range(1 << 20):
+            if mask.bit_count() > 3:
+                reason = "budget"
+            elif (mask & (1 << 19) and not mask & (1 << 18)) or (mask & (1 << 18) and not mask & (1 << 17)):
+                reason = "prerequisite"
+            elif mask & 3 == 3:
+                reason = "exclusion"
+            elif mask & 4:
+                reason = "funding"
+            else:
+                rows = [row for i, row in enumerate(values.values()) if mask & (1 << i)]
+                outcomes = {s: sum(r[i] for r in rows) for i, s in enumerate(weights)}
+                mean = sum(weights[s] * x for s, x in outcomes.items())
+                risk = threshold_lp(outcomes, weights, Fraction(1, 5))
+                self.assertEqual(risk, weighted_tail_loss(outcomes, weights, Fraction(1, 5)), mask)
+                scored[mask] = mean, risk
+                if risk <= 20:
+                    continue
+                reason = "tail_loss"
+            if reason not in failed:
+                failed[reason] = {"count": 0, "first_mask": mask}
+            failed[reason]["count"] += 1
+        feasible = {m: pair for m, pair in scored.items() if pair[1] <= 20}
+        self.assertEqual(len(feasible), 699)
+        self.assertEqual(feasible[0xe0000], (23, 20))
+        text = 'report = "compact"\n' + model(spec, reverse=True)
+        self.assertEqual(hashlib.sha256(text.encode()).hexdigest(),
+                         "4f58f5abf5e4217edd267d674701be30b0b70a55898e564226d0b311a4562cd9")
+        root = fixture(text)
+        start = time.monotonic()
+        with (root / "answer.json").open("xb") as output:
+            with subprocess.Popen([str(BINARY), "decide", "program", FILE, "--workspace", str(root)],
+                                  stdout=output) as proc:
+                _, status, usage = os.wait4(proc.pid, 0)
+                proc.returncode = os.waitstatus_to_exitcode(status)
+        elapsed = time.monotonic() - start
+        result = json.loads((root / "answer.json").read_bytes())
+        self.assertEqual((proc.returncode, result["exit_code"], result["refusal"]), (0, 0, None), result)
+        payload = result["payload"]
+        self.assertEqual(payload["source"]["sha256"], hashlib.sha256(text.encode()).hexdigest())
+        report = payload["program"]
+        s = report["summary"]
+        self.assertEqual(report["claim"]["value"], s)
+        self.assertEqual(report["claim"]["value_tag"], "capital-compact/v1:" + report["digest"])
+        self.assertEqual((s["subsets"], s["feasible"], s["first_failures"]), (1 << 20, 699, failed))
+        self.assertEqual(s["winner"]["selected"], ["c17", "c18", "c19"])
+        for key, population, objective in (
+            ("winner", feasible, lambda pair: pair[0]),
+            ("before_limit", scored, lambda pair: pair[0]),
+            ("minimum_loss", scored, lambda pair: -pair[1]),
+        ):
+            best = max(map(objective, population.values()))
+            masks = [m for m, pair in population.items() if objective(pair) == best]
+            w = s[key]
+            bits = int.from_bytes(bytes.fromhex(w["tied_offsets_lsb0_hex"]), "little") << w["mask"]
+            mismatch = bits ^ sum(1 << m for m in masks)
+            self.assertFalse(mismatch, f"{key} first differing mask {(mismatch & -mismatch).bit_length()-1}")
+            self.assertEqual((w["mask"], w["ties"]), (min(masks), len(masks)))
+            self.assertEqual((Fraction(w["mean"]), Fraction(w["tail_loss"])), population[w["mask"]])
+        print("bd-uzcq", json.dumps(dict(source=payload["source"]["sha256"], digest=report["digest"],
+              subsets=s["subsets"], pruned=0, scored=len(scored), feasible=len(feasible),
+              seconds=elapsed, peak_rss_bytes=usage.ru_maxrss * (1 if sys.platform == "darwin" else 1024),
+              exit=proc.returncode, refusal=result["refusal"], lp=str(scored[0xe0000][1]),
+              sorted_tail=s["winner"]["tail_loss"], risk_residual=str(Fraction(s["winner"]["tail_loss"]) - 20),
+              mean_residual=str(Fraction(s["winner"]["mean"]) - 23),
+              first_difference=None)), flush=True)
+
     def envelope(self, root):
         output = subprocess.run(
             [str(BINARY), "decide", "program", FILE, "--workspace", str(root)],
@@ -871,7 +968,16 @@ class CapitalProgramScenarios(unittest.TestCase):
                              states=[("low", "1/4"), ("high", "3/4")], tail="1/2",
                              groups={"c1": "same-interest", "c2": "same-interest"},
                              requires=[("c0", "c8")], budget="3", cap="-5")
-        for spec in (wide, gb30(True), scheduled_example(), funded_example(), equity_example()):
+        # DESIGN. The acquired NAV already contains this stream. Both declare the same interest.
+        mixed = with_equity(
+            specification({"sustaining": [3, 3], "growth": [-2, 8], "exploration": [-4, 12],
+                           "junior": [1, 5], "earn_in": [-2, 8], "acquisition": [20, 28],
+                           "stream": [9, 11], "buyback": [-5, -5], "issue": [10, 10]},
+                          groups={"acquisition": "royalty", "stream": "royalty"},
+                          requires=[("earn_in", "junior")], budget="4"),
+            [1000, 1100], {"buyback": [-1, -1], "issue": [2, 2]},
+        )
+        for spec in (wide, mixed, gb30(True), scheduled_example(), funded_example(), equity_example()):
             choices, _, before, winners, _ = enumerate_expected(spec)
             names = sorted(spec["payoffs"])
             feasible = [key for key, row in choices.items() if not row["reasons"] and not row["risk_rejected"]]
@@ -904,8 +1010,13 @@ class CapitalProgramScenarios(unittest.TestCase):
                     self.assertEqual(Fraction(actual["mean"]), objective["mean"])
                     self.assertEqual(Fraction(actual["tail_loss"]), objective["tail_loss"])
                     self.assertEqual({state: Fraction(v) for state, v in actual["outcomes"]}, objective["values"])
+                    if spec is mixed:
+                        self.assertIn("acquisition", selected)
+                        self.assertNotIn("stream", selected)
+                        self.assertEqual(s["unit"], "USD/actual share")
         self.refused('report = "compact"\n' + model(specification({f"c{i}": [i, i] for i in range(21)})))
         self.refused('report = "unknown"\n' + model(wide))
+        self.refused('report = "compact"\n' + model(wide) + block("state", {"id": "low", "weight": "1/4"}))
 
     def test_bounded_eight_candidate_and_256_state_domains_are_explicit(self):
         self.program(specification({f"c{i}": [str(i)] for i in range(8)}, states=[("only", "1/1")], budget="4"))
