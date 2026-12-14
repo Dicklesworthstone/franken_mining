@@ -3500,6 +3500,115 @@ fn pinned_coverage_starts_from_every_choice_and_preserves_original_publications(
 }
 
 #[test]
+fn plant_obligations_require_the_retained_admission_and_exact_physical_start() {
+    let f = Fixture::new();
+    let mut p = Predictions::new(&f.root, "plant-obligations");
+    for (file, input) in [
+        (
+            "production",
+            include_str!("../../../tests/plant/production_joint.toml"),
+        ),
+        (
+            "grinding",
+            include_str!("../../../tests/plant/grinding_joint.toml"),
+        ),
+        (
+            "recovery",
+            include_str!("../../../tests/plant/production_recovery.toml"),
+        ),
+    ] {
+        fs::write(
+            f.root.join(format!("{file}.toml")),
+            input
+                .replace("start_ns = \"0\"", "start_ns = \"1000000000\"")
+                .replace("end_ns = \"3600000000000\"", "end_ns = \"3601000000000\""),
+        )
+        .unwrap();
+    }
+    let args = format!(
+        "forecast journal register-plant --journal plant-obligations.forecast --head {} \
+         --input production.toml --grinding grinding.toml --recovery recovery.toml \
+         --id real --target throughput --author-role process --time-basis utc-unix-ns --trust-host-clock",
+        p.head
+    ).split_whitespace().map(str::to_owned).collect::<Vec<_>>();
+    let CliCommand::ForecastJournal(register) = parse_args(&args, &f.root).unwrap().0 else {
+        panic!("expected register-plant")
+    };
+    let registered = p.execute(register, 700);
+    let receipt = json_field(&registered, &["plant_admission", "receipt_digest"])
+        .as_str()
+        .unwrap();
+    let target = format!(
+        r#"model_key = "plant-production:throughput:{receipt}"
+family = "conditional-plant-production-weighted/2"
+author_role = "process"
+domain = "synthetic-ball-mill/synthetic-shift-blend"
+horizon = "UTC [1970-01-01T00:00:01Z,1970-01-01T01:00:01Z)"
+site = "synthetic-plant/v1"
+quantity = "dry_feed_throughput"
+unit = "dry_metric_tonnes_per_hour"
+outcome_due = "1970-01-01T01:00:01Z"
+"#
+    );
+    p.append(
+        &format!("[[forecast]]\nid = \"copy\"\n{target}kind = \"empirical\"\nsamples = \"200\"\n"),
+        800,
+    );
+    p.append("[[cohort]]\nname = \"plant\"\nmembers = \"real,copy\"\nresolution_rule = \"Observed feed\"\neligible_sources = \"synthetic:meter\"\nalpha = \"0.2\"\n", 900);
+    let saved = successful(execute_with_clock(
+        &linked_record(&f, p.selection(&["plant"])),
+        &f.root,
+        &Clock(1200),
+    ));
+    let preview = successful(execute_command(
+        &CliCommand::DecideCard {
+            model: f.model.clone(),
+        },
+        &f.root,
+    ));
+    let claim = field(
+        preview.payload_json.split_once(",\"card\":").unwrap().1,
+        "id",
+    );
+    let read = |support: &str| {
+        let text = format!(
+            "[[obligation]]\ndecision_id = \"prospective-choice\"\ncode_revision = \"{REVISION}\"\nclaim_id = \"{claim}\"\n{target}{support}"
+        );
+        let path = f.root.join(sha256(text.as_bytes()).to_hex());
+        fs::write(&path, &text).unwrap();
+        execute_with_clock(
+            &Command::ForecastCoverage {
+                journal: f.journal.clone(),
+                head: head(&saved),
+                forecast_journal: p.journal.clone(),
+                forecast_head: p.head,
+                obligations: Some(fmine_cli::decision_journal::ObligationList {
+                    path,
+                    pin: sha256(text.as_bytes()),
+                    timestamp: None,
+                }),
+            },
+            &f.root,
+            &NoClock,
+        )
+    };
+    let good = successful(read("physical_start = \"1970-01-01T00:00:01Z\"\n"));
+    let report = parse_json(good.payload_json.as_bytes()).unwrap();
+    assert_eq!(
+        json_field(&report, &["obligations", "n_matched"]).u64(),
+        Some(1)
+    );
+    let wrong = successful(read("physical_start = \"1970-01-01T00:00:02Z\"\n"));
+    assert!(
+        wrong
+            .payload_json
+            .contains("\"status\":\"missing_forecast\"")
+    );
+    // Without the start the generic copy used to earn credit up to the later outcome deadline.
+    assert_eq!(read("").refusal.unwrap().code, "FMINE-REF-107");
+}
+
+#[test]
 fn separately_pinned_obligations_keep_absent_choices_and_reject_substitute_targets() {
     let f = Fixture::new();
     let preview = successful(execute_command(
