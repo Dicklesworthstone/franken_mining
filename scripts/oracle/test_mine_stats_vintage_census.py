@@ -25,6 +25,7 @@ from mine_stats_vintage_census import (
     aisc_targets,
     assurance_payload,
     check_arithmetic,
+    check_census,
     check_claims,
     check_exception,
     check_mine_components,
@@ -1051,6 +1052,7 @@ class MineStatsDetailTest(unittest.TestCase):
         self.assertIs(assurance_payload(receipt), payload)
         for change in ({"status": "refused"}, {"refusal": {}}, {"verb": "doctor"}, {"exit_code": False},
                        {"flags": dict(flags, execution_authorized=0)}, {"flags": dict(flags, geotechnical_signoff=True)},
+                       {"flags": {}}, {"flags": dict(flags, unexpected=False)}, {"flags": None},
                        {"payload": dict(payload, lane="synthetic")}):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "successful Barrick"):
                 assurance_payload(dict(receipt, **change))
@@ -1249,15 +1251,56 @@ class MineStatsClaimDisplayTest(unittest.TestCase):
         source = {"file": next(iter(self.sources)), "kind": "mine_stats", "quarter": "2026Q3",
                   "sha256": self.digest, "bytes": 123}
         profile = {"source": [source]}
-        item = dict(source, bytes={"v": 123})
+        size = {"v": 123, "rule": "registry.bytes", "rules_version": "m0-ledger/1",
+                "of": f"file:{source['file']}@{self.digest}"}
+        item = dict(source, bytes=size)
         payload = {"sources": [item], "through": "2026Q3"}
         self.assertEqual(check_sources(payload, profile, "2026Q3"), {})
         with self.assertRaisesRegex(ValueError, "cutoff"):
             check_sources(payload, profile, "2026Q2")
-        for invalid in ([], [item, item], [dict(item, kind="aisc_reconciliation")],
-                        [dict(item, sha256="b" * 64)], [dict(item, bytes={"v": 124})]):
+        for invalid in (None, [None], [], [item, item], [dict(item, kind="aisc_reconciliation")],
+                        [dict(item, sha256="b" * 64)], [dict(item, bytes=dict(size, v=124))],
+                        [dict(item, bytes=dict(size, of="sources"))], [dict(item, bytes={"v": 123})],
+                        [dict(item, bytes=dict(size, rule="io.census.bytes"))],
+                        [dict(item, bytes=dict(size, rules_version="m0-ledger/2"))]):
             with self.assertRaisesRegex(ValueError, "receipt sources"):
                 check_sources(dict(payload, sources=invalid), profile, "2026Q3")
+        with self.assertRaisesRegex(ValueError, "uncited byte counts"):
+            check_sources(dict(payload, sources=[source]), profile, "2026Q3")
+
+    def test_workbook_censuses_precede_aggregate_equality(self):
+        def count(value, rule, selector="sources"):
+            return dict(v=value, rule=rule, rules_version="m0-ledger/1", of=selector)
+
+        fields = ("visible_sheets", "hidden_sheets", "numeric_cells", "placeholder_cells",
+                  "formula_error_cells", "text_cells")
+        totals = {"workbooks": count(2, "registry.workbook_count")}
+        sources, expected = [], {}
+        for file, numeric in (("first.xlsx", 2), ("second.xlsx", 3)):
+            selector = f"file:{file}@{self.digest}"
+            source = dict(file=file, sha256=self.digest, bytes=count(123, "registry.bytes", selector),
+                          numeric_digest="b" * 64)
+            for field, value in zip(fields, (1, 0, numeric, 0, 0, 1), strict=True):
+                source[field] = count(value, "io.census." + field, selector)
+                if field != "hidden_sheets":
+                    totals.setdefault(field, count(0, "io.census." + field))["v"] += value
+            sources.append(source)
+            expected[file] = dict(visible=1, hidden=0, numeric=numeric, placeholder=0, error=0, text=1,
+                                  digest="b" * 64), 123
+        payload = dict(sources=sources, extraction=totals)
+        first, second = sources
+        with redirect_stdout(io.StringIO()) as log:
+            check_census(payload, expected)
+            self.assertIn("verified_workbooks=2 numeric_cells=5", log.getvalue())
+            with self.assertRaisesRegex(ValueError, "extraction totals"):
+                check_census(dict(payload, extraction=dict(totals, numeric_cells=count(5, "other"))), expected)
+        for change in (dict(numeric_digest="c" * 64), dict(hidden_sheets=dict(first["hidden_sheets"], v=False)),
+                       dict(visible_sheets=second["visible_sheets"])):
+            with self.assertRaisesRegex(ValueError, "first.xlsx"):
+                check_census(dict(payload, sources=[dict(first, **change), second]), expected)
+        first["numeric_cells"]["v"], second["numeric_cells"]["v"] = 3, 2
+        with self.assertRaisesRegex(ValueError, "first.xlsx"):
+            check_census(payload, expected)
 
     def test_extra_release_missing_refusal_and_stored_changes_all_reported(self):
         extra = "Barrick_Q4_2026_Mine_Stats.xlsx:QTD!B6"

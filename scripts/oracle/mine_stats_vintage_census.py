@@ -17,6 +17,7 @@ from fractions import Fraction
 from pathlib import Path
 
 import census2
+import fidelity
 import mine_stats_census as mine
 import region_census
 import share_census
@@ -31,7 +32,8 @@ import register_vintage as vintage
 
 def read_json(path, *, parse_float=float):
     try:
-        return json.loads(path.read_text(encoding="utf-8"), parse_float=parse_float)
+        return json.loads(path.read_text(encoding="utf-8"), parse_float=parse_float,
+                          object_pairs_hook=vintage.unique_fields)
     except (OSError, ValueError) as error:
         raise SystemExit(f"{path}: {error}") from error
 
@@ -1179,21 +1181,38 @@ def check_sources(payload, profile, through):
         raise ValueError("receipt cutoff differs from the independent extraction")
     expected = {r["file"]: (r["kind"], r["quarter"], r["sha256"], r["bytes"])
                 for r in profile["source"] if r["quarter"] <= through}
-    actual = {r["file"]: (r["kind"], r["quarter"], r["sha256"], r["bytes"]["v"])
-              for r in payload["sources"]}
-    if len(actual) != len(payload["sources"]) or actual != expected:
+    sources = payload.get("sources")
+    if not isinstance(sources, list) or not all(isinstance(r, dict) for r in sources):
+        raise ValueError("receipt sources must be a list of workbook records")
+    if any(type(r.get("bytes")) is int for r in sources):
+        raise ValueError("receipt sources have uncited byte counts. Use a current assure public receipt "
+                         "for this comparison or the archived replay for historical counts.")
+    actual = {r["file"]: (r["kind"], r["quarter"], r["sha256"], vintage.source_count(r, "bytes", True))
+              for r in sources}
+    if len(actual) != len(sources) or actual != expected:
         raise ValueError("receipt sources differ from the registered workbook set")
     return {file: (row[2], row[1]) for file, row in expected.items() if row[0] == "aisc_reconciliation"}
 
 
+def check_census(payload, censuses):
+    # DESIGN. Compare files before totals so equal and opposite errors cannot cancel.
+    for source in payload["sources"]:
+        file = source["file"]
+        expected, size = censuses[file]
+        equal, _ = vintage.census_matches(expected, source, True, size)
+        if not equal:
+            raise ValueError(f"cited counts or numeric digest differ from the independent census for {file}")
+    if not vintage.cited_census(payload) or not vintage.extraction_totals_match(payload, "known-file"):
+        raise ValueError("incorrect or uncited workbook extraction totals")
+    print(f"verified_workbooks={len(censuses)} numeric_cells={sum(c['numeric'] for c, _ in censuses.values())}")
+
+
 def assurance_payload(receipt):
-    flags = ("reserve_disclosure_claim", "execution_authorized",
-             "geotechnical_signoff", "regulatory_compliance_claim")
     payload = receipt["payload"]
     if (receipt["schema_version"] != "fmine.env.v1" or receipt["verb"] != "assure public"
             or receipt["status"] != "ok" or receipt["refusal"] is not None
             or type(receipt["exit_code"]) is not int or receipt["exit_code"] != 0
-            or any(receipt["flags"][flag] is not False for flag in flags)
+            or not vintage.no_authority(receipt.get("flags"))
             or payload["issuer"] != "barrick" or payload["lane"] != "public"):
         raise ValueError("expected a successful Barrick public assurance receipt")
     return payload
@@ -1219,7 +1238,7 @@ def main():
     sources = {}
     displayed = {}
     stored = {}
-    labels, targets = {}, {}
+    labels, targets, censuses = {}, {}, {}
     share_labels = {}
     tables = 0
     kinds = {"mine_stats", "aisc_reconciliation"} if args.assurance else {"mine_stats"}
@@ -1241,6 +1260,7 @@ def main():
             data = workbook.read_bytes()
             if hashlib.sha256(data).hexdigest() != source["sha256"]:
                 raise ValueError(f"workbook changed before reading labels for {file}")
+            censuses[file] = fidelity.read(io.BytesIO(data)), len(data)
             book = xl.load(io.BytesIO(data))
             for sheet in xl.visible(io.BytesIO(data)):
                 prefix = f"{file}:{sheet}!"
@@ -1268,8 +1288,9 @@ def main():
     files = {quarter: file for file, (_, quarter) in sources.items()}
     identities = mine_identities(args.workbook_dir, sources, args.profile, profile)
     payload = assurance_payload(read_json(args.assurance, parse_float=Decimal))
-    ledger = payload["cross_vintage_ledger"]["mine_stats"]
     aisc_files = check_sources(payload, profile, through)
+    check_census(payload, censuses)
+    ledger = payload["cross_vintage_ledger"]["mine_stats"]
     claims = check_claims(rows, payload, cells, stored, displayed, aisc_files,
                           profile["subject_status"], labels=labels)
     check_targets(payload["instances"], targets, claims)

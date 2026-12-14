@@ -52,8 +52,24 @@ def text_lines(path):
         return h.readlines()
 
 
+def unique_fields(pairs):
+    # DESIGN. A later false flag must never hide an earlier grant in the same receipt.
+    obj = dict(pairs)
+    if len(obj) != len(pairs):
+        raise ValueError("duplicate JSON field")
+    return obj
+
+
+def no_authority(flags):
+    return (isinstance(flags, dict) and flags.keys() == AUTHORITY_FLAGS
+            and all(flag is False for flag in flags.values()))
+
+
 def jsonl(path):
-    return [json.loads(s) for s in text_lines(path) if s.strip()]
+    try:
+        return [json.loads(s, object_pairs_hook=unique_fields) for s in text_lines(path) if s.strip()]
+    except (OSError, ValueError) as error:
+        refuse(f"cannot read JSON lines from {path}: {error}", 1)
 
 
 def registry(ws):
@@ -302,8 +318,8 @@ def sealed(dir_, log):
     if hashlib.sha256(contents).hexdigest() != seals[0]["oracle_sha256"]:
         refuse("oracle.jsonl changed after it was sealed")
     try:
-        records = [json.loads(s) for s in contents.splitlines() if s.strip()]
-    except (json.JSONDecodeError, UnicodeDecodeError):
+        records = [json.loads(s, object_pairs_hook=unique_fields) for s in contents.splitlines() if s.strip()]
+    except ValueError:
         refuse("the sealed oracle is not valid JSON Lines")
     return seals[0], records
 
@@ -543,13 +559,6 @@ def check_invocation_log(log, seal):
 
 
 def read_run_receipt(dir_, mode, sha):
-    def unique_fields(pairs):
-        # DESIGN. A later false flag must never hide an earlier grant in the same receipt.
-        obj = dict(pairs)
-        if len(obj) != len(pairs):
-            refuse(f"duplicate JSON field in the {mode} run receipt", 1)
-        return obj
-
     try:
         with open(os.path.join(dir_, f"run_{mode}.json"), "rb") as h:
             contents = h.read()
@@ -559,8 +568,8 @@ def read_run_receipt(dir_, mode, sha):
         refuse(f"the {mode} run receipt differs from its logged SHA-256", 1)
     try:
         receipt = json.loads(contents, object_pairs_hook=unique_fields)
-    except (json.JSONDecodeError, UnicodeDecodeError):
-        refuse(f"the {mode} run receipt is not valid JSON", 1)
+    except ValueError as error:
+        refuse(f"the {mode} run receipt is not valid JSON: {error}", 1)
     if not isinstance(receipt, dict):
         refuse(f"the {mode} run receipt must be a JSON object", 1)
     return receipt
@@ -970,9 +979,7 @@ def cmd_diff(ws, dir_, bound, expected_binary_sha=None, record=None):
         if (v.get("schema_version") != "fmine.env.v1" or v.get("verb") != "assure public"
                 or "refusal" not in v or v["refusal"] is not None):
             refuse(f"the {k} receipt must be a successful assure public v1 envelope without a refusal", 1)
-        flags = v.get("flags")
-        if (not isinstance(flags, dict) or flags.keys() != AUTHORITY_FLAGS
-                or any(flag is not False for flag in flags.values())):
+        if not no_authority(v.get("flags")):
             refuse(f"the {k} receipt must carry exactly four false authority flags (INV-002)", 1)
         if p.get("issuer") != "barrick" or p.get("lane") != "public":
             refuse("the fmine run on %s is outside the Barrick public lane" % k, 1)

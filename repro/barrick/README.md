@@ -397,6 +397,11 @@ It requires a successful public receipt with all four authority flags false. It 
 `mine_stats_display` counts numeric comparisons across all scopes and periods. The narrower
 `mine_stats_site_quarters` count is independent of receipt contents. Neither count scores identities.
 
+DESIGN (bd-272.15). The comparison runs the independent extraction reader on each authenticated workbook.
+It checks the visible and hidden sheet counts, cell counts, numeric digest and the file and hash selected
+by each citation before checking aggregate totals. `verified_workbooks` and `numeric_cells` cover both
+Mine Stats and AISC. For the earlier importer with uncited counts, use the archived Q3 control above.
+
 DESIGN (bd-272.9). Sealing uses only Mine Stats files. Comparing also requires the registered AISC
 workbooks through the same cutoff. The checker verifies their bytes, compares visible AISC Claim values
 and checks each cited whole amount against its workbook display. `visible_operand_amounts` counts references,
