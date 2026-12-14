@@ -261,6 +261,7 @@ step, request the assumptions and company prices. Select the proxy explicitly wh
 ```sh
 python3 -I scripts/oracle/barrick_guidance.py --workspace "$replay" --include-prices "$replay/registries/transcriptions/barrick.toml"
 fmine track-record --workspace "$replay" --issuer barrick --site north-mara --price-subject company --as-of 2026-12-13 --format markdown
+fmine track-record --workspace "$replay" --issuer barrick --site porgera --price-subject company --as-of 2026-12-13 --json
 (cd scripts/oracle && FMINE_WORKSPACE="$replay" FMINE_REAL_FILES=1 python3 -B -m unittest test_mine_stats_vintage_census.OperatingGuidanceTest.test_royalty_proportionality_gate_real_quarters)
 ```
 
@@ -277,6 +278,15 @@ requires site prices. The report keeps the unconditional score when evidence is 
 single royalty percentage fits every quarter within printed rounding. For North Mara, compare
 the bounds for 2024Q1 and 2026Q1 under `ProportionalityRefuted`. This test cannot establish
 what caused the miss.
+
+FACT (bd-bi9f.22). For Porgera FY2024, the 2024Q1 royalty is unavailable. In the 2024Q2
+and 2025Q1 Mine Stats workbooks, `Minestats2!F33` gives $93/oz and $83/oz. The corresponding
+MD&As give company realized prices of $2,344/oz and $2,898/oz on page 5. The report's
+`evidence` lists the source files and SHA-256 hashes.
+
+INFERENCE. Even allowing half a dollar of rounding on each input, 92.5/2344.5 exceeds
+83.5/2897.5. Look for these disjoint bounds under `quarterly_conflict`. The missing quarter
+stays in `missing` and `paired_report` stays null.
 
 ### First-registered AISC counts
 

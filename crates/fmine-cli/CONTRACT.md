@@ -3095,9 +3095,12 @@ None: every failure is a usage error or a typed refusal.
 - DESIGN (BD-341.S5): `track_record_price` binds agreed, hash-verified price readings and canonical original
   Mine Stats royalty Claims to the exact paired sensitivity kernel. Every expected quarter from 2024Q1 through
   2026Q2 is required, truncated by an explicit `--through` bound or the last completed quarter at `--as-of`;
-  missing releases or unusable inputs leave
-  the row unsplit with its reason and evidence. Price assumptions must come from the same guidance document;
-  realized-price documents must be dated at or after the end of their stated period.
+  missing releases or unusable inputs leave the row unsplit with its reason and evidence.
+  DESIGN (bd-bi9f.22). With a verified annual score, two usable quarters can still disprove a constant
+  royalty percentage. In this case `quarterly_conflict` gives the quarters and exact bounds alongside
+  `incomplete_price_evidence`, the full missing list and a null `paired_report`. A compatible subset
+  cannot establish support or authorize a split. Price assumptions must come from the same guidance document.
+  Realized-price documents must be dated at or after the end of their stated period.
   DESIGN (bd-bi9f.18). Price transcriptions use the point rechecked against the printed token and its
   declared unit. Keep dollar signs in the evidence and reject ranges as price inputs.
   An explicitly transcribed `all_sites` assumption can serve several guidance rows from that same document

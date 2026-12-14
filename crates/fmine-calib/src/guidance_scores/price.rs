@@ -1,5 +1,4 @@
 //! DESIGN (BD-341.S5): an exact, source-bound price sensitivity beside the unconditional guidance score.
-//! Determinism: Exact (rational arithmetic and ordered source populations).
 //! The gate tests only the supplied quarterly population. It neither establishes causality nor authenticates
 //! documents, their dates, or the completeness of that population. No failed gate produces an adjustment.
 //! Determinism: Exact (checked rational royalty/price intervals and exact guidance scores).
@@ -312,7 +311,8 @@ pub fn proportionality(quarters: &[RoyaltyQuarter]) -> Result<Gate> {
     })
 }
 
-fn validate_input(i: &PriceInput) -> Result<()> {
+/// Check the annual context and supplied quarters without computing a price adjustment.
+pub fn score_and_gate(i: &PriceInput) -> Result<(GuidanceScore, Gate)> {
     citation(&i.guidance_citation)?;
     value(&i.outcome)?;
     royalty(&i.royalty)?;
@@ -337,7 +337,9 @@ fn validate_input(i: &PriceInput) -> Result<()> {
         same(&i.royalty, &q.royalty, true, false)?;
         same(&i.realized_price, &q.realized_price, true, false)?;
     }
-    Ok(())
+    let unconditional =
+        score(i.guidance, i.outcome.printed).map_err(|_| PriceError::InvalidGuidance)?;
+    Ok((unconditional, proportionality(&i.quarters)?))
 }
 
 fn contribution(i: &PriceInput, assumed: &CitedValue) -> Result<PrintedOutcome> {
@@ -383,10 +385,7 @@ fn contribution(i: &PriceInput, assumed: &CitedValue) -> Result<PrintedOutcome> 
 /// Preserve the unconditional result and apply a sensitivity only after the exact proportionality gate passes.
 /// Citations are bound, not independently verified: the caller must verify source bytes before using this API.
 pub fn conditional(input: &PriceInput) -> Result<ConditionalReport> {
-    validate_input(input)?;
-    let unconditional =
-        score(input.guidance, input.outcome.printed).map_err(|_| PriceError::InvalidGuidance)?;
-    let gate = proportionality(&input.quarters)?;
+    let (unconditional, gate) = score_and_gate(input)?;
     let mut unsplit = if !matches!(input.metric, Metric::GoldAisc | Metric::CopperAisc) {
         Some(UnsplitReason::UnsupportedMetric)
     } else if input.assumed_price.is_none() {
@@ -485,7 +484,7 @@ fn cited_json(v: &CitedValue) -> String {
         })
     )
 }
-fn gate_json(gate: &Gate) -> String {
+pub fn gate_json(gate: &Gate) -> String {
     match gate {
         Gate::Supported { beta, quarters } => format!(
             "{{\"state\":\"supported_on_supplied_quarters\",\"beta\":{},\"quarters\":[{}]}}",

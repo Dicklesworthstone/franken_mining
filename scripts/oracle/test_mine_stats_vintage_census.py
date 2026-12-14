@@ -107,9 +107,9 @@ class OperatingGuidanceTest(unittest.TestCase):
     def test_royalty_proportionality_gate_real_quarters(self):
         root = Path(os.environ["FMINE_WORKSPACE"]).resolve(strict=True)
 
-        def report(*flags):
+        def report(*flags, site="north-mara"):
             output = subprocess.check_output(
-                ["fmine", "track-record", "--workspace", root, "--issuer", "barrick", "--site", "north-mara",
+                ["fmine", "track-record", "--workspace", root, "--issuer", "barrick", "--site", site,
                  "--as-of", "2026-12-13", "--json", *flags], timeout=120)
             return json.loads(output)["payload"]
 
@@ -137,6 +137,34 @@ class OperatingGuidanceTest(unittest.TestCase):
                 self.assertEqual(Fraction(int(raw["num"]), int(raw["den"])), expected)
             self.assertEqual(scores["unconditional"]["side"], "inside")
             self.assertIsNone(scores["adjustment"])
+
+        # FACT. Original Mine Stats royalty cells and the same quarter's MD&A Financial and
+        # Operating Highlights (p5 for Q1/Q2, p6 for Q4). Keep the gaps beside the two witnesses.
+        for site, cell, gaps, lower, upper in (
+            ("porgera", "Minestats2!F33", ["2024Q1"], ("2024Q2", 93, 2344), ("2025Q1", 83, 2898)),
+            ("tongon", "Minestats3!F26", ["2026Q1", "2026Q2"], ("2025Q1", 236, 2898), ("2024Q4", 77, 2657)),
+            ("loulo-gounkoto", "Minestats3!B26", ["2025Q1", "2025Q2", "2025Q3"],
+             ("2025Q4", 609, 4177), ("2024Q1", 124, 2075)),
+        ):
+            with self.subTest(site=site):
+                rows = report("--price-subject", "company", site=site)["price_sensitivity"]["rows"]
+                year = [r for r in rows if r["year"] == 2024]
+                self.assertEqual(len(year), 4)
+                for row in year:
+                    for selection in ("first_published", "latest_registered"):
+                        price = row[selection]
+                        self.assertIsNone(price["paired_report"])
+                        self.assertEqual(price["unsplit_reason"], "incomplete_price_evidence")
+                        self.assertEqual([m.split()[1] for m in price["missing"]], gaps)
+                        gate = price["quarterly_conflict"]
+                        self.assertEqual(gate["witness_quarters"], [lower[0], upper[0]])
+                        cells = {c["role"]: c["cell"]["at"] for c in price["evidence"]["cells"]}
+                        for (q, royalty, realized), interval in zip((lower, upper), gate["bounds"], strict=True):
+                            self.assertTrue(cells[f"royalty {q} source release {q}"].endswith(":" + cell))
+                            for side, sign in (("lo", -1), ("hi", 1)):
+                                raw = interval[side]
+                                self.assertEqual(Fraction(int(raw["num"]), int(raw["den"])),
+                                                 Fraction(2 * royalty + sign, 2 * realized - sign))
 
     def test_price_assumptions_are_bound_to_year_unit_and_filing(self):
         table = ("Guidance ($ millions, except per oz/lb data) 2025 Estimate Gold production "

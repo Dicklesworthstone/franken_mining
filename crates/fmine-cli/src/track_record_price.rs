@@ -51,6 +51,7 @@ pub(crate) struct PriceAssessment {
     /// Required population, including missing members.
     pub quarters: Vec<String>,
     pub report: Option<price::ConditionalReport>,
+    quarterly_conflict: Option<price::Gate>,
     scope: String,
     price_subject: String,
     explicit_proxy: bool,
@@ -66,15 +67,9 @@ fn slug(value: &str) -> String {
     crate::track_record_data::site_key(value).replace('-', "_")
 }
 fn digest(value: &str) -> Result<Digest32, String> {
-    if value.len() != 64 || !value.bytes().all(|b| b.is_ascii_hexdigit()) {
-        return Err("invalid source SHA-256".into());
-    }
-    let mut bytes = [0; 32];
-    for (i, byte) in bytes.iter_mut().enumerate() {
-        *byte = u8::from_str_radix(&value[2 * i..2 * i + 2], 16)
-            .map_err(|_| "invalid source SHA-256")?;
-    }
-    Ok(Digest32(bytes))
+    fmine_calib::record::parse_hex32(&value.to_ascii_lowercase())
+        .map(Digest32)
+        .ok_or_else(|| "invalid source SHA-256".into())
 }
 fn exact(d: Decimal) -> Result<Rat, String> {
     let denominator = 10_i128
@@ -242,13 +237,9 @@ impl PriceAssessment {
         unit: price::RateUnit,
     ) -> Option<price::CitedValue> {
         let role = format!("royalty {period} source release {release}");
-        let section = match unit {
-            price::RateUnit::UsdPerTroyOunce => "ounce",
-            price::RateUnit::UsdPerPound => "pound",
-        };
-        let symbol = match unit {
-            price::RateUnit::UsdPerTroyOunce => "oz",
-            price::RateUnit::UsdPerPound => "lb",
+        let (section, symbol) = match unit {
+            price::RateUnit::UsdPerTroyOunce => ("ounce", "oz"),
+            price::RateUnit::UsdPerPound => ("pound", "lb"),
         };
         let labels = [
             format!("site:costs per {section}:royalties"),
@@ -302,8 +293,14 @@ impl PriceAssessment {
             format!("{{\"role\":{},\"locator\":{},\"sha256\":{},\"token\":{},\"quantity\":{},\"period\":{},\"unit\":{},\"basis\":{},\"readers\":[{}],\"documents\":[{}]}}",
                 js(&e.role),js(&a.locator.to_string()),js(&a.doc_sha256),js(&a.token),js(&a.quantity),js(&a.period),js(&a.unit),js(&a.basis),strings(&a.readers),documents)
         }).collect::<Vec<_>>().join(",");
+        let conflict = self
+            .quarterly_conflict
+            .as_ref()
+            .map_or_else(String::new, |gate| {
+                format!(",\"quarterly_conflict\":{}", price::gate_json(gate))
+            });
         format!(
-            "{{\"rules\":\"source-bound-aisc-price/1\",\"notice\":{},\"scope\":{},\"required_quarters\":[{}],\"price_subject\":{},\"explicit_proxy\":{},\"unit\":{},\"unsplit_reason\":{},\"missing\":[{}],\"paired_report\":{},\"evidence\":{{\"cells\":[{}],\"transcriptions\":[{}]}}}}",
+            "{{\"rules\":\"source-bound-aisc-price/1\",\"notice\":{},\"scope\":{},\"required_quarters\":[{}],\"price_subject\":{},\"explicit_proxy\":{},\"unit\":{},\"unsplit_reason\":{},\"missing\":[{}],\"paired_report\":{}{conflict},\"evidence\":{{\"cells\":[{}],\"transcriptions\":[{}]}}}}",
             js(NOTICE),
             js(&self.scope),
             strings(&self.quarters),
@@ -337,8 +334,9 @@ impl PriceAssessment {
         if let Some(reason) = &self.reason {
             let _ = writeln!(out, "Unsplit: {}.\n", text(reason));
         }
-        if let Some(report) = &self.report {
-            match report.gate() {
+        let paired = self.report.as_ref().map(price::ConditionalReport::gate);
+        if let Some(gate) = paired.or(self.quarterly_conflict.as_ref()) {
+            match gate {
                 price::Gate::Supported { beta, quarters } => {
                     let _ = writeln!(
                         out,
@@ -361,6 +359,8 @@ impl PriceAssessment {
                     out.push_str("Insufficient quarterly history.\n\n");
                 }
             }
+        }
+        if let Some(report) = &self.report {
             if let Some(current) = report.current_period() {
                 let _ = writeln!(
                     out,
@@ -584,6 +584,7 @@ fn assess_row(
             .map(|q| (*q).into())
             .collect(),
         report: None,
+        quarterly_conflict: None,
         scope: through.map_or(
             "2024Q1–2026Q2 (complete planned population)".into(),
             |t| format!("2024Q1–2026Q2 intersected with explicitly requested --through {t}"),
@@ -756,10 +757,6 @@ fn assess_row(
             });
         }
     }
-    if !out.missing.is_empty() {
-        out.reason = Some("incomplete_price_evidence".into());
-        return out;
-    }
     let (Some(outcome), Some(royalty), Some(realized_price)) = (outcome, royalty, realized) else {
         out.reason = Some("incomplete_price_evidence".into());
         return out;
@@ -785,6 +782,16 @@ fn assess_row(
         price_subject: subject.into(),
         quarters,
     };
+    if !out.missing.is_empty() {
+        // DESIGN. Additional quarters cannot restore an empty intersection. Only a disproof survives.
+        if let Ok((score, gate @ price::Gate::NotSupported { .. })) = price::score_and_gate(&input)
+            && row.score == Some(&score)
+        {
+            out.quarterly_conflict = Some(gate);
+        }
+        out.reason = Some("incomplete_price_evidence".into());
+        return out;
+    }
     match price::conditional(&input) {
         Ok(report) if row.score == Some(report.unconditional()) => {
             out.reason = report.unsplit_reason().map(|r| format!("{r:?}"));
@@ -819,16 +826,8 @@ pub(crate) fn assess_as_of(
         .iter()
         .copied()
         .rfind(|quarter| {
-            let Some(period) = fmine_public::key::parse_period_code(quarter) else {
-                return false;
-            };
-            let (_, (_, month)) = period.months();
-            let end = format!(
-                "{:04}-{month:02}-{}",
-                period.year,
-                if month == 3 || month == 12 { 31 } else { 30 }
-            );
-            end.as_str() <= as_of
+            fmine_public::guidance::track_record::release_end(quarter)
+                .is_some_and(|end| end.as_str() <= as_of)
         })
         .unwrap_or("2023Q4");
     let source = match outcome.sources.as_slice() {
@@ -863,6 +862,7 @@ pub(crate) fn assess_as_of(
     if !is_date(as_of) {
         assessment.reason = Some("invalid_source_context".into());
         assessment.report = None;
+        assessment.quarterly_conflict = None;
         assessment
             .missing
             .push("evidence cut must be YYYY-MM-DD".into());

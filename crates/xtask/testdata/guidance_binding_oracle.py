@@ -121,8 +121,13 @@ class GuidanceBinding(unittest.TestCase):
         return root
 
     def invoke(self, root, extra=(), issuer="synthetic"):
-        command = [str(self.binary), "track-record", "--issuer", issuer, *extra, "--workspace", str(root)]
-        output = subprocess.run(command, capture_output=True, text=True, encoding="utf-8", check=False)
+        def run(*format_flags):
+            # Cargo supplies the executable. Filing content is read only from the workspace.
+            return subprocess.run(
+                [self.binary, "track-record", "--issuer", issuer, *extra, "--workspace", root, *format_flags],
+                capture_output=True, text=True, encoding="utf-8", check=False, timeout=120)
+
+        output = run()
         try:
             result = Report(output.stdout)
         except ValueError as error:
@@ -131,8 +136,7 @@ class GuidanceBinding(unittest.TestCase):
         if output.returncode == 0:
             # Rust Envelope equality also includes its rendered Markdown. Retain that check
             # alongside byte-identical JSON when comparing reruns or isolated evidence.
-            markdown = subprocess.run(command + ["--format", "markdown"], capture_output=True,
-                                      text=True, encoding="utf-8", check=False)
+            markdown = run("--format", "markdown")
             self.assertEqual(markdown.returncode, 0, markdown.stderr)
             result.markdown = markdown.stdout
         return result
@@ -411,7 +415,50 @@ class GuidanceBinding(unittest.TestCase):
         self.contains(price, '"required_quarters":["2024Q1","2024Q2","2024Q3"]',
                       "required original Mine Stats release is not registered")
         self.assertNotIn('"price_contribution":', price)
+        self.assertNotIn('"quarterly_conflict":', price)
         self.assertIn('"n_scored":1', dump(completed["payload"]))
+
+    def test_incomplete_quarters_can_refute_but_never_authorize_a_split(self):
+        root = self.fixture(price=True, as_of=True)
+        key = "realized_price_site_a_2024q1_usd_per_oz"
+        for reader in ("reader_a", "reader_b"):
+            revise_reader(root, key, reader, ('token = "1000"', 'token = "500"'), "pricecut")
+        full = self.price_at(root, "2024-09-29")
+        first = full["payload"]["price_sensitivity"]["rows"][0]["first_published"]
+        self.assertNotIn("quarterly_conflict", first)
+        gate = first["paired_report"]["scores"]["gate"]
+        self.assertEqual(gate["witness_quarters"], ["2024Q1", "2024Q2"])
+        # Synthetic 49.5 / 500.5 > 100.5 / 1999.5 despite half-unit rounding.
+        self.assertEqual(gate["bounds"][0]["lo"], {"num": "9", "den": "91"})
+        self.assertEqual(gate["bounds"][1]["hi"], {"num": "67", "den": "1333"})
+        cut = self.price_at(root, "2024-09-30")
+        self.assertEqual(cut, self.price_at(root, "2024-09-30"))
+        dated = cut["payload"]["price_sensitivity"]["rows"][0]
+        retro = self.successful(root, issuer="pricecut")
+        for price in (dated["first_published"], dated["latest_registered"], row(retro)["price_sensitivity"]):
+            self.assertEqual(price["unsplit_reason"], "incomplete_price_evidence")
+            self.assertIsNone(price["paired_report"])
+            self.assertIn("2024Q3", dump(price["missing"]))
+            self.assertEqual(price["quarterly_conflict"], gate)
+        for result in (cut, retro):
+            self.assertNotIn('"price_contribution":', result.raw)
+            self.contains(result.markdown, "Proportionality refuted: 2024Q1", "9/91", "67/1333", "2024Q3")
+        for reader in ("reader_a", "reader_b"):
+            revise_reader(root, key, reader, ("realized-sales-price", "incompatible"), "pricecut")
+            self.assertNotIn('"quarterly_conflict":', self.price_at(root, "2024-09-30").raw)
+        # Agreement between quarters cannot repair a mismatch with the annual price basis.
+        for reader in ("reader_a", "reader_b"):
+            revise_reader(root, "realized_price_site_a_2024q2_usd_per_oz", reader,
+                          ("realized-sales-price", "incompatible"), "pricecut")
+        self.assertNotIn('"quarterly_conflict":', self.price_at(root, "2024-09-30").raw)
+        for reader in ("reader_a", "reader_b"):
+            revise_reader(root, "realized_price_site_a_2024q2_usd_per_oz", reader,
+                          ("incompatible", "realized-sales-price"), "pricecut")
+            revise_reader(root, key, reader, issuer="pricecut")
+        single = self.price_at(root, "2024-09-30")
+        self.assertNotIn('"quarterly_conflict":', single.raw)
+        self.assertNotIn('"price_contribution":', single.raw)
+        self.assertIn("2024Q1", dump(single["payload"]["price_sensitivity"]["rows"][0]["first_published"]["missing"]))
 
     def test_as_of_price_selections_use_their_own_outcome_and_royalty_vintage(self):
         root = self.fixture(price=True, as_of=True)
