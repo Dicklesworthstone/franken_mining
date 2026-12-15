@@ -663,6 +663,10 @@ class VisibleIdentitiesTest(unittest.TestCase):
             return aisc_reprints(keys, claims, sources, {"entries": rows})
 
         self.assertEqual(len(compare(entries)), 2)
+        for invented in (dict(entries[0], disclosed=True),
+                         dict(entries[0], comparison=dict(entries[0]["comparison"], rounding_only=True))):
+            with self.assertRaisesRegex(ValueError, "unsupported AISC reprint explanation"):
+                compare([invented, entries[1]])
         for wrong in (entries[:1], [dict(entries[0], first=[middle]), entries[1]],
                       [entries[0], entries[0]], [dict(entries[0], state="iv"), entries[1]]):
             with self.assertRaisesRegex(ValueError, "reprint|duplicate receipt"):
@@ -693,6 +697,57 @@ class VisibleIdentitiesTest(unittest.TestCase):
         self.claims[first["at"]]["subject"] = "Kibali"
         with self.assertRaisesRegex(ValueError, "subject.*B11"):
             check_targets(self.rows, self.targets, self.claims)
+
+    def test_sustaining_interest_cannot_replace_operating_interest_on_reprint(self):
+        keys, claims, sources, entries = {}, {}, {}, []
+        for q, rows in ((1, (9, 16)), (2, (8, 15))):
+            file, vintage = f"book{q}.xlsx", f"2026Q{q}"
+            prefix = f"{file}:Q1 2026!"
+            sheet = dict(self.sheet, A22="All-in sustaining costs per ounce (on a co-product basis)",
+                         A26="Non-controlling interest", A27="All-in sustaining costs per ounce (on a co-product basis)")
+            for r in rows:
+                sheet[f"A{r}"] = "Non-controlling interests"
+            table = {}
+            aisc_targets(prefix, sheet, {}, vintage, {}, {}, keys=table)
+            self.assertEqual(table[prefix + "B22"]["unit"], "usd_per_oz")
+            self.assertNotIn(prefix + "B26", table)
+            sources[file] = str(q) * 64, vintage
+            for occurrence, r in enumerate(rows):
+                at = f"{prefix}B{r}"
+                keys[at] = table[at]
+                self.assertEqual(keys[at]["occurrence"], occurrence)
+                claims[at] = dict(keys[at], claim_id=at, value={"kind": "number", "displayed": "0"})
+                ref = dict(at=at, claim_id=at, release=vintage, sha256=sources[file][0])
+                if q == 1:
+                    entries.append(dict(subject="Carlin", period="2026Q1", metric="non-controlling interests",
+                                        state="i", exclusion=None, first=[ref],
+                                        comparison=dict(reason=None, state="unchanged", token_glyph_changed=False)))
+                else:
+                    entries[occurrence]["current"] = [ref]
+        self.assertEqual(len(aisc_reprints(keys, claims, sources, {"entries": entries})), 2)
+        a, b = entries
+        a["current"], b["current"] = b["current"], a["current"]
+        with self.assertRaisesRegex(ValueError, "missing or unexpected AISC reprint"):
+            aisc_reprints(keys, claims, sources, {"entries": entries})
+
+    def test_original_and_reprinted_ounces_cite_different_basis_evidence(self):
+        profile = {"share": [{"subject": "Carlin", "num": 123, "den": 200, "evidence": "E457"}]}
+        sheet = dict(self.sheet, A18="Ounces sold - attributable basis (000s ounces)")
+        labels = {("2026Q2", "Carlin"): "earlier:QTD!A5", ("2026Q3", "Carlin"): "later:QTD!A5"}
+
+        def ounces(period, hits):
+            prefix = f"book.xlsx:{period}!"
+            keys = {}
+            aisc_targets(prefix, sheet, {}, "2026Q3", profile, hits, keys=keys)
+            return keys[prefix + "B18"]
+
+        original = ounces("Q3 2026", {})
+        self.assertEqual((original["unit"], original["line"]), ("koz", "ounces sold"))
+        self.assertEqual(original["basis_evidence"], "E457; book.xlsx:Q3 2026!A18")
+        self.assertEqual(ounces("Q2 2026", labels)["basis_evidence"],
+                         "E457 at book.xlsx:Q2 2026!A18. Confirmed by earlier:QTD!A5, later:QTD!A5")
+        del labels["2026Q2", "Carlin"]
+        self.assertEqual(ounces("Q2 2026", labels)["ownership_basis"], {"kind": "unprinted"})
 
     def test_unpublished_column_requires_its_own_whole_column(self):
         column = {"B5": "line", "B11": "total", "B17": "total", "B18": "ounces",

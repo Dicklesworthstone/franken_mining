@@ -476,6 +476,9 @@ def main(argv: list[str]) -> int:
             cur_ref = cur_refs[0] if cur_refs and isinstance(cur_refs[0], dict) else {}
             first_claim = claims_by_id.get(str(first_ref.get("claim_id") or ""))
             cur_claim = claims_by_id.get(str(cur_ref.get("claim_id") or ""))
+            if scope == "aisc" and cur_claim:
+                # The two non-controlling interest lines refer to different costs.
+                series_key += f"|occurrence={cur_claim['occurrence']}"
 
             cmp_obj = entry.get("comparison") if isinstance(entry.get("comparison"), dict) else {}
             state_val = entry.get("state")
@@ -514,6 +517,9 @@ def main(argv: list[str]) -> int:
                 or check["through"] != payload["through"] or check["report_sha256"] != first["digest"]
                 or check["workbooks"] != files_logged
                 or check["aisc_targets"] != sum(aisc_counts.values())
+                or check["aisc_comparisons"] != sum(cv_counts["aisc"].values())
+                or check["aisc_non_numeric_comparisons"] != cv_counts["aisc"]["excluded"]
+                or check["aisc_claims"] + check["mine_stats_claims"] != len(claims_by_id)
                 or check["mine_stats_identities"] != sum(ms_counts.values())
                 or check["mine_stats_comparisons"] != sum(cv_counts["mine_stats"].values())
                 or check["numeric_cells"] != cited_int(payload["extraction"]["numeric_cells"])):

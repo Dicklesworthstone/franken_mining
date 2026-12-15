@@ -42,7 +42,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("report", type=Path, nargs="?", help="saved fmine assure public JSON")
     parser.add_argument("--through", help="same cutoff as the report, e.g. 2026Q3")
-    parser.add_argument("--cell", help="show one checked AISC target, e.g. Barrick_Q3_2026_AISC.xlsx:Q3 2026!L19")
+    parser.add_argument("--cell", help="show one checked AISC line, e.g. Barrick_Q3_2026_AISC.xlsx:Q3 2026!L19")
     parser.add_argument("--prepare", action="store_true", help="read originals first and print the population digest")
     parser.add_argument("--expected-population", help="require the earlier --prepare result before reading the report")
     parser.add_argument("--report-sha256", help="require these exact report bytes")

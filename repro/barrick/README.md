@@ -99,10 +99,13 @@ With a cached copy of openpyxl, the Python command can be prefixed with
 **FACT.** The comparison checks the source census, Mine Stats claims, identities and reprints.
 It checks each visible AISC table's cash-cost and sustaining-cost totals and the three per-ounce
 rates against the workbook rows, including their units, ownership evidence, operands and states.
-For those five lines each reprint must cite the earliest registered observation. Withheld zeros
-stay outside the numeric comparisons. A changed basis, publication status or amount on those
-lines requires review. Other AISC lines, appended filings, signatures and the overall M0 verdict
-are outside this comparison. See [E860](../../planning/mor/MOR_CASE.md) for the Kibali example.
+Every line of the reconciliation table, including ounces sold and co-product rates, is checked
+against its source. Each reprint must cite the earliest registered observation. Withheld zeros
+stay outside the numeric comparisons. A changed basis, publication status or displayed amount
+requires review. Try `L9` and `L16` in the example to distinguish the two non-controlling interest
+rows. Inputs without their own identity have null family and state. Supporting schedules outside
+the table, appended filings, signatures and the overall M0 verdict remain outside this comparison.
+See [E860](../../planning/mor/MOR_CASE.md) for the Kibali example.
 
 **DESIGN.** On real runs `tests/e2e/m0_public.sh` reads the originals before running the executable,
 then repeats that read and requires the same population digest before opening the measured report.

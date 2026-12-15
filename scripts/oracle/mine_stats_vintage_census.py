@@ -765,41 +765,49 @@ def aisc_period(sheet):
     return year + suffix
 
 
-def aisc_key(prefix, family, subject, quarter, note, profile, share_labels):
-    """Derive the target key from its heading, table and observations, never from the receipt."""
+def aisc_key(prefix, line, subject, quarter, note, profile, share_labels):
+    """Derive the line key from its heading, table and observations, never from the receipt."""
     period = aisc_period(prefix.split(":", 1)[1][:-1])
     first, last = period_bounds(period)
     if last > quarter:
         raise ValueError(f"future AISC observation in {prefix}")
-    line = {"TCC": "total cash costs", "AISC": "all-in sustaining costs",
-            "COS": "cost of sales"}[family.split("/")[0]]
-    rate = family.endswith("/oz")
+    line = line.lower()
+    line = {"cos/oz": "cost of sales per ounce", "tcc/oz": "total cash costs per ounce",
+            "aisc/oz": "all-in sustaining costs per ounce"}.get(line, line)
+    ounces = line.startswith("ounces sold")
+    unit = "koz" if ounces else "usd_per_oz" if "per ounce" in line else "usd_m"
     scope = {"kind": "site"}
     if region_members(profile, subject, quarter):
         scope = {"kind": "region", "map_version": map_version(profile, subject, quarter)}
     record = status_record({"site": subject, "period": period}, profile.get("subject_status", []))
     key = {"subject": subject, "period": period, "vintage": quarter, "scope": scope,
            "status_evidence": record.get("evidence"),
-           "unit": "usd_per_oz" if rate else "usd_m", "line": line + (" per ounce" if rate else ""),
+           "unit": unit, "line": "ounces sold" if ounces else line,
            "occurrence": 0, "printed_basis": {"kind": "unprinted"},
            "ownership_basis": {"kind": "unprinted"}, "basis_evidence": None}
     # DESIGN. The footnote specifies attribution but prints no fraction. A reprint
     # cannot supply a missing share for an earlier observation or a whole half-year.
-    if family == "COS/oz" and note:
+    if note and (line == "cost of sales per ounce" or ounces):
         share = next((s for s in profile.get("share", []) if s["subject"] == subject), None)
         required = {quarter} | {f"{first[:4]}Q{q}" for q in range(int(first[-1]), int(last[-1]) + 1)}
-        if share and all((q, subject) in share_labels for q in required):
-            labels = sorted({share_labels[q, subject] for q in required})
+        # DESIGN. An original-quarter ounces row cites its own attributable label.
+        # Comparative and cumulative rows also need every observation's published share.
+        original = ounces and period == quarter
+        if share and (original or all((q, subject) in share_labels for q in required)):
             key["ownership_basis"] = {"kind": "attributable", "source": "registry",
                                       "share": str(Fraction(share["num"], share["den"]))}
-            key["basis_evidence"] = f"{share['evidence']} at {prefix}{note}. Confirmed by {', '.join(labels)}"
+            if original:
+                key["basis_evidence"] = f"{share['evidence']}; {prefix}{note}"
+            else:
+                labels = sorted({share_labels[q, subject] for q in required})
+                key["basis_evidence"] = f"{share['evidence']} at {prefix}{note}. Confirmed by {', '.join(labels)}"
     return key
 
 
 def check_aisc_keys(keys, claims):
     for at, key in keys.items():
         if at not in claims:
-            raise ValueError(f"missing AISC target Claim at {at}")
+            raise ValueError(f"missing AISC Claim at {at}")
         # check_claims already compared the value with the stored number and issuer status.
         numeric = claims[at]["value"]["kind"] == "number"
         metadata = dict(key, knowledge="known" if numeric else "unknown",
@@ -810,10 +818,10 @@ def check_aisc_keys(keys, claims):
 
 
 def aisc_reprints(keys, claims, sources, ledger):
-    """Pair the five table targets by observation, even when a column moves on reprint."""
+    """Keep the operating and sustaining occurrences separate even when a row or column moves."""
     groups = defaultdict(dict)
     for at, key in keys.items():
-        group = groups[key["subject"], key["period"], key["line"]]
+        group = groups[key["subject"], key["period"], key["line"], key["occurrence"]]
         if key["vintage"] in group:
             raise ValueError(f"ambiguous AISC reprint at {at}")
         group[key["vintage"]] = at
@@ -834,11 +842,15 @@ def aisc_reprints(keys, claims, sources, ledger):
                 expected[first, current] = None, "non_numeric_comparison", None, False
             else:
                 raise ValueError(f"changed AISC publication status at {first} and {current}")
-    entries = [entry for entry in ledger["entries"]
-               if any(ref["at"] in keys for side in ("first", "current") for ref in entry[side])]
-    actual = receipt_pairs({"entries": entries}, sources, claims)
+    actual = receipt_pairs(ledger, sources, claims)
     if actual.keys() != expected.keys():
         raise ValueError(f"missing or unexpected AISC reprint {min(actual.keys() ^ expected.keys())}")
+    for entry in ledger["entries"]:
+        comparison = entry["comparison"]
+        if (any(entry.get(k) is not None for k in ("explanation", "layer", "disclosed", "missing_fact"))
+                or comparison.get("disclosures", []) != [] or comparison.get("rounding_only") is not None
+                or comparison.get("interpretation") is not None):
+            raise ValueError(f"unsupported AISC reprint explanation at {entry['current'][0]['at']}")
     for pair, result in expected.items():
         if actual[pair] != result:
             raise ValueError(f"incorrect AISC reprint classification at {pair}")
@@ -878,8 +890,27 @@ def aisc_targets(prefix, cells, shown, quarter, profile, share_labels, *, keys=N
     }
     column = {"line": operating + sustaining, "total": [tcc, aisc], "ounces": [ounces],
               "rate": [cos, rows["TCC/oz"], rows["AISC/oz"]]}
+    # DESIGN. Earlier tables also print co-product rates below the primary rates.
+    # Stop before the supporting schedules, which can repeat the same labels.
+    last = rows["AISC/oz"]
+    if labels.get(last + 1) == "all-in sustaining costs per ounce (on a co-product basis)":
+        last += 1
+    detail = sorted(r for r in labels if cost <= r <= last and labels[r])
     targets = {}
     for col, subject in heads.items():
+        if keys is not None:
+            seen = Counter()
+            for r in detail:
+                at = f"{prefix}{col}{r}"
+                if at in keys:
+                    raise ValueError(f"duplicate AISC cell at {at}")
+                evidence = note
+                if r == ounces:
+                    evidence = f"A{r}" if "attributable basis" in labels[r] else None
+                entry = aisc_key(prefix, labels[r], subject, quarter, evidence, profile, share_labels)
+                entry["occurrence"] = seen[entry["line"]]
+                seen[entry["line"]] += 1
+                keys[at] = entry
         values = (census2.val(cells, f"{col}{r}", shown) for group in column.values() for r in group)
         unpublished = all(kind == "place" or (kind == "num" and value == 0) for kind, value in values)
         # FACT (E860). Only operating NCI changes the earlier cost-of-sales basis.
@@ -916,10 +947,6 @@ def aisc_targets(prefix, cells, shown, quarter, profile, share_labels, *, keys=N
                 for check in profile["label_check"]:
                     if check["set"] == rule["label_checks"]:
                         citations[base + check["cell"], "label_check"] += 1
-            if keys is not None:
-                if key[0] in keys:
-                    raise ValueError(f"duplicate AISC target at {key[0]}")
-                keys[key[0]] = aisc_key(prefix, family, subject, quarter, note, profile, share_labels)
             targets[key] = subject, citations, unpublished
     return targets
 
@@ -1392,7 +1419,7 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
     identities = mine_identities(workbook_dir, sources, profile_path, profile)
     result = {}
     if registered:
-        if not targets or len(targets) != len(keys):
+        if not targets or any(at not in keys for at, _ in targets):
             raise ValueError("no unique visible AISC population")
         # DESIGN. Compare the two independent reads before opening any candidate bytes.
         scoped = dict(profile, source=[r for r in profile["source"] if r["quarter"] <= through])
@@ -1404,7 +1431,7 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
         result = dict(population_sha256=digest, through=through_cut, workbooks=len(censuses),
                       numeric_cells=sum(c["numeric"] for c, _ in censuses.values()),
                       mine_stats_claims=len(cells), mine_stats_identities=len(identities),
-                      mine_stats_comparisons=len(expected), aisc_targets=len(keys))
+                      mine_stats_comparisons=len(expected), aisc_targets=len(targets), aisc_claims=len(keys))
     if not assurance:
         return result
     data = assurance.read_bytes()
@@ -1423,9 +1450,11 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
                           profile["subject_status"], labels=labels)
     check_targets(payload["instances"], targets, claims)
     check_aisc_keys(keys, claims)
+    if extra := claims.keys() - cells.keys() - keys.keys():
+        raise ValueError(f"unexpected AISC Claim at {min(extra)}")
     check_arithmetic(payload, targets, displayed, profile)
     reprints = aisc_reprints(keys, claims, aisc_files, payload["cross_vintage_ledger"]["aisc"])
-    result["aisc_target_comparisons"] = len(reprints)
+    result["aisc_comparisons"] = len(reprints)
     result["aisc_non_numeric_comparisons"] = sum(state is None for state, *_ in reprints.values())
     if aisc_files and not targets:
         raise ValueError("no visible identity tables in the registered AISC sources")
@@ -1487,17 +1516,20 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
     print(f"glyph_changes={sum(glyph for _, _, _, glyph in expected.values())}")
     if cell is not None:
         if cell not in keys:
-            raise ValueError(f"no visible AISC identity target at {cell}")
-        item = next(i for i in payload["instances"] if i["at"] == cell)
+            raise ValueError(f"no visible AISC line at {cell}")
+        item = next((i for i in payload["instances"] if i["at"] == cell), None)
         first = next((a for a, b in reprints if b == cell), cell)
         appearances = [first] + [b for a, b in reprints if a == first]
         result["target"] = dict(keys[cell], at=cell, sha256=claims[cell]["sha256"],
                                 evidence=claims[cell]["evidence"], knowledge=claims[cell]["knowledge"],
-                                value=claims[cell]["value"], family=item["family"], state=item["state"],
-                                operands=[{k: op[k] for k in ("at", "role", "sha256", "v", "token") if k in op}
-                                          for op in item["cited"]["operands"]],
+                                value=claims[cell]["value"], family=None, state=None, operands=[],
                                 appearances=[{"at": at, "sha256": claims[at]["sha256"],
                                               "vintage": keys[at]["vintage"]} for at in appearances])
+        if item is None:
+            return result
+        result["target"].update(family=item["family"], state=item["state"],
+                                operands=[{k: op[k] for k in ("at", "role", "sha256", "v", "token") if k in op}
+                                          for op in item["cited"]["operands"]])
         if item["family"] == "cos_per_oz" and item["state"] in ("i", "iv"):
             # E860. The citations above distinguish the earlier operating adjustment from
             # later sustaining costs. A numeric share on the Claim is not itself a multiplier.
