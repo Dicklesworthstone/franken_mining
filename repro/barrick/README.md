@@ -8,9 +8,11 @@ FrankenMining is not affiliated with Barrick; these are Barrick's public files, 
 
 ## What a passing run shows
 
-- The 20 registered files through 2026Q3 and this code revision give the state root, anchor and instance counts
+- With `--through 2026Q3`, the 20 registered files and this code revision give the state root, anchor and instance counts
   in the latest `[[expected]]` row for that `registry_epoch` in [`expected.toml`](expected.toml). The historical
-  `--through 2026Q2` run retains its 18-source epoch and its own regression pin.
+  `--through 2026Q2` run retains its 18-source epoch and its own regression pin. Without a cutoff, the CLI can
+  include local filing evidence in the root. `tests/e2e/m0_public.sh --issuer barrick` replays the full saved
+  envelope and still checks the registered workbook population, numerical census and AISC totals.
 - Extraction censuses and Mine Stats family counts are checked against the independent Python readers of the
   same cells (`scripts/oracle/`). The two corrected Q3 Kibali AISC outcomes differ from the frozen aggregator as
   documented below. The root is a reproducibility pin, not a second oracle: it moves whenever the code's output
@@ -314,6 +316,17 @@ fmine track-record --workspace "$replay" --issuer barrick --site porgera --price
 (cd scripts/oracle && FMINE_WORKSPACE="$replay" FMINE_REAL_FILES=1 python3 -B -m unittest test_mine_stats_vintage_census.OperatingGuidanceTest.test_royalty_proportionality_gate_real_quarters)
 ```
 
+**DESIGN (bd-vmse).** Before accepting new guidance readings, run the full oracle suite with the private replay,
+the registered reports, both PDF readers and `fmine` on PATH. Check that no cases were skipped.
+
+```sh
+(cd scripts/oracle && FMINE_WORKSPACE="${replay:?}" FMINE_REAL_FILES=1 python3 -B -m unittest -v test_mine_stats_vintage_census)
+```
+
+For the full workbook run, `FMINE_GUIDANCE_REPLAY="$replay" bash repro/barrick/ci_real_files.sh` enables the same
+checks without changing where the fetcher puts the registered workbooks. With no replay supplied the workbook
+run still exercises the self-contained oracle tests.
+
 FACT. Each of the 16 MD&As has its own gold and copper assumptions. Annual reports give next
 year's assumptions in the outlook sensitivity table. Interim reports give the current year's
 assumptions under company guidance. Financial and Operating Highlights gives realized prices for
@@ -500,7 +513,9 @@ cargo run --locked -q -p fmine-cli -- assure public --issuer barrick --through 2
 
 The envelope's `certificate` is the state root and `anchor_id` is the anchor. Compare them with the latest row of
 `expected.toml` for that source epoch. `cargo run -q -p fmine-cli -- doctor` lists each registered file as present and verified, or
-not. `repro/barrick/ci_real_files.sh` runs the whole sequence the way CI does.
+not. `repro/barrick/ci_real_files.sh` runs the local workbook checks, including the forecast baseline and
+timestamp tests. It uses one release executable for both cutoffs, repeat runs, citation verification and
+the two missing or altered source controls. Each cutoff must match the latest pin for its own registry epoch.
 
 ## If something does not match
 

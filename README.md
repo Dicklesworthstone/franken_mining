@@ -159,7 +159,7 @@ The [delivery record](docs/delivery/README.md) lists the evidence and outstandin
 | Is it evidenced? | **Yes, with a register.** [`planning/mor/MOR_CASE.md`](planning/mor/MOR_CASE.md) holds E001–E876. The corpus rows (E101–E399) were re-read by a second reader against the PDFs and workbooks: 273 exact, 18 confirmed with nuance, 3 page-locator fixes, 0 substantive errors. The research rows (E401–E655) still await a second reader |
 | Has it been reviewed? | **Five audits and six hypothesis passes.** AUDIT_1–AUDIT_5 covered domain accuracy, suite fit, internal consistency, a corpus second read and a second-wave review of equations, guards and the bead graph. Brenner passes B1–B6 covered subsurface, prospectivity, planning and capital, substrate, wedge and pre-mortem, and operations, plant, tailings and workforce. Their corrections are folded in (plan Appendix H) |
 | Is there a work plan? | **Yes.** The work packages and their dependencies are in Beads. Run `br ready` in this checkout for the current work queue. |
-| Is there code? | **Yes, and the public lane runs.** `fmine assure public --issuer barrick` runs end to end on the 20 registered workbooks through 2026Q3 (not in git), evaluating 2,915 AISC identities and reproducing the source-epoch pin in `repro/barrick/expected.toml`. `--through 2026Q2` retains the earlier 18-source root. Q3 admission and its two source-grounded COS ownership corrections are recorded in E859–E860. The full M0 gate remains open |
+| Is there code? | **Yes, and the public lane runs.** `fmine assure public --issuer barrick --through 2026Q3` evaluates 2,915 AISC identities on 20 registered workbooks and reproduces the workbook pin in `repro/barrick/expected.toml`. `--through 2026Q2` retains the earlier 18-source root. Omitting the cutoff can bind additional local filing evidence and change the root. Q3 admission and its two source-grounded COS ownership corrections are recorded in E859–E860. The full M0 gate remains open |
 | Has anything been benchmarked? | **No benchmark suite.** One machine has timed `fmine-optimize`'s certified ultimate pit: MineLib's 2.1M-block mclaughlin in about 1.2 s, and a synthetic 10⁷-block model in under a minute (`crates/fmine-optimize/CONTRACT.md` §8). Every other speed and scale number in the plan is a TARGET |
 
 
@@ -468,6 +468,20 @@ NDJSON envelope with documented exit codes. Agents get certified numbers or type
 
 Fixtures are captured from references and never regenerated from the candidate. A mismatch is a defect until
 proven otherwise.
+
+### Test the downloadable mine review
+
+**DESIGN (bd-vmse).** In `web/`, `bun run test` checks the numerical engine and the review calculations.
+Before upload, `bun run deploy` also runs `bun run test:release` against the just-built offline file in headless
+Chrome. The release check needs the seven original workbook and filing pairs from 2025Q1 through 2026Q3 in
+`corpus_of_input_docs/downloaded/{mine_stats,partners}/`. It reads them locally with the browser offline.
+To check a build without publishing, use a new output directory after building the WASM engine.
+
+```sh
+cd web
+export OUT_DIR="$(mktemp -d "${TMPDIR:-/tmp}/fmine-review.XXXXXXXX")"
+bun run build && bun run test:release
+```
 
 ---
 

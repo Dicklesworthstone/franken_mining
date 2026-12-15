@@ -1,0 +1,205 @@
+{
+  "artifact": "mine-review.html",
+  "sha256": "09ce3596c618adca553600920569244399bf810a8dd40453023137a0cee7e3ea",
+  "date": "2026-12-15",
+  "command": "bun run test:release",
+  "runs": 2,
+  "breaks": [
+    {
+      "id": "kibali-row",
+      "file": "mine-review.html",
+      "claim": "Use the original Q3 production row after the worksheet moved",
+      "tripwire": false,
+      "tripwire_at_top_level": false,
+      "void": false,
+      "tests": {
+        "offline Kibali review checks seven original pairs and rejects substitutions": {
+          "reading": "NOTICED",
+          "failed": 2,
+          "runs": 2,
+          "reached": null,
+          "message": "AssertionError: 2026Q3 expected /^Both hashes verified\\. Barrick minus AngloGold Ashanti = 0 koz at 45% each\\.$/, saw Cannot read both produ"
+        }
+      },
+      "suite": {
+        "report": true,
+        "noticed": [
+          "tests/offline.test.ts::offline Kibali review checks seven original pairs and rejects substitutions"
+        ],
+        "gone": [],
+        "reached": null,
+        "real": [
+          "tests/offline.test.ts::offline Kibali review checks seven original pairs and rejects substitutions"
+        ]
+      },
+      "left_behind": null,
+      "withdrawn": []
+    },
+    {
+      "id": "kibali-digest",
+      "file": "mine-review.html",
+      "claim": "Accept the registered Q3 workbook hash",
+      "tripwire": false,
+      "tripwire_at_top_level": false,
+      "void": false,
+      "tests": {
+        "offline Kibali review checks seven original pairs and rejects substitutions": {
+          "reading": "NOTICED",
+          "failed": 2,
+          "runs": 2,
+          "reached": null,
+          "message": "AssertionError: 2026Q3 expected /^Both hashes verified\\. Barrick minus AngloGold Ashanti = 0 koz at 45% each\\.$/, saw SHA-256 differs. This "
+        }
+      },
+      "suite": {
+        "report": true,
+        "noticed": [
+          "tests/offline.test.ts::offline Kibali review checks seven original pairs and rejects substitutions"
+        ],
+        "gone": [],
+        "reached": null,
+        "real": [
+          "tests/offline.test.ts::offline Kibali review checks seven original pairs and rejects substitutions"
+        ]
+      },
+      "left_behind": null,
+      "withdrawn": []
+    },
+    {
+      "id": "forecast-bound",
+      "file": "mine-review.html",
+      "claim": "Keep the frozen Carlin endpoint to a millionth of a koz",
+      "tripwire": false,
+      "tripwire_at_top_level": false,
+      "void": false,
+      "tests": {
+        "offline forecast follows the selected mine and clears invalid print results": {
+          "reading": "NOTICED",
+          "failed": 2,
+          "runs": 2,
+          "reached": null,
+          "message": "Ran 1 test across 1 file. [2.01s]"
+        }
+      },
+      "suite": {
+        "report": true,
+        "noticed": [
+          "tests/offline.test.ts::offline forecast follows the selected mine and clears invalid print results"
+        ],
+        "gone": [],
+        "reached": null,
+        "real": [
+          "tests/offline.test.ts::offline forecast follows the selected mine and clears invalid print results"
+        ]
+      },
+      "left_behind": null,
+      "withdrawn": []
+    },
+    {
+      "id": "forecast-print",
+      "file": "mine-review.html",
+      "claim": "Show the current hypothetical score on paper",
+      "tripwire": false,
+      "tripwire_at_top_level": false,
+      "void": false,
+      "tests": {
+        "offline forecast follows the selected mine and clears invalid print results": {
+          "reading": "NOTICED",
+          "failed": 2,
+          "runs": 2,
+          "reached": null,
+          "message": "Ran 1 test across 1 file. [1.85s]"
+        }
+      },
+      "suite": {
+        "report": true,
+        "noticed": [
+          "tests/offline.test.ts::offline forecast follows the selected mine and clears invalid print results"
+        ],
+        "gone": [],
+        "reached": null,
+        "real": [
+          "tests/offline.test.ts::offline forecast follows the selected mine and clears invalid print results"
+        ]
+      },
+      "left_behind": null,
+      "withdrawn": []
+    }
+  ],
+  "baseline": {
+    "offline Kibali review checks seven original pairs and rejects substitutions": {
+      "status": "ok",
+      "failed": 0,
+      "runs": 2
+    },
+    "offline forecast follows the selected mine and clears invalid print results": {
+      "status": "ok",
+      "failed": 0,
+      "runs": 2
+    },
+    "suite": {
+      "pass": 26,
+      "fail": 0,
+      "skip": 0,
+      "passed_both_runs": 26,
+      "left_out": [],
+      "match_real": 2
+    }
+  },
+  "final": {
+    "named_not_passing": {},
+    "suite_not_passing": []
+  },
+  "restored": true,
+  "left_behind_listed": null,
+  "reading": {
+    "unguarded_breaks": [],
+    "breaks_no_test_ran": [],
+    "breaks_unsettled": [],
+    "breaks_no_test_failed": [],
+    "offline Kibali review checks seven original pairs and rejects substitutions": {
+      "tags": [],
+      "noticed": [
+        "kibali-row",
+        "kibali-digest"
+      ],
+      "noticed_sometimes": [],
+      "failed_without_running_it": [],
+      "invalid": [],
+      "ran_and_missed": [],
+      "reach_unknown": [],
+      "never_ran": [],
+      "alone_on": [],
+      "a_real_test_also_failed_on": [],
+      "only_other_tests_failed_on": [],
+      "covered_by": {}
+    },
+    "offline forecast follows the selected mine and clears invalid print results": {
+      "tags": [],
+      "noticed": [
+        "forecast-bound",
+        "forecast-print"
+      ],
+      "noticed_sometimes": [],
+      "failed_without_running_it": [],
+      "invalid": [],
+      "ran_and_missed": [],
+      "reach_unknown": [],
+      "never_ran": [],
+      "alone_on": [],
+      "a_real_test_also_failed_on": [],
+      "only_other_tests_failed_on": [],
+      "covered_by": {}
+    },
+    "suite_sole_detectors": {
+      "tests/offline.test.ts::offline Kibali review checks seven original pairs and rejects substitutions": [
+        "kibali-row",
+        "kibali-digest"
+      ],
+      "tests/offline.test.ts::offline forecast follows the selected mine and clears invalid print results": [
+        "forecast-bound",
+        "forecast-print"
+      ]
+    }
+  }
+}

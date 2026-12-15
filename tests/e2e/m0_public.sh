@@ -7,9 +7,11 @@
 #      GATE-BULL-01 rerun clause).
 #   2. Executes `fmine check citations` (with `--issuer` on real lanes) and asserts zero uncited
 #      numbers (BD-329 / FMINE-REF-508).
-#   3. Emits one NDJSON event per registered file (`m0_file`), per AISC/Mine Stats identity instance
+#   3. Checks the requested registry slice, citation coverage and pinned results before emitting
+#      one NDJSON event per registered file (`m0_file`), per AISC/Mine Stats identity instance
 #      (`m0_identity`), per Part 3 vintage comparison (`m0_vintage_comparison`), and per run (`m0_run`).
-#   4. Exercises isolated negative controls without touching the real corpus:
+#   4. Replays an unbounded public report including any local appendices, then exercises
+#      isolated negative controls without touching the real corpus:
 #        - missing registered file -> exit 5 / FMINE-REF-506
 #        - altered registered file (digest mismatch) -> exit 8 / FMINE-REF-505
 #   5. Renders `summary.md` strictly from `events.ndjson` via `e2e_finish` and verifies log integrity.
@@ -171,7 +173,17 @@ M0_RUN_EVENT="$(python3 -I "$SELF_DIR/m0_public_events.py" \
     --assure-json "$ASSURE_JSON" \
     --citation-json "$CITATION_JSON" \
     --wall-clock-ms "$RUN1_WALL_MS" \
-    --expected-lane "$MODE")"
+    --expected-lane "$MODE" --expected-issuer "$ISSUER" --expected-through "$THROUGH")"
+
+# DESIGN. Without a cutoff, local filings can change the anchor for the same workbooks.
+# Require a full saved-report comparison and bind the result to the measured input.
+REPLAY_JSON="$SCRATCH/replay.json"
+if [ "$MODE" = real ] && [ -z "$THROUGH" ]; then
+    e2e_step "assure_replay" 0 ok - \
+        --assert-binary-sha256 "$EXPECTED_SHA" --cwd "$E2E_REPO_ROOT" \
+        --timeout "$STEP_TIMEOUT" --want-cert 0 --stdout-out "$REPLAY_JSON" \
+        -- assure replay "$ASSURE_JSON" --issuer "$ISSUER" --json
+fi
 
 # ------------------------------------------------------------------------------
 # 4. Negative controls in isolated temp workspaces (never mutating real corpus)
@@ -256,8 +268,8 @@ e2e_step "refuse_altered_registered_file" 8 refused FMINE-REF-505 \
 # ------------------------------------------------------------------------------
 SUMMARY_JSON="$(e2e_finish)"
 
-python3 -I - "$E2E_LOG_FILE" "$E2E_SUMMARY_FILE" "$SUMMARY_JSON" "$M0_RUN_EVENT" "$MODE" <<'PY'
-import json, pathlib, sys
+python3 -I - "$E2E_LOG_FILE" "$E2E_SUMMARY_FILE" "$SUMMARY_JSON" "$M0_RUN_EVENT" "$MODE" "$REPLAY_JSON" <<'PY'
+import hashlib, json, pathlib, sys
 
 log_path = pathlib.Path(sys.argv[1])
 summary_path = pathlib.Path(sys.argv[2])
@@ -286,12 +298,14 @@ cv_rows = [r for r in rows if r.get("event") == "m0_vintage_comparison"]
 run_rows = [r for r in rows if r.get("event") == "m0_run"]
 summary_rows = [r for r in rows if r.get("event") == "e2e_summary"]
 
-assert len(step_rows) == 5, f"expected 5 e2e_step rows, got {len(step_rows)}"
+replay = mode == "real" and m0_run_stdout["through"] is None
+steps = 6 if replay else 5
+assert len(step_rows) == steps, f"expected {steps} e2e_step rows, got {len(step_rows)}"
 assert len(run_rows) == 1, f"expected 1 m0_run row, got {len(run_rows)}"
 assert len(summary_rows) == 1, f"expected 1 e2e_summary row, got {len(summary_rows)}"
 assert summary_rows[0] == summary_stdout
 assert summary_rows[0]["ok"] is True
-assert summary_rows[0]["passed"] == 5 and summary_rows[0]["failed"] == 0
+assert summary_rows[0]["passed"] == steps and summary_rows[0]["failed"] == 0
 assert summary_rows[0]["crashpacks"] == []
 
 s1 = next(r for r in step_rows if r["step"] == "assure_public_run_1")
@@ -309,6 +323,15 @@ m0 = run_rows[0]
 assert m0 == m0_run_stdout
 assert all(r["binary_sha256"] == m0["binary_sha256"] for r in step_rows)
 assert m0["assurance_sha256"] == s1["digest"]
+if replay:
+    raw = pathlib.Path(sys.argv[6]).read_bytes()
+    step = next(r for r in step_rows if r["step"] == "assure_replay")
+    assert hashlib.sha256(raw).hexdigest() == step["digest"]
+    result = json.loads(raw, object_pairs_hook=no_dup)["payload"]
+    assert result["matches"] is True and result["first_difference"] is None
+    assert result["submitted_sha256"] == s1["digest"]
+    assert result["replayed_anchor_id"] == m0["anchor"]
+    assert result["replayed_certificate"] == m0["certificate"]
 assert m0["lane"] == mode
 assert m0["uncited_count"] == 0
 assert len(file_rows) == m0["files_logged"] and len(file_rows) >= 2
@@ -348,7 +371,7 @@ out = {
     "issuer": m0["issuer"],
     "through": m0["through"],
     "gate_eligible": m0["gate_eligible"],
-    "steps": 5,
+    "steps": steps,
     "files_logged": len(file_rows),
     "identities_logged": len(id_rows),
     "vintage_comparisons_logged": len(cv_rows),

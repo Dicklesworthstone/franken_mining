@@ -1,6 +1,7 @@
 {
   "purpose": "Mine teams and reviewers can reproduce reported numbers, trace decisions to the evidence available at the time, and challenge them independently.",
   "sources": ["README.md and docs/cli/WORKED_EXAMPLES.md", "Plan §§21.6, 30, 33 and registries/verbs.toml", "2026-12-15 workflow review, scope unconfirmed"],
+  "accepted": ["web/src/figures/people.ts: The two patch calls at lines 1298 and 1299 loft the vertices of a shirt pocket. They do not replace any dependency."],
   "flows": [
     {
       "id": "F1", "priority": "critical", "name": "Reproduce a published Barrick number and replay its citations",

@@ -19,6 +19,7 @@ import datetime
 import hashlib
 import json
 import sys
+import tomllib
 from pathlib import Path
 from typing import Any
 
@@ -93,6 +94,42 @@ def format_claim_value(claim: dict[str, Any] | None) -> Any:
     }
 
 
+def check_barrick(payload, verification, through, counts):
+    # DESIGN. Select the pin from the requested inputs, never from the candidate root.
+    root = Path(__file__).resolve().parents[2]
+    registry = tomllib.loads((root / "registries/sources/barrick.toml").read_text(encoding="utf-8"))
+    selected = [s for s in registry["source"] if not through or s["quarter"] <= through]
+    if payload["issuer"] != registry["issuer"] or payload["through"] != (through or None):
+        raise AssertionError("assurance issuer or --through differs from the requested release")
+    sources = payload["sources"]
+    for pin, actual in zip(selected, sources, strict=True):
+        if any(pin[k] != actual[k] for k in ("file", "kind", "quarter", "sha256")) or pin["bytes"] != cited_int(actual["bytes"]):
+            raise AssertionError(f"registered source differs at {pin['file']}")
+    files = sorted((s["file"], s["sha256"]) for s in selected)
+    if (not isinstance(verification, dict) or verification.get("issuer") != registry["issuer"]
+            or sorted((s["file"], s["sha256"]) for s in verification["workbooks"]) != files):
+        raise AssertionError("citation verification did not cover the exact registered workbook population")
+
+    # FACT. repro/barrick/expected.toml defines the two byte streams and append order.
+    epoch = hashlib.sha256("".join(f"{name}\t{digest}\n" for name, digest in files).encode()).hexdigest()
+    pins = tomllib.loads((root / "repro/barrick/expected.toml").read_text(encoding="utf-8"))
+    expected = next((p for p in reversed(pins["expected"]) if p["registry_epoch"] == epoch), None)
+    if expected is None:
+        raise AssertionError(f"no Barrick result pinned for registry epoch {epoch}")
+    census = "".join(f"{s['file']}\t{s['numeric_digest']}\n" for s in sources)
+    observed = {
+        "census_digest_of_digests": hashlib.sha256(census.encode()).hexdigest(),
+        **{f"totals_{state}": count for state, count in counts.items()},
+    }
+    # FACT. The unbounded CLI can bind additional evidence (fmine-cli/src/assure_report/figures.rs,
+    # M0FQ). Replay that envelope separately. An explicit cutoff always requires the workbook pin.
+    if through or not any(payload.get(k) for k in ("pdf_tables", "reserve_replacement", "company_figures")):
+        observed.update(state_root=payload["state_root"], anchor_id=payload["anchor_id"])
+    for field, value in observed.items():
+        if value != expected[field]:
+            raise AssertionError(f"Barrick {epoch} {field}: expected {expected[field]}, got {value}")
+
+
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description="Emit BD-074 M0 structured NDJSON events")
     ap.add_argument("--run-dir", required=True)
@@ -102,6 +139,8 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--citation-json", required=True)
     ap.add_argument("--wall-clock-ms", type=float, required=True)
     ap.add_argument("--expected-lane", choices=("real", "synthetic"), required=True)
+    ap.add_argument("--expected-issuer", default="")
+    ap.add_argument("--expected-through", default="")
     ns = ap.parse_args(argv)
 
     run_dir = Path(ns.run_dir)
@@ -119,9 +158,10 @@ def main(argv: list[str]) -> int:
 
     # Validate top-level envelopes & INV-002 no-claim flags.
     for label, env in (("assure", assure_env), ("citation", citation_env)):
-        if env.get("flags") != REQUIRED_INV002_FLAGS:
+        flags = env.get("flags")
+        if flags != REQUIRED_INV002_FLAGS or any(value is not False for value in flags.values()):
             raise AssertionError(f"{label} envelope INV-002 flags mismatch: {env.get('flags')!r}")
-        if env.get("status") != "ok" or env.get("exit_code") != 0:
+        if env.get("status") != "ok" or type(env.get("exit_code")) is not int or env["exit_code"] != 0:
             raise AssertionError(
                 f"{label} envelope not ok: status={env.get('status')!r} exit={env.get('exit_code')!r}"
             )
@@ -148,28 +188,25 @@ def main(argv: list[str]) -> int:
         )
 
     payload_lane = str(payload.get("lane") or "")
-    normalized_lane = "real" if payload_lane == "public" else payload_lane
-    if normalized_lane != ns.expected_lane:
-        raise AssertionError(
-            f"lane mismatch: normalized={normalized_lane!r} (payload={payload_lane!r}), "
-            f"expected={ns.expected_lane!r}"
-        )
+    normalized_lane = ns.expected_lane
+    if payload_lane != ("public" if normalized_lane == "real" else "synthetic"):
+        raise AssertionError(f"lane mismatch: payload={payload_lane!r}, expected={normalized_lane!r}")
 
     state_root = payload.get("state_root")
-    anchor = payload.get("anchor_id") or assure_env.get("anchor_id")
+    anchor = payload.get("anchor_id")
     certificate = assure_env.get("certificate")
-    if not isinstance(state_root, str) or len(state_root) != 64:
+    if not isinstance(state_root, str) or len(state_root) != 64 or any(c not in "0123456789abcdef" for c in state_root):
         raise AssertionError(f"invalid state_root: {state_root!r}")
     if not isinstance(anchor, str) or not anchor.startswith("anc_"):
         raise AssertionError(f"invalid anchor: {anchor!r}")
     if not isinstance(certificate, str) or len(certificate) != 64:
         raise AssertionError(f"invalid certificate digest: {certificate!r}")
 
-    gate_eligible = bool(payload.get("gate_eligible"))
-    if normalized_lane == "real" and not gate_eligible:
-        raise AssertionError("real public lane run must have gate_eligible=true")
-    if normalized_lane == "synthetic" and gate_eligible:
-        raise AssertionError("synthetic lane run must have gate_eligible=false")
+    if certificate != state_root or anchor != assure_env.get("anchor_id"):
+        raise AssertionError("assurance payload disagrees with envelope certificate or anchor")
+    gate_eligible = payload.get("gate_eligible")
+    if gate_eligible is not (normalized_lane == "real"):
+        raise AssertionError(f"invalid gate_eligible for {normalized_lane}: {gate_eligible!r}")
 
     ts = utc_now()
     base = {
@@ -467,6 +504,10 @@ def main(argv: list[str]) -> int:
 
     # 4. Per run (`m0_run`).
     wb_ver = cit_payload.get("workbook_verification")
+    if normalized_lane == "real":
+        if ns.expected_issuer != "barrick":
+            raise AssertionError("the M0 real lane requires the Barrick registry")
+        check_barrick(payload, wb_ver, ns.expected_through, aisc_counts)
     run_record = {
         "event": "m0_run",
         "binary_sha256": first["binary_sha256"],

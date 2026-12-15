@@ -133,7 +133,7 @@ class OperatingGuidanceTest(unittest.TestCase):
             self.assertEqual(len(first["required_quarters"]), 10)
             self.assertIsNotNone(
                 first["paired_report"],
-                f"North Mara FY2024 needs a replay built with --include-prices. "
+                "North Mara FY2024 needs a replay built with --include-prices. "
                 f"Reason {first.get('unsplit_reason')}, missing {first.get('missing')}",
             )
             scores = first["paired_report"]["scores"]

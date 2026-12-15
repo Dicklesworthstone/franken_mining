@@ -1,0 +1,18 @@
+{
+  "default_tiers": {
+    "rust": "cargo test --workspace",
+    "web_development": "cd web && bun run test",
+    "web_release": "cd web && OUT_DIR=out bun run test:release",
+    "public_workbooks": "bash repro/barrick/ci_real_files.sh"
+  },
+  "optional_tier": {
+    "command": "cd scripts/oracle && FMINE_WORKSPACE=\"${replay:?use the FY2023 replay with --include-prices}\" FMINE_REAL_FILES=1 python3 -B -m unittest -v test_mine_stats_vintage_census",
+    "runs_when": "Before accepting new guidance readings, run the price replay in repro/barrick/README.md. Requires the local public PDF archive, both readers and fmine on PATH.",
+    "review_by": "2027-01-15"
+  },
+  "entries": [
+    {"match": "src/engine.test.ts::*", "action": "keep", "reason": "The slower enumeration and monitoring checks use the WASM engine and independent numerical answers."},
+    {"match": "src/review.test.ts::*", "action": "keep", "reason": "The registry, invalid data and rounding checks cover cases beyond the browser paths."},
+    {"match": "tests/offline.test.ts::*", "action": "keep", "reason": "Each release test was the sole detector of two defects in the actual offline file."}
+  ]
+}

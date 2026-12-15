@@ -148,7 +148,9 @@ def parse_and_validate_envelope(
     except ValueError as exc:
         problems.append(f"invalid JSON envelope: {exc}")
 
-    if env.get("flags") != REQUIRED_INV002_FLAGS:
+    # DESIGN. Python compares False equal to numeric zero. JSON keeps them distinct.
+    flags = env.get("flags")
+    if flags != REQUIRED_INV002_FLAGS or any(value is not False for value in flags.values()):
         problems.append("INV-002 flags mismatch")
     if not isinstance(env.get("warnings"), list):
         problems.append("warnings missing or not a list")
@@ -161,7 +163,7 @@ def parse_and_validate_envelope(
 
     if actual_rc != want_exit:
         problems.append(f"process exit_code {actual_rc} != expected {want_exit}")
-    if env.get("exit_code") != actual_rc:
+    if type(env.get("exit_code")) is not int or env["exit_code"] != actual_rc:
         problems.append(
             f"envelope exit_code {env.get('exit_code')} != process exit_code {actual_rc}"
         )
@@ -174,7 +176,7 @@ def parse_and_validate_envelope(
         problems.append(
             f"refusal code {actual_refusal_code!r} != expected {want_refusal!r}"
         )
-    if isinstance(refusal, dict) and refusal.get("exit_code") != actual_rc:
+    if isinstance(refusal, dict) and (type(refusal.get("exit_code")) is not int or refusal["exit_code"] != actual_rc):
         problems.append(
             f"refusal.exit_code {refusal.get('exit_code')} != process exit_code {actual_rc}"
         )
