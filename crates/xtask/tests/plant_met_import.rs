@@ -812,6 +812,7 @@ fn robot_docs_and_verb_catalog_advertise_plant_met_import() {
     assert_eq!(code, 0);
     assert!(out.contains("plant met-import --cas <dir> --balance <csv>"));
     assert!(out.contains("\"plant_met_import\":{"));
+    assert!(out.contains("NET_INVOICE_USD"));
 }
 
 #[test]
@@ -972,6 +973,7 @@ fn provisional_to_settled_copper_uses_the_two_declared_statements() {
     );
     assert_eq!(lots[1].get("adjustment"), Some(&Json::Null));
     let delta = lots[0].get("adjustment").unwrap();
+    assert_eq!(lots[0].get("invoice"), Some(&Json::Null));
     for (key, expected) in [
         ("provisional_cu_t", "2002"),
         ("settled_cu_t", "9864/5"),
@@ -1018,4 +1020,220 @@ fn provisional_to_settled_copper_uses_the_two_declared_statements() {
     let (code, reversed) = run_cli(&args);
     assert_ne!(code, 0);
     assert!(reversed.contains("FMINE-REF-110"), "{reversed}");
+}
+
+mod invoices {
+    use super::{TempDir, run_cli};
+    use fmine_io::omf::json::{Json, parse};
+
+    const PRIOR: &str = include_str!("../../../tests/plant/shipment_provisional.csv");
+    const FINAL: &str = include_str!("../../../tests/plant/shipment_settled.csv");
+
+    fn run(prior: Option<&str>, settled: &str, markdown: bool) -> (u8, String) {
+        let tmp = TempDir::new("invoice");
+        let cas = tmp.path().join("cas");
+        let s = tmp.write("final.csv", settled);
+        let p = prior.map(|body| tmp.write("prior.csv", body));
+        let mut args = vec![
+            "plant",
+            "met-import",
+            "--cas",
+            cas.to_str().unwrap(),
+            "--balance",
+            "tests/plant/composite_balance.csv",
+            "--shipment",
+            s.to_str().unwrap(),
+        ];
+        if let Some(path) = &p {
+            args.extend(["--provisional-shipment", path.to_str().unwrap()]);
+        }
+        if markdown {
+            args.extend(["--format", "markdown"]);
+        } else {
+            args.push("--json");
+        }
+        run_cli(&args)
+    }
+
+    fn lots(prior: Option<&str>, settled: &str) -> Vec<Json> {
+        let (exit, out) = run(prior, settled, false);
+        assert_eq!(exit, 0, "{out}");
+        parse(out.as_bytes())
+            .unwrap()
+            .get("payload")
+            .unwrap()
+            .get("shipment_restatement")
+            .unwrap()
+            .get("lots")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .to_vec()
+    }
+
+    fn field<'a>(row: &'a Json, key: &str) -> &'a str {
+        row.get(key).unwrap().as_str().unwrap()
+    }
+
+    #[test]
+    fn trace_invoice_change_to_seven_drivers_and_a_separate_residual() {
+        let rows = lots(Some(PRIOR), FINAL);
+        assert_eq!(rows, lots(Some(PRIOR), FINAL));
+        assert_eq!(rows.len(), 2);
+        assert_eq!(field(&rows[0], "lot_id"), "Lot-A");
+        assert_eq!(
+            rows[0]
+                .get("provisional")
+                .unwrap()
+                .get("row")
+                .unwrap()
+                .u64(),
+            Some(3)
+        );
+        let invoice = rows[0].get("invoice").unwrap();
+        assert_eq!(field(invoice, "status"), "review");
+        let p = invoice.get("provisional").unwrap();
+        let s = invoice.get("settled").unwrap();
+        assert_eq!(field(p, "calculated_net_usd"), "1925000");
+        // 980 dry t × 25% × 96% = 235.2 payable t. Different TC and RC bases.
+        for (key, value) in [
+            ("payable_cu_t", "1176/5"),
+            ("gross_usd", "2175600"),
+            ("treatment_usd", "83300"),
+            ("refining_usd", "49392"),
+            ("calculated_net_usd", "2041000"),
+            ("stated_net_usd", "2038500"),
+            ("stated_minus_calculated_usd", "-2500"),
+        ] {
+            assert_eq!(field(s, key), value, "{key}");
+        }
+        let change = invoice.get("change").unwrap();
+        assert_eq!(field(change, "calculated_usd"), "116000");
+        assert_eq!(field(change, "stated_usd"), "113500");
+        assert_eq!(field(change, "unexplained_usd"), "-2500");
+        let effects = change.get("effects_usd").unwrap();
+        for (key, value) in [
+            ("dry_weight", "-41040"),
+            ("settlement_assay", "83790"),
+            ("payability", "22050"),
+            ("price", "58800"),
+            ("treatment", "-3300"),
+            ("refining", "-3792"),
+            ("other_deductions", "-508"),
+        ] {
+            assert_eq!(field(effects, key), value, "{key}");
+        }
+        let b = rows[1].get("invoice").unwrap();
+        assert_eq!(field(b, "status"), "unpaired");
+        assert_eq!(b.get("change"), Some(&Json::Null));
+        assert_eq!(
+            field(b.get("provisional").unwrap(), "calculated_net_usd"),
+            "804800"
+        );
+        let (exit, md) = run(Some(PRIOR), FINAL, true);
+        assert_eq!(exit, 0, "{md}");
+        assert!(md.contains("### Lot-A · provisional row 3 · settled row 2"));
+        assert!(md.contains("Unexplained change **-2,500 USD**"));
+        assert!(md.contains("| settlement assay | 83,790 |"));
+        assert!(md.contains("| Settled | 235.2 | 2,175,600 | 83,300 | 49,392 |"));
+    }
+
+    #[test]
+    fn equal_errors_do_not_cancel_and_single_invoices_do_not_create_payments() {
+        let p = PRIOR.replace("1925000", "1922500");
+        let rows = lots(Some(&p), FINAL);
+        let invoice = rows[0].get("invoice").unwrap();
+        assert_eq!(
+            field(invoice.get("change").unwrap(), "unexplained_usd"),
+            "0"
+        );
+        assert_eq!(field(invoice, "status"), "review");
+        let exact = FINAL.replace("2038500", "2041000");
+        assert_eq!(
+            field(
+                lots(Some(PRIOR), &exact)[0].get("invoice").unwrap(),
+                "status"
+            ),
+            "consistent"
+        );
+        let rows = lots(None, &exact);
+        let invoice = rows[0].get("invoice").unwrap();
+        assert_eq!(field(invoice, "status"), "unpaired");
+        assert_eq!(invoice.get("provisional"), Some(&Json::Null));
+        assert_eq!(invoice.get("change"), Some(&Json::Null));
+        let cents = FINAL.replace("2038500", "2040999.99");
+        let rows = lots(None, &cents);
+        let s = rows[0].get("invoice").unwrap().get("settled").unwrap();
+        assert_eq!(field(s, "stated_minus_calculated_usd"), "-1/100");
+        assert!(run(None, &cents, true).1.contains(" | -0.01 |"));
+        let zero = FINAL.replace("0.96,9250,85,210,1908,2038500", "0,9250,85,210,0,-83300");
+        let rows = lots(Some(PRIOR), &zero);
+        let s = rows[0].get("invoice").unwrap().get("settled").unwrap();
+        assert_eq!(field(s, "payable_cu_t"), "0");
+        assert_eq!(field(s, "calculated_net_usd"), "-83300");
+    }
+
+    #[test]
+    fn partial_terms_hold_only_the_affected_lot_and_duplicates_refuse() {
+        for (bad, code) in [
+            (FINAL.replace(",1908,", ",,"), "202"),
+            (FINAL.replace("0.96", "96"), "109"),
+            (FINAL.replace("0.96", "N/A"), "208"),
+            (FINAL.replace(",210,", ",-210,"), "109"),
+            (
+                FINAL.replace("9250", "100000000000000000000000000000000000000"),
+                "207",
+            ),
+        ] {
+            let rows = lots(Some(PRIOR), &bad);
+            let a = rows[0].get("invoice").unwrap();
+            assert_eq!(field(a, "status"), "held");
+            let errors = a.get("refusals").unwrap().as_array().unwrap();
+            assert_eq!(errors.len(), 1);
+            assert_eq!(field(&errors[0], "source"), "settled");
+            assert_eq!(field(&errors[0], "code"), format!("FMINE-REF-{code}"));
+            assert_eq!(
+                field(a.get("provisional").unwrap(), "calculated_net_usd"),
+                "1925000"
+            );
+            assert_eq!(a.get("settled"), Some(&Json::Null));
+            assert_eq!(a.get("change"), Some(&Json::Null));
+            assert_eq!(
+                field(rows[0].get("adjustment").unwrap(), "total_change_t"),
+                "5"
+            );
+            assert_eq!(field(rows[1].get("invoice").unwrap(), "status"), "unpaired");
+        }
+        let missing_prior = PRIOR.replace("0.95,9000", ",9000");
+        let rows = lots(Some(&missing_prior), FINAL);
+        let held = rows[0].get("invoice").unwrap();
+        assert_eq!(field(held, "status"), "held");
+        assert_eq!(held.get("provisional"), Some(&Json::Null));
+        assert_eq!(
+            field(held.get("settled").unwrap(), "stated_minus_calculated_usd"),
+            "-2500"
+        );
+        assert_eq!(held.get("change"), Some(&Json::Null));
+
+        // A malformed numeric token is rejected by CSV quarantine, before
+        // any lot is eligible for an invoice comparison.
+        let (code, text) = run(Some(PRIOR), &FINAL.replace("0.96", "96%"), false);
+        assert_eq!(code, 3);
+        let refused = parse(text.as_bytes()).unwrap();
+        assert_eq!(refused.get("payload"), Some(&Json::Null));
+        let refusal = refused.get("refusal").unwrap();
+        assert_eq!(field(refusal, "code"), "FMINE-REF-208");
+        assert!(field(refusal, "what").contains("CU_PAYABLE_FRACTION"));
+        let duplicate = format!("{FINAL}{}\n", FINAL.lines().nth(1).unwrap());
+        let (code, text) = run(None, &duplicate, false);
+        assert_ne!(code, 0);
+        assert!(text.contains("FMINE-REF-507"));
+        let shifted = FINAL.replace("1739491200000000000", "1739491200000000001");
+        let rows = lots(Some(PRIOR), &shifted);
+        assert_eq!(rows.len(), 3);
+        assert!(
+            rows.iter()
+                .all(|row| row.get("invoice").unwrap().get("change") == Some(&Json::Null))
+        );
+    }
 }

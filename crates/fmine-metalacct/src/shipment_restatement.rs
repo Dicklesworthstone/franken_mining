@@ -36,6 +36,232 @@ pub enum Comparison<'a> {
     SettledOnly(&'a Observation),
 }
 
+/// DESIGN (bd-7ehc). One copper-only invoice on the entire shipment.
+/// All amounts are exact USD. Invoice net is signed and is never a balancing input.
+#[derive(Debug, Clone, Copy)]
+pub struct InvoiceTerms {
+    pub payable_fraction: ExactQty,
+    pub price_per_payable_t: ExactQty,
+    pub treatment_per_dry_t: ExactQty,
+    pub refining_per_payable_t: ExactQty,
+    pub other_deductions: ExactQty,
+    pub stated_net: ExactQty,
+}
+
+#[derive(Debug)]
+pub struct Invoice {
+    pub terms: InvoiceTerms,
+    pub payable_cu_t: ExactQty,
+    pub gross: ExactQty,
+    pub treatment: ExactQty,
+    pub refining: ExactQty,
+    pub net: ExactQty,
+    pub stated_minus_net: ExactQty,
+}
+
+#[derive(Debug)]
+pub struct InvoiceChange {
+    pub effects_usd: [(&'static str, ExactQty); 7],
+    pub calculated: ExactQty,
+    pub stated: ExactQty,
+    pub unexplained: ExactQty,
+}
+
+#[derive(Debug)]
+pub struct InvoiceReview {
+    pub provisional: Option<Invoice>,
+    pub settled: Option<Invoice>,
+    /// Only matched physical observations have a change.
+    pub change: Option<InvoiceChange>,
+    pub refusals: Vec<(&'static str, Refusal)>,
+}
+
+fn invoice(row: &Observation, terms: InvoiceTerms) -> Result<Invoice, Refusal> {
+    if terms.payable_fraction.num() > terms.payable_fraction.den()
+        || [
+            terms.payable_fraction,
+            terms.price_per_payable_t,
+            terms.treatment_per_dry_t,
+            terms.refining_per_payable_t,
+            terms.other_deductions,
+        ]
+        .iter()
+        .any(|q| q.signum() < 0)
+    {
+        return Err(Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            format!(
+                "shipment row {} requires a payable fraction in [0,1] and nonnegative price, charges and deductions",
+                row.source_row
+            ),
+        ));
+    }
+    let payable_cu_t = row
+        .dry_t
+        .checked_mul(row.settlement_cu_fraction)
+        .and_then(|q| q.checked_mul(terms.payable_fraction))
+        .map_err(arithmetic)?;
+    let gross = payable_cu_t
+        .checked_mul(terms.price_per_payable_t)
+        .map_err(arithmetic)?;
+    let treatment = row
+        .dry_t
+        .checked_mul(terms.treatment_per_dry_t)
+        .map_err(arithmetic)?;
+    let refining = payable_cu_t
+        .checked_mul(terms.refining_per_payable_t)
+        .map_err(arithmetic)?;
+    let net = gross
+        .checked_sub(treatment)
+        .and_then(|q| q.checked_sub(refining))
+        .and_then(|q| q.checked_sub(terms.other_deductions))
+        .map_err(arithmetic)?;
+    Ok(Invoice {
+        terms,
+        payable_cu_t,
+        gross,
+        treatment,
+        refining,
+        net,
+        stated_minus_net: terms.stated_net.checked_sub(net).map_err(arithmetic)?,
+    })
+}
+
+fn invoice_change(a: &Adjustment, p: &Invoice, s: &Invoice) -> Result<InvoiceChange, Refusal> {
+    // Replace weight, grade, payability, then price. Each interaction belongs
+    // to the later replacement. Charge effects are changes in total deductions.
+    let at_prior = |cu: ExactQty| {
+        cu.checked_mul(p.terms.payable_fraction)
+            .and_then(|q| q.checked_mul(p.terms.price_per_payable_t))
+    };
+    let effects_usd = [
+        (
+            "dry_weight",
+            at_prior(a.dry_weight_effect_t).map_err(arithmetic)?,
+        ),
+        (
+            "settlement_assay",
+            at_prior(a.assay_effect_t).map_err(arithmetic)?,
+        ),
+        (
+            "payability",
+            s.terms
+                .payable_fraction
+                .checked_sub(p.terms.payable_fraction)
+                .and_then(|d| d.checked_mul(a.settled_cu_t))
+                .and_then(|d| d.checked_mul(p.terms.price_per_payable_t))
+                .map_err(arithmetic)?,
+        ),
+        (
+            "price",
+            s.terms
+                .price_per_payable_t
+                .checked_sub(p.terms.price_per_payable_t)
+                .and_then(|d| d.checked_mul(s.payable_cu_t))
+                .map_err(arithmetic)?,
+        ),
+        (
+            "treatment",
+            p.treatment.checked_sub(s.treatment).map_err(arithmetic)?,
+        ),
+        (
+            "refining",
+            p.refining.checked_sub(s.refining).map_err(arithmetic)?,
+        ),
+        (
+            "other_deductions",
+            p.terms
+                .other_deductions
+                .checked_sub(s.terms.other_deductions)
+                .map_err(arithmetic)?,
+        ),
+    ];
+    let calculated = s.net.checked_sub(p.net).map_err(arithmetic)?;
+    let stated = s
+        .terms
+        .stated_net
+        .checked_sub(p.terms.stated_net)
+        .map_err(arithmetic)?;
+    let unexplained = s
+        .stated_minus_net
+        .checked_sub(p.stated_minus_net)
+        .map_err(arithmetic)?;
+    let total = effects_usd
+        .iter()
+        .try_fold(ExactQty::from_integer(0), |sum, (_, amount)| {
+            sum.checked_add(*amount)
+        })
+        .map_err(arithmetic)?;
+    if total != calculated || total.checked_add(unexplained).map_err(arithmetic)? != stated {
+        return Err(Refusal::new(
+            RefusalCode::Conservation101,
+            "shipment invoice effects do not close",
+        ));
+    }
+    Ok(InvoiceChange {
+        effects_usd,
+        calculated,
+        stated,
+        unexplained,
+    })
+}
+
+impl Comparison<'_> {
+    /// Use the physical match that already enforced identity, support and
+    /// chronology. Neither missing nor invalid terms suppress a valid
+    /// counterpart. A change requires two independently priced observations.
+    pub fn invoices(
+        &self,
+        prior: Option<Result<InvoiceTerms, Refusal>>,
+        final_terms: Option<Result<InvoiceTerms, Refusal>>,
+    ) -> InvoiceReview {
+        let (before, after) = match self {
+            Self::Matched(p, s, _) => (Some(*p), Some(*s)),
+            Self::ProvisionalOnly(p) => (Some(*p), None),
+            Self::SettledOnly(s) => (None, Some(*s)),
+        };
+        let mut refusals = Vec::new();
+        let mut price =
+            |name, row: Option<&Observation>, terms: Option<Result<InvoiceTerms, Refusal>>| {
+                let result = match (row, terms) {
+                    (None, None) => return None,
+                    (Some(r), Some(t)) => t.and_then(|t| invoice(r, t)),
+                    _ => Err(Refusal::new(
+                        RefusalCode::SupportMismatch102,
+                        "supply terms for exactly the observed shipment vintages",
+                    )),
+                };
+                match result {
+                    Ok(i) => Some(i),
+                    Err(e) => {
+                        refusals.push((name, e));
+                        None
+                    }
+                }
+            };
+        let provisional = price("provisional", before, prior);
+        let settled = price("settled", after, final_terms);
+        let change = match (self, &provisional, &settled) {
+            (Self::Matched(_, _, adjustment), Some(p), Some(s)) => {
+                match invoice_change(adjustment, p, s) {
+                    Ok(c) => Some(c),
+                    Err(e) => {
+                        refusals.push(("change", e));
+                        None
+                    }
+                }
+            }
+            _ => None,
+        };
+        InvoiceReview {
+            provisional,
+            settled,
+            change,
+            refusals,
+        }
+    }
+}
+
 fn arithmetic(error: UnitsError) -> Refusal {
     Refusal::new(
         RefusalCode::NumericalCertificateFailed207,

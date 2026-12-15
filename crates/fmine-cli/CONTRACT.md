@@ -46,6 +46,19 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   Source hashes and row numbers identify the inputs to this conditional comparison. The review
   is null for legacy exports without the optional balance column.
 
+- DESIGN (bd-7ehc, §17.6). Any invoice column on either shipment CSV requests an exact
+  copper-only invoice review for every supplied lot at 100% project basis. Each supplied row
+  needs `CU_PAYABLE_FRACTION` of contained copper, `PRICE_USD_PER_PAYABLE_CU_T`,
+  `TC_USD_PER_DRY_T`, `RC_USD_PER_PAYABLE_CU_T`, `OTHER_DEDUCTIONS_USD` and the signed
+  `NET_INVOICE_USD`. Supply explicit zeros. One row per lot and physical interval per vintage.
+  The provisional statement must precede settlement. `shipment_restatement.lots[].invoice`
+  is null when no invoice columns were submitted. An unpaired row has no change. Invalid
+  terms in an admitted row hold the change while retaining the physical comparison and any
+  valid counterpart. Malformed numeric tokens fail file quarantine before calculation. A nonzero
+  difference on either invoice requires review, including sub-cent differences. Source files,
+  hashes and row numbers identify the observations. No claim of payment, regulatory treatment,
+  plant-to-shipment lineage, or price attribution to a plant residual.
+
 - DESIGN (bd-bud6, NS-10). To check stockpile evidence, append one `[[stockpile]]` followed by
   `[[reading]]` rows to the stock worksheet or to a production v2 worksheet with
   `supply_basis = "NS-10"`. The example in `crates/xtask/tests/forecast_plant_outcome.rs`

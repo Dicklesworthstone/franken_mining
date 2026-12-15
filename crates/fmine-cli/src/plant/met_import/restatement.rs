@@ -9,28 +9,9 @@ use crate::worksheet_input;
 use fmine_metalacct::shipment_restatement::{Comparison, Observation, compare};
 use std::fmt::Write as _;
 
+mod invoice;
+
 fn observations(file: &RecoveryLedImportFile) -> Result<Vec<Observation>, Refusal> {
-    use fmine_io::dialects::{ColumnBasis, ColumnSupport};
-    for (name, unit) in [("DRY_TONNES", "t"), ("SETTLEMENT_CU_PCT", "wt_pct")] {
-        let col = file
-            .report
-            .resolved_columns
-            .iter()
-            .find(|c| c.column_name == name)
-            .ok_or_else(|| {
-                Refusal::new(
-                    RefusalCode::NotObservable202,
-                    format!("shipment restatement requires {name}"),
-                )
-            })?;
-        super::expect_unit(file, name, unit)?;
-        if col.basis != Some(ColumnBasis::Dry) || col.support != Some(ColumnSupport::PlantLot) {
-            return Err(Refusal::new(
-                RefusalCode::UndeclaredUnitBasisOrTz107,
-                format!("shipment restatement requires {name} on a dry plant-lot basis"),
-            ));
-        }
-    }
     let tonnes =
         |column, raw| TonneUnit::parse(unit_of(file, column)?)?.to_tonnes(dec(raw, column, false)?);
     let mut observations = Vec::with_capacity(file.admitted_rows.len());
@@ -92,28 +73,58 @@ fn observation_json(row: &Observation) -> String {
 }
 
 pub(super) fn report(
-    prior: &RecoveryLedImportFile,
+    prior: Option<&RecoveryLedImportFile>,
     final_file: &RecoveryLedImportFile,
 ) -> Result<(String, String), Refusal> {
-    let before = observations(prior)?;
+    let settled_terms = final_file.check_shipment_basis()?;
+    let prior_terms = prior
+        .map(RecoveryLedImportFile::check_shipment_basis)
+        .transpose()?;
+    let commercial = settled_terms || prior_terms == Some(true);
+    if prior.is_none() && !commercial {
+        return Ok(("null".into(), String::new()));
+    }
+    let before = prior.map(observations).transpose()?.unwrap_or_default();
     let after = observations(final_file)?;
     let mut items = Vec::new();
-    let mut md = format!(
+    let mut md = prior.map_or_else(String::new, |prior| format!(
         "\n## Provisional shipment restatements\n\nProvisional CAS `{}`. Settled CAS `{}`. Both grades use SETTLEMENT_CU_PCT on dry tonnes.\n\n| Lot | Physical interval (ns) | Provisional row | Settled row | Dry weight effect (t Cu) | Assay effect (t Cu) | Total change (t Cu) |\n|---|---|---:|---:|---:|---:|---:|\n",
         prior.source_cas_root.to_hex(),
         final_file.source_cas_root.to_hex()
-    );
+    ));
+    let mut invoices = String::new();
+    if commercial {
+        let _ = writeln!(
+            invoices,
+            "\n## Copper invoice review\n\n{}\n",
+            invoice::LIMIT
+        );
+    }
     for item in compare(&before, &after)? {
-        let (row, status, previous, current, adjustments) = match item {
-            Comparison::Matched(p, s, a) => (s, "matched", Some(p), Some(s), Some(a)),
-            Comparison::ProvisionalOnly(p) => (p, "provisional_only", Some(p), None, None),
-            Comparison::SettledOnly(s) => (s, "settled_only", None, Some(s), None),
+        let (row, status, previous, current, adjustments) = match &item {
+            Comparison::Matched(p, s, a) => (*s, "matched", Some(*p), Some(*s), Some(a)),
+            Comparison::ProvisionalOnly(p) => (*p, "provisional_only", Some(*p), None, None),
+            Comparison::SettledOnly(s) => (*s, "settled_only", None, Some(*s), None),
         };
-        let delta = adjustments.as_ref().map_or_else(|| "null".into(), |a| format!(
+        let invoice = if commercial {
+            invoice::render(
+                &mut invoices,
+                &item,
+                row,
+                previous.zip(prior),
+                current.map(|s| (s, final_file)),
+            )
+        } else {
+            "null".into()
+        };
+        let delta = adjustments.map_or_else(|| "null".into(), |a| format!(
             r#"{{"provisional_cu_t":"{}","settled_cu_t":"{}","dry_weight_effect_t":"{}","assay_effect_t":"{}","total_change_t":"{}"}}"#,
             fmt_exact(a.provisional_cu_t),fmt_exact(a.settled_cu_t),fmt_exact(a.dry_weight_effect_t),fmt_exact(a.assay_effect_t),fmt_exact(a.total_change_t)));
-        items.push(format!(r#"{{"lot_id":{},"physical_start_ns":{},"physical_end_ns":{},"status":"{status}","provisional":{},"settled":{},"adjustment":{delta}}}"#,
+        items.push(format!(r#"{{"lot_id":{},"physical_start_ns":{},"physical_end_ns":{},"status":"{status}","provisional":{},"settled":{},"adjustment":{delta},"invoice":{invoice}}}"#,
             quoted(&row.lot),row.start_ns,row.end_ns,previous.map_or_else(|| "null".into(),observation_json),current.map_or_else(|| "null".into(),observation_json)));
+        if prior.is_none() {
+            continue;
+        }
         let effects = adjustments.map_or_else(
             || "— | — | —".into(),
             |a| {
@@ -137,10 +148,16 @@ pub(super) fn report(
             index(current)
         );
     }
+    md.push_str(&invoices);
+    let limits = if commercial {
+        quoted(invoice::LIMIT)
+    } else {
+        "null".into()
+    };
     Ok((
         format!(
-            r#"{{"assay_column":"SETTLEMENT_CU_PCT","basis":"dry_tonnes","provisional_source":{},"settled_source":{},"lots":[{}]}}"#,
-            prior.to_log_json(),
+            r#"{{"assay_column":"SETTLEMENT_CU_PCT","basis":"dry_tonnes","provisional_source":{},"settled_source":{},"invoice_limits":{limits},"lots":[{}]}}"#,
+            prior.map_or_else(|| "null".into(), RecoveryLedImportFile::to_log_json),
             final_file.to_log_json(),
             items.join(",")
         ),

@@ -559,13 +559,14 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
             let f = import_one(&cas, root, p, RecoveryLedFamily::Shipment, policy)?;
             shipments = reconcile_shipments(&f)?;
             counts[3] = shipments.rows_json.len();
-            if let Some(prior_path) = &args.provisional_shipment {
-                let prior =
-                    import_one(&cas, root, prior_path, RecoveryLedFamily::Shipment, policy)?;
-                let (json, md) = restatement::report(&prior, &f)?;
-                restatement_json = json;
-                shipments.markdown.push_str(&md);
-            }
+            let prior = args
+                .provisional_shipment
+                .as_deref()
+                .map(|path| import_one(&cas, root, path, RecoveryLedFamily::Shipment, policy))
+                .transpose()?;
+            let (json, md) = restatement::report(prior.as_ref(), &f)?;
+            restatement_json = json;
+            shipments.markdown.push_str(&md);
             files.push(f);
         }
         if let Some(p) = &args.feed_tag {

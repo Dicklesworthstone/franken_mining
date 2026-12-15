@@ -76,6 +76,16 @@ subsequent integration work. This calculation produces physical quantities for a
 and physical interval. Each matched result separates the copper adjustment in tonnes into dry-weight
 and settlement-assay effects. Unmatched observations retain their source row and vintage.
 
+DESIGN (bd-7ehc, §17.6). `Comparison::invoices` reconstructs a copper-only net amount per
+observed shipment vintage in exact USD. Payable tonnes equal dry tonnes × settlement copper
+fraction × payable fraction. Treatment uses dry tonnes. Gross value and refining use payable
+tonnes. Deduct other charges once per lot. Fractions lie in [0,1], prices and charges are
+nonnegative, and stated and calculated nets may be signed. A gross change replaces dry weight,
+assay, payable fraction and price in that order, allocating interactions to the later factor.
+Each deduction contributes its provisional amount less its settled amount. The seven effects
+must sum to the calculated change. Adding the change in stated-minus-calculated residuals must
+recover the stated change. Terms are assumed. No payment, posting or rounding rule is inferred.
+
 ## 12. Proof obligations
 
 INV-005 exact conservation over the declared period and no unsupported end-of-period plug.

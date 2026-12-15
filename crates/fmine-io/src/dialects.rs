@@ -27,6 +27,7 @@ pub enum ColumnBasis {
     AsReceived,
     Contained,
     Recovered,
+    Payable,
     None,
 }
 
@@ -38,6 +39,7 @@ impl ColumnBasis {
             "as_received" => Some(Self::AsReceived),
             "contained" => Some(Self::Contained),
             "recovered" => Some(Self::Recovered),
+            "payable" => Some(Self::Payable),
             "none" => Some(Self::None),
             _ => None,
         }

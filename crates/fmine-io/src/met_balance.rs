@@ -102,6 +102,47 @@ pub struct RecoveryLedImportFile {
 }
 
 impl RecoveryLedImportFile {
+    /// A price per payable copper tonne and a charge per dry concentrate
+    /// tonne have the same unit but must never use the same denominator.
+    /// Return whether any invoice column was supplied, including empty cells.
+    pub fn check_shipment_basis(&self) -> Result<bool, Refusal> {
+        use crate::dialects::{ColumnBasis, ColumnSupport};
+        if self.family != RecoveryLedFamily::Shipment {
+            return Err(Refusal::new(
+                RefusalCode::SupportMismatch102,
+                "expected a shipment file",
+            ));
+        }
+        let mut invoice = false;
+        for col in &self.report.resolved_columns {
+            let name = col.column_name.as_str();
+            let (unit, basis, commercial) = match name {
+                "DRY_TONNES" => ("t", ColumnBasis::Dry, false),
+                "WET_TONNES" => ("t", ColumnBasis::Wet, false),
+                "MOISTURE_PCT" => ("wt_pct", ColumnBasis::Wet, false),
+                "SELLER_CU_PCT" | "BUYER_CU_PCT" | "UMPIRE_CU_PCT" | "SETTLEMENT_CU_PCT" => {
+                    ("wt_pct", ColumnBasis::Dry, false)
+                }
+                "CU_PAYABLE_FRACTION" => ("ratio", ColumnBasis::Contained, true),
+                "PRICE_USD_PER_PAYABLE_CU_T" | "RC_USD_PER_PAYABLE_CU_T" => {
+                    ("usd_per_t", ColumnBasis::Payable, true)
+                }
+                "TC_USD_PER_DRY_T" => ("usd_per_t", ColumnBasis::Dry, true),
+                "OTHER_DEDUCTIONS_USD" | "NET_INVOICE_USD" => ("usd", ColumnBasis::None, true),
+                _ => continue,
+            };
+            invoice |= commercial;
+            expect_unit(self, name, unit)?;
+            if col.basis != Some(basis) || col.support != Some(ColumnSupport::PlantLot) {
+                return Err(Refusal::new(
+                    RefusalCode::UndeclaredUnitBasisOrTz107,
+                    format!("shipment requires {name} on {basis:?} basis at PlantLot support"),
+                ));
+            }
+        }
+        Ok(invoice)
+    }
+
     /// The optional comparison substitutes plant-lot assays into measured
     /// period grades on declared dry tonnes. A wet assay is not interchangeable.
     pub fn check_composite_basis(&self) -> Result<(), Refusal> {
@@ -573,6 +614,57 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).expect("mkdir");
         dir
+    }
+
+    #[test]
+    fn invoice_columns_cannot_change_their_denominator_or_currency() {
+        use crate::dialects::{ColumnBasis, ColumnSupport};
+        let mut file = import_one(
+            &temp_cas("invoice-basis"),
+            &workspace_root(),
+            Path::new("tests/plant/shipment_settled.csv"),
+            RecoveryLedFamily::Shipment,
+            PersonalColumnPolicy::Refuse,
+        )
+        .unwrap();
+        assert!(file.check_shipment_basis().unwrap());
+        for (name, wrong) in [
+            ("PRICE_USD_PER_PAYABLE_CU_T", ColumnBasis::Contained),
+            ("TC_USD_PER_DRY_T", ColumnBasis::Wet),
+            ("RC_USD_PER_PAYABLE_CU_T", ColumnBasis::Dry),
+            ("SETTLEMENT_CU_PCT", ColumnBasis::Recovered),
+        ] {
+            let col = file
+                .report
+                .resolved_columns
+                .iter()
+                .position(|c| c.column_name == name)
+                .unwrap();
+            let original = file.report.resolved_columns[col].basis.replace(wrong);
+            assert_eq!(
+                file.check_shipment_basis().unwrap_err().code,
+                "FMINE-REF-107"
+            );
+            file.report.resolved_columns[col].basis = original;
+        }
+        let net = file
+            .report
+            .resolved_columns
+            .iter()
+            .position(|c| c.column_name == "NET_INVOICE_USD")
+            .unwrap();
+        file.report.resolved_columns[net].support = Some(ColumnSupport::PeriodAggregate);
+        assert_eq!(
+            file.check_shipment_basis().unwrap_err().code,
+            "FMINE-REF-107"
+        );
+        file.report.resolved_columns[net].support = Some(ColumnSupport::PlantLot);
+        file.column_units
+            .insert("NET_INVOICE_USD".into(), "usd_m".into());
+        assert_eq!(
+            file.check_shipment_basis().unwrap_err().code,
+            "FMINE-REF-107"
+        );
     }
 
     #[test]

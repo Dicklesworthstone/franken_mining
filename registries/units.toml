@@ -103,6 +103,13 @@ description = "Unitless mass fraction in [0, 1]"
 # Public-lane money units (bd-a28f.1): the issuer prints costs in US$ millions and unit costs in US$ per troy
 # ounce. Scales are relative to one US dollar and to US$ per gram (oz_t = 31.1034768 g exact).
 [[unit]]
+code = "usd"
+dimension = "Money"
+scale_num = 1
+scale_den = 1
+description = "US dollars per declared amount, before rounding"
+
+[[unit]]
 code = "usd_m"
 dimension = "Money"
 scale_num = 1000000

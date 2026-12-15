@@ -23,7 +23,15 @@ use fmine_units::ExactQty;
 pub const MET_IMPORT_PARITY_NO_CLAIM: &str = "Parity checks arithmetic reproduction against the site's own printed metallurgical balance on its exact printed rounding interval without adding unstated tolerances. Parity with a biased site statement is not physical truth and does not attest sampling accuracy or regulatory compliance.";
 
 /// Machine-readable documentation block for `fmine robot-docs` (`plant met-import`).
-pub const ROBOT_DOCS_JSON: &str = r#"{"verb":"plant met-import","usage":"plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv> [--provisional-shipment <csv>]] [--feed-tag <csv>] [--strip-personal]","dialects":["met_balance_month_v1","met_sampler_record_v1","met_assay_record_v1","met_shipment_v1","met_feed_tag_v1"],"determinism":"Exact","shipment_restatement":"Provide --provisional-shipment and --shipment for earlier and later records. Both use SETTLEMENT_CU_PCT on declared dry tonnes. Exact lot and physical interval identify matches.","personal_data_default":"refuse (FMINE-REF-303; --strip-personal excludes declared personal columns)","no_claim":"Parity reproduces arithmetic on exact printed rounding intervals without unstated site tolerances; parity with a biased statement is not physical truth."}"#;
+pub const ROBOT_DOCS_JSON: &str = concat!(
+    r#"{"verb":"plant met-import","usage":"plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv> [--provisional-shipment <csv>]] [--feed-tag <csv>] [--strip-personal]","#,
+    r#""dialects":["met_balance_month_v1","met_sampler_record_v1","met_assay_record_v1","met_shipment_v1","met_feed_tag_v1"],"determinism":"Exact","#,
+    r#""composite_review":"COMPOSITE_SAMPLE_ID on each balance stream links to SAMPLE_ID in sampler and assay files. Only matching whole-period composites available at statement close qualify.","#,
+    r#""shipment_restatement":"Provide --provisional-shipment and --shipment for earlier and later records. Both use SETTLEMENT_CU_PCT on declared dry tonnes. Exact lot and physical interval identify matches.","#,
+    r#""invoice_columns":["CU_PAYABLE_FRACTION","PRICE_USD_PER_PAYABLE_CU_T","TC_USD_PER_DRY_T","RC_USD_PER_PAYABLE_CU_T","OTHER_DEDUCTIONS_USD","NET_INVOICE_USD"],"#,
+    r#""invoice_review":"Any invoice column requests all six fields per supplied shipment row. Results in shipment_restatement.lots[].invoice use exact USD at 100% project basis. Check status on every lot. A missing counterpart has no change. No payment or plant-to-shipment link is inferred.","#,
+    r#""personal_data_default":"refuse (FMINE-REF-303; --strip-personal excludes declared personal columns)","no_claim":"Parity reproduces arithmetic on exact printed rounding intervals without unstated site tolerances; parity with a biased statement is not physical truth."}"#
+);
 
 /// Physical stream role in a monthly metallurgical balance (`BD-336`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]

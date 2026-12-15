@@ -49,6 +49,29 @@ days after close. The comparison stays on hold. Use `--json` in place of `--form
 for the source hashes, exact amounts and per-month findings. This exercise assumes one circuit at
 100% project ownership. It provides no evidence of savings or performance at an operating mine.
 
+### Why did the final copper invoice change?
+
+**FACT (synthetic example).** The controller sees an invoice increase of **$113,500**.
+The [provisional terms](tests/plant/shipment_provisional.csv#L3) and
+[settled terms](tests/plant/shipment_settled.csv#L2) imply an increase of **$116,000**.
+Run the same review with both shipment exports to see where the figures diverge.
+
+```sh
+fmine plant met-import --cas runs/invoice-check \
+  --balance tests/plant/composite_balance.csv \
+  --sampler tests/plant/composite_sampler.csv \
+  --assay tests/plant/composite_assay.csv \
+  --shipment tests/plant/shipment_settled.csv \
+  --provisional-shipment tests/plant/shipment_provisional.csv --format markdown
+```
+
+Lot A shipped at 980 dry tonnes and settled at 25% copper. The buyer owes for 96% of that
+metal under the example terms, or 235.2 tonnes. At $9,250 per payable tonne, gross value is
+$2,175,600. Subtract $83,300 for treatment, $49,392 for refining and $1,908 in other deductions.
+The result is $2,041,000. The stated invoice is $2,038,500. Check the invoice lines and
+deductions for the **$2,500 difference**. Lot B has only a provisional figure, so its change
+stays unknown. The files do not connect either shipment to a specific month of production.
+
 ### Delivery status
 
 **FACT.** M0 public assurance remains open. The separate ultimate-pit gate records an exact match on

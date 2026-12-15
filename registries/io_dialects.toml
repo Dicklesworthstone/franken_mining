@@ -909,6 +909,61 @@ support = "plant_lot"
 crs = "none"
 pii_class = "none"
 
+# DESIGN (bd-7ehc). One complete copper-only invoice per lot and vintage.
+[[column]]
+dialect = "met_shipment_v1"
+column = "CU_PAYABLE_FRACTION"
+unit = "ratio"
+basis = "contained"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "PRICE_USD_PER_PAYABLE_CU_T"
+unit = "usd_per_t"
+basis = "payable"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "TC_USD_PER_DRY_T"
+unit = "usd_per_t"
+basis = "dry"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "RC_USD_PER_PAYABLE_CU_T"
+unit = "usd_per_t"
+basis = "payable"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "OTHER_DEDUCTIONS_USD"
+unit = "usd"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
+[[column]]
+dialect = "met_shipment_v1"
+column = "NET_INVOICE_USD"
+unit = "usd"
+basis = "none"
+support = "plant_lot"
+crs = "none"
+pii_class = "none"
+
 [[column]]
 dialect = "met_shipment_v1"
 column = "PHYSICAL_START_NS"

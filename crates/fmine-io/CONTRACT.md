@@ -621,6 +621,9 @@ local test authority is an independent time witness. Its input fingerprints perm
 - DESIGN (bd-7ehc). `met_balance::import_one` reads a bounded regular file and refuses rejected
   rows. `check_composite_basis` checks the registered dry grade units and sample supports before
   matching balance `COMPOSITE_SAMPLE_ID` to sampler and assay `SAMPLE_ID`. No link is inferred.
+  `check_shipment_basis` checks each registered shipment mass, assay and commercial column at
+  plant-lot support. The `payable` basis identifies the denominator of copper price and refining
+  rates. Treatment uses dry concentrate. Monetary amounts use USD, with no currency conversion.
 
 ## 12. Proof obligations
 ### Proof obligations and controls (`PO-*`)
