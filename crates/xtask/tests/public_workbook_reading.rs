@@ -658,8 +658,48 @@ mod mine_ledger {
         assert_eq!(sold.printed_share.as_deref(), Some("84"));
         assert_eq!(q1.refusals.len(), 1);
         assert_eq!(q1.refusals[0].locator, "2030Q1:Summary QTD!B4");
+        assert_eq!(
+            q1.refusals[0].reason,
+            "copper summary quantity is in Mlbs but requires kt"
+        );
         assert!(read("Summary QTD draft", "2030Q1").values.is_empty());
         assert!(read("Summary QTD", "2030Q2").values.is_empty());
+    }
+
+    #[test]
+    fn copper_pound_refusals_preserve_gold_and_pass_the_numeric_citation_gate() {
+        use fmine_public::citation::uncited;
+        let headers = [
+            "Copper produced (Mlbs 100% basis)",
+            "Copper produced (Mlbs attributable share)",
+            "Copper sold (Mlbs attributable share)",
+            "Total Cost of sales ($/lb)",
+        ];
+        let rows = [("Example (45%)", ["100", "45", "44"])];
+        let copper: &[(&str, &[&str])] = &[("Copper site", &["260", "130", "128", "2.91"])];
+        let sheets = [
+            summary_cols("QTD", "three", &headers, copper),
+            summary("YTD", "twelve", GOLD, &rows),
+        ];
+        let bytes = build_minimal_xlsx_styled(&sheets, None);
+        let book = Workbook::from_bytes("example.xlsx", &bytes).unwrap();
+        let read = read_mine_stats(&book, "2030Q4", None).unwrap();
+        assert_eq!(read.values.len(), 4);
+        assert_eq!(read.values[0].label, "cos_usd_per_lb");
+        assert_eq!(read.values[0].locator, "2030Q4:QTD!E5");
+        assert_eq!(read.values[1].label, "au_prod_100_koz");
+        assert_eq!(read.values[2].label, "au_prod_attr_koz");
+        assert_eq!(read.values[3].label, "au_sold_attr_koz");
+        assert_eq!(read.refusals.len(), 3);
+        for (r, cell) in read.refusals.iter().zip(["B4", "C4", "D4"]) {
+            assert_eq!(r.locator, format!("2030Q4:QTD!{cell}"));
+            assert!(r.reason.contains("Mlbs") && r.reason.contains("kt"));
+            let json = |suffix: &str| format!(r#"{{"reason":"{}{suffix}"}}"#, r.reason);
+            assert!(uncited(&json("")).is_empty());
+            let bad = uncited(&json(" 100%"));
+            assert_eq!(bad.len(), 1);
+            assert_eq!(bad[0].kind, "number_in_prose");
+        }
     }
 
     /// The ledger over `(quarter, sheets)` workbooks, with the reader's refusal locators.

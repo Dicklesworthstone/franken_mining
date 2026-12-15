@@ -606,13 +606,9 @@ fn push_value(
 }
 
 fn refuse(read: &mut MineStatsRead, sheet: &Sheet, row: u32, col: u32, reason: String) {
+    let column = col_index_to_letters(col);
     read.refusals.push(CellRefusal {
-        locator: format!(
-            "{}:{}!{}{row}",
-            read.quarter,
-            sheet.name,
-            col_index_to_letters(col)
-        ),
+        locator: format!("{}:{}!{column}{row}", read.quarter, sheet.name),
         reason,
     });
 }
@@ -720,7 +716,6 @@ fn supported_sold_cost_header(raw: &str, field: &str, metal: &str) -> bool {
 /// field but no metal is refused (`Err`).
 fn summary_field(header: &str) -> Result<Option<String>, String> {
     let raw = collapse(header).to_lowercase();
-    let per_100 = raw.contains("100%");
     let n: String = raw.chars().filter(|c| !c.is_ascii_digit()).collect();
     // A cost header can explicitly name its denominator ("per ounce sold"). It remains a rate,
     // provided the exact name, unit and denominator retain the field's standard cost definition.
@@ -732,7 +727,7 @@ fn summary_field(header: &str) -> Result<Option<String>, String> {
         "c1"
     } else if n.contains("all-in sustaining") {
         "aisc"
-    } else if n.contains("produced") && per_100 {
+    } else if n.contains("produced") && raw.contains("100%") {
         "prod_100"
     } else if n.contains("produced") && n.contains("attributable") {
         "prod_attr"
@@ -753,6 +748,11 @@ fn summary_field(header: &str) -> Result<Option<String>, String> {
     // The unit the field id promises must be the one printed: ounces in thousands, copper in kilotonnes, costs
     // per ounce or per pound. Any other unit is refused rather than emitted under a wrong unit.
     let quantity = matches!(field, "prod_100" | "prod_attr" | "sold_attr");
+    // DESIGN (bd-m4cr). Keep the basis on the cited header. Copying its percentage
+    // into diagnostic prose blocks even unrelated gold Claims at the citation gate.
+    if quantity && metal == "cu" && raw.contains("(mlbs ") {
+        return Err("copper summary quantity is in Mlbs but requires kt".into());
+    }
     let spellings: &[&str] = match (quantity, metal) {
         (true, "au") => &["(000s oz"],
         (true, _) => &["(kt ", "(thousands of tonnes"],
