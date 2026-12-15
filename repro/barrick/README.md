@@ -203,6 +203,32 @@ the original registry is still its exact prefix. Keep all transcription files ou
 Look for the page citations under `workbook_comparisons.rows[].basis_citations`. The original Claim keys
 remain unprinted. Historical `--through` runs deliberately skip local PDF evidence.
 
+### Compare annual gold production and sales across joint ventures
+
+**DESIGN (bd-xzvb.1, bd-xzvb.3). JV-sensitive.** From public filings. No affiliation with
+either issuer implied. Keep the output private. Start at the repository root with the registered
+Barrick workbooks, FY2024 and FY2025 MD&A PDFs, `pdftotext` and `mutool` on PATH, and the original
+FY2023–25 10-K and 20-F files under
+`corpus_of_input_docs/downloaded/partners/`. The [Newmont](../../registries/sources/newmont.toml)
+and [AngloGold Ashanti](../../registries/sources/anglogold_ashanti.toml) registers give the names
+and SHA-256 digests. Use a fresh private `$scratch` directory and set `$original` to the
+[FY2023 workbook](2023Q4.toml) from the historical replay below.
+
+```sh
+set -e
+fmine assure public --issuer barrick --through 2025Q4 --json > "$scratch/assurance.json"
+uv run --with openpyxl==3.1.5 python3 -IB repro/barrick/jv_review.py "$scratch/assurance.json" \
+  --as-of 2026-03-26 --original-2023 "$original" --review "$scratch/jv.html" > "$scratch/jv.json"
+uv run --with openpyxl==3.1.5 python3 -IB repro/barrick/test_jv_review.py "$scratch/assurance.json" "$original" -v
+```
+
+Choose a measure in the offline HTML to see both reports, ownership fractions and rounding
+ranges on a common project basis. JSON preserves the exact fractions. The cutoff uses SEC filing
+dates and inferred workbook release dates. Omitting `--original-2023` leaves that year unavailable.
+The review checks original cells against the supplied assurance report for FY2024–25. Two software
+readers check the FY2023 workbook and each partner table. These are conditional comparisons.
+Confirm the operating scope and obtain independent human readings before using a MirrorCard.
+
 ### Review a site's guidance at a quarterly cutoff
 
 **DESIGN (bd-230t.5).** From the repository root use the registered Mine Stats workbooks and
