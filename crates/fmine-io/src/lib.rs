@@ -220,7 +220,7 @@ impl HtmlDocument {
             artifact_path,
             sha256: fmine_core::hash::sha256(bytes).0,
             bytes: bytes.to_vec(),
-            tables: html_tables(text)?,
+            tables: html_tables(text, false)?,
         })
     }
 
@@ -731,7 +731,7 @@ fn html_cell_value(text: &str, plain: bool) -> (CellValue, Option<numtok::Number
     (CellValue::Text(text.into()), None)
 }
 
-fn html_tables(html: &str) -> HtmlResult<Vec<HtmlSourceTable>> {
+fn html_tables(html: &str, xhtml: bool) -> HtmlResult<Vec<HtmlSourceTable>> {
     let lower = html.to_ascii_lowercase();
     let mut tables = Vec::new();
     let mut active: Option<HtmlBuilder> = None;
@@ -797,7 +797,10 @@ fn html_tables(html: &str) -> HtmlResult<Vec<HtmlSourceTable>> {
             }
             continue;
         }
-        if html_hidden(&tag)
+        // FACT. Newmont FY2024 t25, 2025Q2 t71 and 2026Q2/Q3 t65 use this
+        // exact empty XHTML spacer. Preserve its ordinal. Never admit content.
+        let spacer = xhtml && &html[start..at] == r#"<td colspan="3" style="display:none"/>"#;
+        if (html_hidden(&tag) && !spacer)
             || matches!(
                 tag.name.as_str(),
                 "template" | "noscript" | "plaintext" | "noembed" | "noframes" | "ix:hidden"
@@ -867,7 +870,7 @@ fn html_tables(html: &str) -> HtmlResult<Vec<HtmlSourceTable>> {
                 }
             }
             "td" | "th" => {
-                if tag.self_closing {
+                if tag.self_closing && !xhtml {
                     return Err(html_refusal("cell cannot be self-closing"));
                 }
                 if tag.closing {
@@ -888,6 +891,11 @@ fn html_tables(html: &str) -> HtmlResult<Vec<HtmlSourceTable>> {
                         runs: 0,
                         plain: true,
                     });
+                    // DESIGN. In the selected SEC XHTML tables an empty td still
+                    // occupies its declared columns. Ordinary HTML remains strict.
+                    if tag.self_closing {
+                        table.close_cell(at, html, &mut budget)?;
+                    }
                 }
             }
             _ => {

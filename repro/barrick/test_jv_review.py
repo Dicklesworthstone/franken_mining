@@ -1,8 +1,14 @@
 """JV-sensitive. Run with the public assurance JSON and the original FY2023 Mine Stats workbook."""
 
+import argparse
+import json
+import re
+import shutil
+import subprocess
 import sys
 import tomllib
 import unittest
+from datetime import date, timedelta
 from fractions import Fraction as F
 from pathlib import Path
 
@@ -17,6 +23,88 @@ EXPECTED = {
     j.PV: [(559, 335, 335, 224, None), (586, 352, 351, 235, None), (632, 379, 383, 253, None)],
     j.KIBALI: [(763, 343, 343, 343, 343), (686, 309, 309, 309, 309), (674, 303, 298, 303, 298)],
 }
+
+
+def check_native(test, data):
+    """Compare each actual CLI result with the independent filing readers, including refusals."""
+    executable = shutil.which("fmine")
+    if executable is None:
+        test.fail("Put the fmine build under test on PATH before using --native")
+    binary = Path(executable).resolve(strict=True)
+
+    def closed_bounds(interval):
+        test.assertFalse(interval["lo_strict"])
+        test.assertFalse(interval["hi_strict"])
+        return tuple(F(int(interval[k]["num"]), int(interval[k]["den"])) for k in ("lo", "hi"))
+
+    for row in data["rows"]:
+        period = row.get("quarter", str(row["year"]) + "FY")
+        asset = {j.NGM: "ngm", j.PV: "pueblo-viejo", j.KIBALI: "kibali"}[row["asset"]]
+        metric = "sold" if row["metric"] == "sales" else "production"
+        args = [binary, "mirror", "--asset", asset, "--metric", metric, "--period", period, "--json"]
+        root = archive_root if period == "2023FY" else j.ROOT
+
+        def invoke(cut):
+            cp = subprocess.run([*args, "--as-of", cut], cwd=root, capture_output=True, timeout=45, check=False)
+            test.assertTrue(cp.stdout, cp.stderr)
+            env = json.loads(cp.stdout)
+            test.assertEqual(cp.returncode, env["exit_code"], cp.stderr)
+            return env
+
+        with test.subTest(asset=asset, period=period, metric=metric):
+            if row["status"] == "unavailable":
+                env = invoke(data["as_of"])
+                test.assertNotEqual(env["exit_code"], 0)
+                test.assertEqual(env["refusal"]["code"], row["reason"].split()[0])
+                if "context" in row:
+                    test.assertIn(row["context"]["sha256"], env["refusal"]["what"])
+                continue
+            sources = row["sources"]
+            cut = max(s["published"] for s in sources.values())
+            before = (date.fromisoformat(cut) - timedelta(days=1)).isoformat()
+            test.assertEqual(invoke(before)["refusal"]["code"], "FMINE-REF-108")
+            env = invoke(cut)
+            test.assertEqual(env["exit_code"], 0, env["refusal"])
+            p = env["payload"]
+            test.assertFalse(p["gate_eligible"])
+            test.assertEqual(p["reading_mode"], "automated")
+            roles = {}
+            for s in p["sources"]:
+                key = "partner" if s["issuer"] != "barrick" else "project" if s["basis"] == "100%" else "barrick"
+                test.assertNotIn(key, roles.values())
+                test.assertEqual(s["issuer"], row["partner"] if key == "partner" else "barrick")
+                ref = sources[key]
+                loc = ref["at"]
+                if key == "partner" and asset == "kibali" and "quarter" in row:
+                    loc = re.sub(r"t(\d+) r(\d+) c3", r"Table\1!C\2", loc)
+                test.assertEqual((s["raw_token"], s["printed_koz"], s["published_at"], s["published_at_basis"]),
+                                 (ref["raw"], j.token(ref["raw"]), ref["published"], ref["published_basis"]))
+                anchor = s["source"]
+                test.assertEqual((Path(anchor["artifact"]).name, anchor["sha256"], anchor["locator"]),
+                                 (ref["file"], ref["sha256"], loc))
+                test.assertEqual(s["basis"].split("%")[0], ref["percent"])
+                roles[loc] = key
+            test.assertEqual(set(roles.values()), set(sources))
+            test.assertCountEqual((c["source"]["locator"] for c in p["normalized"]), roles.keys())
+            for c in p["normalized"]:
+                key = roles[c["source"]["locator"]]
+                test.assertEqual(closed_bounds(c["interval_koz"]), row["bounds"][key])
+            if row["status"] == "overlap":
+                test.assertEqual(p["verdict"]["status"], "consistent")
+                test.assertEqual(closed_bounds(p["common"]["interval_koz"]), row["common"])
+            else:
+                test.assertEqual(row["status"], "separated")
+                test.assertEqual(p["verdict"]["status"], "conflict")
+                test.assertTrue(p["verdict"]["certificate_digest"])
+                test.assertIsNone(p["common"])
+                # Indices address the canonical input order, not the display order.
+                order = [roles[c["source"]["locator"]] for c in p["inputs"]]
+                test.assertCountEqual(order, sources.keys())
+                sets = p["verdict"]["minimal_source_sets"]
+                test.assertTrue(sets)
+                for indices in sets:
+                    test.assertTrue(all(0 <= i < len(order) for i in indices))
+                    test.assertIn(tuple(sorted(order[i] for i in indices)), row["disjoint_pairs"])
 
 
 class IntervalChecks(unittest.TestCase):
@@ -72,6 +160,11 @@ class AnnualReview(unittest.TestCase):
                     self.assertEqual(missing["context"]["sha256"], prod["partner"]["sha256"])
                     self.assertEqual(missing["context"]["at"], "t13 r14 c1 · note 2 after t14" if year == 2025
                                      else "t13 r10 c1 · note 2 after t13")
+
+    def test_native_annual_mirrors(self):
+        if not archive_root:
+            self.skipTest("Use --native <FY2023 replay directory> with fmine on PATH")
+        check_native(self, self.data)
 
     def test_joint_ranges_independently_by_cross_multiplication(self):
         # Use signed integer numerators at a common ownership denominator of 200.
@@ -175,6 +268,11 @@ class QuarterlyReview(unittest.TestCase):
         cls.data = j.build(cls.raw, "2026-12-15", quarters=True)
         cls.index = {(r["quarter"], r["asset"], r["metric"]): r for r in cls.data["rows"]}
 
+    def test_native_quarterly_mirrors(self):
+        if not archive_root:
+            self.skipTest("Use --native <FY2023 replay directory> with fmine on PATH")
+        check_native(self, self.data)
+
     def test_printed_quarter_columns_are_not_ytd_or_comparatives(self):
         # FACT. QTD!B:D, 10-Q three-month production and gold AISC ounce denominator.
         # Each tuple gives NGM full/share/sold, PV full/share/sold, then partner
@@ -242,6 +340,33 @@ class QuarterlyReview(unittest.TestCase):
         self.assertIsNone(row["compatible_prints"])
         self.assertEqual(j.render(self.data).count("Check Barrick rows"), 1)
 
+    def test_phoenix_prints_separate_even_though_both_ngm_columns_add_up(self):
+        case = self.index["2026Q2", j.NGM, "production"]
+        self.assertEqual([r for r in self.data["rows"] if "operations" in r], [case])
+        sites = case["operations"]
+        self.assertEqual(list(sites), ["Carlin", "Cortez", "Turquoise Ridge", "Phoenix"])
+        for role, col, amounts in [("project", "B", [280, 169, 130, 44]), ("barrick", "C", [172, 104, 80, 26])]:
+            cells = [s["sources"][role] for s in sites.values()]
+            self.assertEqual([int(c["raw"]) for c in cells], amounts)
+            self.assertEqual(sum(amounts), int(case["sources"][role]["raw"]))
+            self.assertEqual([c["at"] for c in cells], [f"QTD!{col}{n}" for n in range(5, 9)])
+            self.assertTrue(all(c["sha256"] == case["sources"][role]["sha256"] for c in cells))
+        self.assertEqual([s for s, r in sites.items() if r["status"] == "separated"], ["Phoenix"])
+        self.assertEqual(sites["Phoenix"]["separation"], F(87, 2) - F(5300, 123))
+        page = j.render(self.data)
+        for text in ("2026Q2 · Phoenix", "Phoenix · Separated", "QTD!B8 · QTD!C8", "623 vs 623 koz", "382 vs 382 koz"):
+            self.assertIn(text, page)
+
+    def test_operation_needs_matching_assurance_claim(self):
+        pin = tomllib.loads((j.ROOT/"registries/sources/barrick.toml").read_text())
+        book = j.original(pin["source"], "Barrick_Q2_2026_Mine_Stats.xlsx", 2026, 2)
+        raw = j.registered(j.ROOT/pin["corpus_dir"]/book["file"], book)
+        cells = j.claims(self.raw, "QTD")
+        key = book["file"] + ":QTD!C8"
+        for altered in (None, {**cells[key], "subject": "Carlin"}, {**cells[key], "sha256": "0"*64}):
+            with self.assertRaisesRegex(ValueError, "202 .*QTD!C8"):
+                j.barrick(book, raw, 2026, {**cells, key: altered}, 2)
+
     def test_cutoff_and_unresolved_perimeter_are_separate(self):
         prior = j.build(self.raw, "2026-10-21", quarters=True)
         for r in prior["rows"]:
@@ -257,8 +382,14 @@ class QuarterlyReview(unittest.TestCase):
 
 
 if __name__ == "__main__":
-    report, workbook = map(Path, sys.argv[1:3])
-    quarters = "--quarters" in sys.argv[3:]
-    if quarters:
-        sys.argv.remove("--quarters")
-    unittest.main(argv=[sys.argv[0], *sys.argv[3:]])
+    cli = argparse.ArgumentParser(description=__doc__, allow_abbrev=False)
+    cli.add_argument("report", type=Path)
+    cli.add_argument("workbook", type=Path)
+    cli.add_argument("--quarters", action="store_true")
+    cli.add_argument("--native", type=Path, metavar="FY2023_DIR", help="check fmine on PATH against the originals")
+    options, test_args = cli.parse_known_args()
+    report, workbook, quarters = options.report, options.workbook, options.quarters
+    archive_root = options.native
+    if archive_root is not None and not archive_root.is_dir():
+        cli.error("--native requires the private FY2023 replay directory")
+    unittest.main(argv=[sys.argv[0], *test_args])

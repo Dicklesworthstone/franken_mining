@@ -235,6 +235,11 @@ The quarterly view checks the Barrick QTD sheets. The December 6-K reports stand
 for Kibali. Newmont's annual column cannot stand in for Q4. The view shows printed 2026Q3 Nevada
 amounts without assuming an effective date for the agreement. Use the same private paths as above.
 
+**DESIGN (bd-xzvb.3).** When the two Barrick production ranges disagree and its scope note names
+the four Nevada operations without Long Canyon, the review checks the original project and share
+cells for each mine. It shows both column sums and the mine-level ranges. This can narrow a question
+to one row even when the columns add up. The inquiry leaves the joint-venture verdict unchanged.
+
 ```sh
 fmine assure public --issuer barrick --through 2026Q3 --json > "$scratch/through-q3.json"
 uv run --with openpyxl==3.1.5 python3 -IB repro/barrick/jv_review.py "$scratch/through-q3.json" \
@@ -243,21 +248,46 @@ uv run --with openpyxl==3.1.5 python3 -IB repro/barrick/test_jv_review.py \
   "$scratch/through-q3.json" "$original" --quarters -v
 ```
 
-### Compare Kibali directly in the terminal
+### Compare both partners directly in the terminal
 
-**DESIGN (bd-xzvb.1, bd-xzvb.3).** For one quarter from 2025Q1 through 2026Q3, put the original
-Barrick Mine Stats workbook and AngloGold Ashanti operating statistics 6-K at their registered paths.
-From the repository root, run either command with a build containing the quarterly reader.
+**DESIGN (bd-xzvb.1, bd-xzvb.3).** Use the registered Mine Stats workbook and the partner's original
+10-K or 20-F for a calendar year, or 10-Q or 6-K for a quarter. The reader covers FY2023–25 and
+2025Q1–2026Q3. Run from the directory containing the registries and originals.
 
 ```sh
+fmine mirror --asset ngm --period 2025 --as-of 2026-03-26 --format markdown
+fmine mirror --asset pueblo-viejo --period 2026Q3 --as-of 2026-12-15 --format markdown
 fmine mirror --asset kibali --period 2026Q3 --metric production --as-of 2026-12-15 --format markdown
 fmine mirror --asset kibali --period 2026Q3 --metric sold --as-of 2026-12-15 --json
 ```
 
 The production comparison asks whether one project total could round to all three prints. Sales
-use just the two attributable prints. Each issuer reports 45% of the project. The remaining 10%
+use just the two attributable prints. At Kibali each issuer reports 45% of the project. The remaining 10%
 belongs to SOKIMO (E560). Each whole-koz print allows half a koz on either side before division by
 its interest. A conflict identifies incompatible assertions without choosing a correct reporter.
+
+For Nevada Gold Mines, read the cited Barrick scope note before interpreting a conflict. Confirm
+whether each partner included Long Canyon for that period. The Q3 2026 comparison refuses pending
+dated ownership terms. Newmont excludes Pueblo Viejo from attributable sales and reports no
+standalone Q4 10-Q. The command refuses those requests instead of substituting annual values.
+
+To check every native result against the independent readers, create a private FY2023 directory
+under the fresh scratch path used above and put the build under test first on PATH.
+Keep actual copies inside the directory because the
+reader checks that each source resolves within its workspace. This leaves the M0 population unchanged.
+
+```sh
+set -e
+old=$(mktemp -d "${scratch:?}/jv.XXXXXXXX")
+docs=corpus_of_input_docs/downloaded
+mkdir -p "$old/registries/sources" "$old/$docs/partners" "$old/$docs/mine_stats"
+cat registries/sources/barrick.toml repro/barrick/2023Q4.toml >> "$old/registries/sources/barrick.toml"
+cp registries/sources/newmont.toml registries/sources/anglogold_ashanti.toml "$old/registries/sources/"
+cp -L "$original" "$old/$docs/mine_stats/Barrick_Q4_2023_Mine_Stats.xlsx"
+cp "$docs/partners/nem-20231231.htm" "$docs/partners/au-20231231.htm" "$old/$docs/partners/"
+uv run --with openpyxl==3.1.5 python3 -IB repro/barrick/test_jv_review.py \
+  "$scratch/through-q3.json" "$original" --quarters --native "$old" -v
+```
 
 The publication cutoff uses the dates and evidence labels in today's registry, including inferred
 workbook dates. These automated checks are JV-sensitive and carry no human review credit. To use

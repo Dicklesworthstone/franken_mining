@@ -43,7 +43,7 @@ mod kibali {
         };
         let text = |s: &str| MinimalCell::Text(s.into());
         let row = if release == "2026Q3" { 16 } else { 17 };
-        let book = build_minimal_xlsx(&[MinimalSheet {
+        let mut sheet = MinimalSheet {
             name: "QTD".into(),
             hidden: false,
             cells: vec![
@@ -70,7 +70,28 @@ mod kibali {
                 (format!("C{row}"), MinimalCell::Number(produced.into())),
                 (format!("D{row}"), MinimalCell::Number(sold.into())),
             ],
-        }]);
+        };
+        if change.starts_with("jv-") {
+            sheet.cells.extend([
+                ("A9".into(), text("Nevada Gold Mines LLC (61.5%)2")),
+                ("B9".into(), MinimalCell::Number(1000.0)),
+                ("C9".into(), MinimalCell::Number(615.0)),
+                ("D9".into(), MinimalCell::Number(615.0)),
+                ("A12".into(), text("Pueblo Viejo (60%)")),
+                ("B12".into(), MinimalCell::Number(200.0)),
+                ("C12".into(), MinimalCell::Number(120.0)),
+                ("D12".into(), MinimalCell::Number(121.0)),
+                (
+                    "A31".into(),
+                    text("2 Our 61.5% interest in Carlin, Cortez, Turquoise Ridge and Phoenix."),
+                ),
+            ]);
+            if index == 3 {
+                sheet.name = "YTD".into();
+                sheet.cells[0].1 = text("For the twelve months ended December 31,");
+            }
+        }
+        let book = build_minimal_xlsx(&[sheet]);
         let workbook = format!(
             "{}[[source]]\nfile = \"Stats.xlsx\"\nkind = \"mine_stats\"\nquarter = \"{release}\"\n\
              path = \"Stats.xlsx\"\nurl_basis = \"W1 table\"\nbytes = {}\nsha256 = \"{}\"\n\
@@ -140,10 +161,157 @@ mod kibali {
     }
 
     fn run(root: &Path, period: &str, metric: &str, cut: &str) -> fmine_cli::Envelope {
+        filed(root, "kibali", period, metric, cut)
+    }
+
+    fn filed(
+        root: &Path,
+        asset: &str,
+        period: &str,
+        metric: &str,
+        cut: &str,
+    ) -> fmine_cli::Envelope {
         let args = [
-            "mirror", "--asset", "kibali", "--period", period, "--as-of", cut, "--metric", metric,
+            "mirror", "--asset", asset, "--period", period, "--as-of", cut, "--metric", metric,
         ];
         fmine_cli::invoke(&args.map(String::from), root).0
+    }
+
+    // DESIGN. Deliberately different prior-year values and empty XHTML cells.
+    // Off-by-one selection would give either a false match or a different conflict.
+    fn newmont(annual: bool, change: &str) -> PathBuf {
+        let index = if annual { 3 } else { 0 };
+        let root = fixture(index, &format!("jv-{change}"));
+        let (release, month, ..) = CASES[index];
+        let (form, span, n) = if annual {
+            ("10-K", "Year", 74)
+        } else {
+            ("10-Q", "Three Months", 63)
+        };
+        let mut tables = vec!["<table><tr><td/></tr></table>".to_string(); 76];
+        tables[13].push_str(
+            "Attributable gold ounces sold excludes ounces related to the Pueblo Viejo mine.",
+        );
+        tables[n - 1] = format!(
+            "<table><tr><td colspan=\"3\" style=\"display:none\"/></tr><tr><td/><td>Gold or Other Metals Produced</td></tr>\
+             <tr><td>{span} Ended {month},</td><td>2025</td></tr>\
+             <tr><td>Gold</td><td>(ounces in thousands)</td></tr>\
+             <tr><td>NGM</td><td colspan=\"2\">385</td><td>999</td></tr>\
+             <tr><td>Attributable gold from equity method investments (12)</td><td>(ounces in thousands)</td></tr>\
+             <tr><td>Pueblo Viejo (40%)</td><td>80</td></tr></table>"
+        );
+        if annual {
+            tables[22] = "<table><tr><td/></tr><tr><td>NGM, Nevada, U.S. (38.5% owned) proportionate consolidation Carlin Cortez Turquoise Ridge Phoenix Long Canyon</td></tr></table>".into();
+            tables[24] = format!(
+                "<table><tr><td/></tr><tr><td/><td>Mining and Production Detail (1)</td></tr>\
+                <tr><td>Year Ended December 31, 2025</td>{}<td>Ounces Produced</td><td/><td>Ounces Sold</td></tr>\
+                <tr>{}<td>Consolidated</td></tr><tr><td>NGM</td>{}<td>385</td><td/><td/><td>1,006</td></tr></table>\
+                All amounts are reported in thousands unless otherwise noted.",
+                "<td/>".repeat(8),
+                "<td/>".repeat(19),
+                "<td/>".repeat(26)
+            );
+        } else {
+            tables[66].push_str("38.5% interest in NGM");
+            tables[75] = format!(
+                "<table><tr><td/></tr><tr><td>Three Months Ended March 31, 2025</td>{}<td>Ounces (000) Sold</td></tr>\
+                 <tr><td>Gold</td></tr><tr><td>NGM</td>{}<td>388</td><td>385</td></tr></table>",
+                "<td/>".repeat(16),
+                "<td/>".repeat(24)
+            );
+        }
+        let doc = tables.concat();
+        let doc = match change {
+            "units" => doc.replace("ounces in thousands", "kilograms"),
+            "hidden" => doc.replace("colspan=\"2\"", "hidden"),
+            "concealed" => doc.replace(
+                "style=\"display:none\"/>",
+                "style=\"display:none\">385</td>",
+            ),
+            "interest" => doc.replace("38.5%", "40%"),
+            "mismatch" => doc.replace(">385</td><td/>", ">384</td><td/>"),
+            "note" => doc.replace("All amounts", "Some amounts"),
+            _ => doc,
+        };
+        let profile = format!(
+            "schema = \"fmine.sources.v1\"\nissuer = \"newmont\"\ncorpus_dir = \"corpus\"\n\
+             retrieved_utc = \"synthetic\"\nurl_prefix = \"https://example.invalid/\"\n\
+             [[subject]]\nname = \"NGM\"\n[[subject]]\nname = \"Pueblo Viejo\"\n\
+             [[html]]\nfile = \"nem.htm\"\nrelease = \"{release}\"\nurl = \"https://example.invalid/nem.htm\"\n\
+             url_basis = \"W1 table\"\npublished_at = \"2026-11-10\"\npublished_at_basis = \"FACT: SEC {form} fixture\"\n\
+             bytes = {}\nsha256 = \"{}\"\n",
+            doc.len(),
+            sha256(doc.as_bytes()).to_hex()
+        );
+        fs::write(root.join("registries/sources/newmont.toml"), profile).unwrap();
+        fs::write(root.join("corpus/nem.htm"), doc).unwrap();
+        root
+    }
+
+    #[test]
+    fn newmont_respects_years_shares_scope_and_sales_exclusion() {
+        for (annual, period, at, raw) in [
+            (true, "2025", "t25 r5 c31", "1,006"),
+            (false, "2025Q1", "t76 r4 c26", "388"),
+        ] {
+            let root = newmont(annual, "valid");
+            let compare = |asset, metric| filed(&root, asset, period, metric, "2026-11-10");
+            for (asset, share) in [("ngm", "38.5%"), ("pueblo-viejo", "40%")] {
+                let result = compare(asset, "production");
+                assert_eq!(result.exit_code, 0, "{:?}", result.refusal);
+                let md = result.rendered_markdown.unwrap();
+                assert!(md.contains("Consistent") && md.contains(share), "{md}");
+                assert!(md.contains(if asset == "ngm" {
+                    "Long Canyon"
+                } else {
+                    "equity method"
+                }));
+            }
+            let sold = compare("ngm", "sold");
+            let md = sold.rendered_markdown.unwrap();
+            assert!(
+                md.contains(at) && md.contains(raw) && md.contains("exclusion certificate"),
+                "{md}"
+            );
+            let missing = compare("pueblo-viejo", "sold").refusal.unwrap();
+            assert_eq!(missing.code, "FMINE-REF-201");
+            assert!(missing.what.contains("nem.htm after t14"));
+            let refusal = |period, cut| {
+                filed(&root, "ngm", period, "production", cut)
+                    .refusal
+                    .unwrap()
+                    .code
+            };
+            assert_eq!(refusal(period, "2026-11-09"), "FMINE-REF-108");
+            assert_eq!(refusal("2025Q4", "2026-11-10"), "FMINE-REF-201");
+            assert_eq!(refusal("2026Q3", "2026-11-10"), "FMINE-REF-104");
+        }
+    }
+
+    #[test]
+    fn newmont_malformed_or_unconfirmed_footing_cannot_produce_a_conflict() {
+        for (annual, case, code) in [
+            (false, "units", "208"),
+            (false, "hidden", "208"),
+            (false, "concealed", "208"),
+            (false, "interest", "104"),
+            (true, "mismatch", "208"),
+            (true, "note", "208"),
+        ] {
+            let root = newmont(annual, case);
+            let env = filed(
+                &root,
+                "ngm",
+                if annual { "2025FY" } else { "2025Q1" },
+                "sold",
+                "2026-11-10",
+            );
+            assert_eq!(
+                env.refusal.unwrap().code,
+                format!("FMINE-REF-{code}"),
+                "{case}"
+            );
+        }
     }
 
     fn check(root: &Path, index: usize, cut: &str) {

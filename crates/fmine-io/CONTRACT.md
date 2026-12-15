@@ -263,9 +263,13 @@ for current reuse; an unpinned replay establishes only internal consistency of t
 
 ## 4. Invariants
 ### Reader, journal and OMF invariants
-- DESIGN (bd-xzvb.1). `source::kibali::quarter` checks both publication dates before reading bytes,
-  verifies whole-file pins, and checks the QTD and 6-K period, metric, unit and ownership cells. Only
-  the prefix through the named operating table is parsed. The 2025Q1 adapter recognizes the exact empty
+- DESIGN (bd-xzvb.1). `source::jv::read` checks both publication dates before reading bytes,
+  verifies whole-file pins and checks the QTD or annual YTD period, metric, unit and ownership cells.
+  For SEC 10-K, 10-Q and 20-F documents, t/r/c count source tables, rows and cells from one before span
+  expansion. An empty XHTML cell occupies one source position. The exact self-closing Newmont spacer
+  with colspan 3 and display none contains no value. Hidden content still refuses. Each table is bounded by the
+  ordinary HTML byte and grid limits. The annual file containing the tables is bounded at 32 MiB.
+  For a 6-K, only the prefix through the named operating table is parsed. The 2025Q1 reader recognizes the exact empty
   page-header spacer in tables 1, 3 and 6. Selected tables are unchanged. Citations bind the entire file.
   These automated readings supply no human transcription, historical availability proof or issuer endorsement.
 - `IoError`, `HtmlTable`, `extract_html_tables`

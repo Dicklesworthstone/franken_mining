@@ -107,7 +107,7 @@ pub struct Selection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Public(Selection),
-    Kibali(Period, String, MirrorMetric),
+    Filed(RegisteredAssetId, Period, String, MirrorMetric),
     Synthetic,
     SyntheticMetric(MirrorMetric),
     SyntheticCapex,
@@ -149,22 +149,15 @@ fn normalize_issuer_key(issuer: &str) -> String {
     issuer.trim().to_ascii_lowercase().replace('-', "_")
 }
 
-/// Enforce the `BD-346.S2` JV mirror `PairRegistry` perimeter, unresolved vend-in boundary, and
-/// partner-issuer membership whenever `--asset` names a registered JV (`ngm`, `pueblo-viejo`,
-/// `kibali`). Invented/unregistered fixture assets return `Ok(None)`.
-fn check_registered_pair_boundary(selection: &Selection) -> Result<Option<ResolvedPair>> {
-    let Ok(asset_id) = RegisteredAssetId::parse(&selection.asset) else {
-        return Ok(None);
-    };
-    let year = selection.period.year;
+/// Both filing readers and transcribed documents respect the dated vend-in boundary.
+fn dated_pair(asset_id: RegisteredAssetId, p: Period) -> Result<ResolvedPair> {
+    let year = p.year;
     let resolve = |kind| resolve_registered_pair(asset_id, PublicPeriod { year, kind });
-    let resolved = match (selection.period.first_month, selection.period.last_month) {
-        (1, 12) => resolve(PublicPeriodKind::FullYear)?,
-        (1, 3) | (4, 6) | (7, 9) | (10, 12) => {
-            resolve(PublicPeriodKind::Quarter(selection.period.last_month / 3))?
-        }
-        (1, 6) => resolve(PublicPeriodKind::H1)?,
-        (1, 9) => resolve(PublicPeriodKind::NineMonths)?,
+    match (p.first_month, p.last_month) {
+        (1, 12) => resolve(PublicPeriodKind::FullYear),
+        (1, 3) | (4, 6) | (7, 9) | (10, 12) => resolve(PublicPeriodKind::Quarter(p.last_month / 3)),
+        (1, 6) => resolve(PublicPeriodKind::H1),
+        (1, 9) => resolve(PublicPeriodKind::NineMonths),
         (7, 12) => {
             let q3 = resolve(PublicPeriodKind::Quarter(3))?;
             let q4 = resolve(PublicPeriodKind::Quarter(4))?;
@@ -174,19 +167,24 @@ fn check_registered_pair_boundary(selection: &Selection) -> Result<Option<Resolv
                     format!(
                         "{} H2 {} straddles a registered perimeter or share transition between Q3 and Q4",
                         asset_id.as_str(),
-                        selection.period.year
+                        year
                     ),
                 ));
             }
-            q3
+            Ok(q3)
         }
-        _ => {
-            return Err(fail(
-                RefusalCode::UndeclaredUnitBasisOrTz107,
-                format!("unsupported period {}", period(selection.period)),
-            ));
-        }
+        _ => Err(fail(
+            RefusalCode::UndeclaredUnitBasisOrTz107,
+            format!("unsupported period {}", period(p)),
+        )),
+    }
+}
+
+fn check_registered_pair_boundary(selection: &Selection) -> Result<Option<ResolvedPair>> {
+    let Ok(asset_id) = RegisteredAssetId::parse(&selection.asset) else {
+        return Ok(None);
     };
+    let resolved = dated_pair(asset_id, selection.period)?;
 
     let expected_issuers: std::collections::BTreeSet<String> = resolved
         .reporters
@@ -261,7 +259,7 @@ fn date_text(d: CivilDate) -> String {
     format!("{:04}-{:02}-{:02}", d.year, d.month, d.day)
 }
 
-/// With no document selectors, only Kibali quarterly gold can use automated extraction.
+/// Only a complete absence of document selectors permits automated extraction.
 pub fn parse(args: &[String]) -> std::result::Result<Command, String> {
     if args == ["mirror", "--synthetic"] {
         return Ok(Command::Synthetic);
@@ -343,14 +341,14 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, String> {
             );
         }
     };
-    if asset == "kibali"
+    if let Ok(id) = RegisteredAssetId::parse(asset)
         && !values
             .keys()
             .any(|k| k.starts_with("--left-") || k.starts_with("--right-"))
         && let MetricSelection::Single(kind @ (MirrorMetric::ProductionKoz | MirrorMetric::SoldKoz)) =
             metric
     {
-        return Ok(Command::Kibali(period, as_of.into(), kind));
+        return Ok(Command::Filed(id, period, as_of.into(), kind));
     }
     let reporters = [
         ReporterSelection {
@@ -681,7 +679,13 @@ fn synthetic(metric: MetricSelection) -> Result<Card> {
     card(selection, sources, &inputs, true)
 }
 
-fn kibali(root: &Path, p: Period, cut: &str, kind: MirrorMetric) -> Result<(String, String)> {
+fn filed(
+    root: &Path,
+    id: RegisteredAssetId,
+    p: Period,
+    cut: &str,
+    kind: MirrorMetric,
+) -> Result<(String, String)> {
     use fmine_claim::{AdditivityClass, Confidentiality, Representation, SpatialSupport};
     use fmine_evidence::{EpistemicStatus, KnowledgeState};
     use fmine_numerics::exact_feas::Convention;
@@ -693,22 +697,27 @@ fn kibali(root: &Path, p: Period, cut: &str, kind: MirrorMetric) -> Result<(Stri
             "expected gold production or sales",
         ));
     }
+    let asset = id.as_str();
+    let pair = dated_pair(id, p)?;
     let barrick = load_issuer_profile(root, "barrick")?;
-    let partner = load_issuer_profile(root, "anglogold_ashanti")?;
-    let prints = fmine_io::source::kibali::quarter(
+    let partner = load_issuer_profile(
+        root,
+        if id == RegisteredAssetId::Kibali {
+            "anglogold_ashanti"
+        } else {
+            "newmont"
+        },
+    )?;
+    let comparison = fmine_io::source::jv::read(
         root,
         &barrick.corpus_dir,
         &barrick.sources,
         &partner.html_sources,
-        &release,
-        cut,
-        kind == MirrorMetric::SoldKoz,
-    )?;
-    let pair = resolve_registered_pair(
-        RegisteredAssetId::Kibali,
-        PublicPeriod {
-            year: p.year,
-            kind: PublicPeriodKind::Quarter(p.last_month / 3),
+        fmine_io::source::jv::Request {
+            asset,
+            period: &release,
+            cut,
+            sold: kind == MirrorMetric::SoldKoz,
         },
     )?;
     let arithmetic = || {
@@ -717,22 +726,27 @@ fn kibali(root: &Path, p: Period, cut: &str, kind: MirrorMetric) -> Result<(Stri
             "invalid gold interval or interest",
         )
     };
-    let share = Rat::new(9, 20).map_err(|_| arithmetic())?;
     let half = Rat::new(1, 2).map_err(|_| arithmetic())?;
     let mut inputs = Vec::new();
     let mut sources = Vec::new();
     let mut rows = String::new();
-    for print in prints {
+    for print in comparison.prints {
+        let tenths = comparison.interests[usize::from(print.issuer != "barrick")];
+        let share = Rat::new(tenths, 1000).map_err(|_| arithmetic())?;
         verify_share(&pair, print.issuer, share)?;
         let (ownership, basis) = if print.project_basis {
-            (Ownership::Full, "100%")
+            (Ownership::Full, "100%".to_owned())
         } else {
-            (Ownership::Attributable { share }, "45% attributable")
+            let pct = format!("{}.{}", tenths / 10, tenths % 10);
+            (
+                Ownership::Attributable { share },
+                format!("{}% attributable", pct.trim_end_matches(".0")),
+            )
         };
         let a = &print.source;
         sources.push(format!(
             "{{\"issuer\":{},\"source\":{},\"raw_token\":{},\"printed_koz\":{},\"basis\":{},\"published_at\":{},\"published_at_basis\":{}}}",
-            j(print.issuer), source_anchor(a), j(&print.raw_token), print.koz, j(basis), j(&print.published_at), j(&print.published_at_basis)
+            j(print.issuer), source_anchor(a), j(&print.raw_token), print.koz, j(&basis), j(&print.published_at), j(&print.published_at_basis)
         ));
         let _ = writeln!(
             rows,
@@ -750,13 +764,13 @@ fn kibali(root: &Path, p: Period, cut: &str, kind: MirrorMetric) -> Result<(Stri
             source: a.clone(),
             basis_source: None,
             perimeter: Perimeter {
-                id: "kibali".into(),
+                id: asset.into(),
                 operations: pair.operations.iter().map(|s| (*s).into()).collect(),
                 valid_from: pair.period_start,
                 valid_through: pair.period_end,
             },
             quantity: mirror::MirrorQuantity {
-                subject: "kibali".into(),
+                subject: asset.into(),
                 period: p,
                 ownership,
                 kind,
@@ -786,20 +800,29 @@ fn kibali(root: &Path, p: Period, cut: &str, kind: MirrorMetric) -> Result<(Stri
         ));
     }
     let report = mirror::compare(&inputs)?;
-    let note = "JV-sensitive. Automated reading of public filings using current registry publication dates. No independent transcription or issuer affiliation. SOKIMO's 10% is outside this comparison (E560).";
+    let note = format!(
+        "JV-sensitive. Automated reading of public filings using current registry publication dates. No independent transcription or issuer affiliation. {}",
+        comparison.scope
+    );
+    let schema = if id == RegisteredAssetId::Kibali {
+        "fmine.jv_kibali.v1"
+    } else {
+        "fmine.jv_newmont.v1"
+    };
     let body = format!(
-        "\"schema\":\"fmine.jv_kibali.v1\",\"asset\":\"kibali\",\"period\":{},\"as_of\":{},\"metric\":{},\"synthetic\":false,\"gate_eligible\":false,\"jv_sensitive\":true,\"reading_mode\":\"automated\",\"scope\":{},\"sources\":[{}],{},\"no_claim\":{}",
+        "\"schema\":\"{schema}\",\"asset\":\"{asset}\",\"period\":{},\"as_of\":{},\"metric\":{},\"synthetic\":false,\"gate_eligible\":false,\"jv_sensitive\":true,\"reading_mode\":\"automated\",\"scope\":{},\"sources\":[{}],{},\"no_claim\":{}",
         j(&release),
         j(cut),
         j(metric_name(kind)),
-        j(note),
+        j(&note),
         sources.join(","),
         single_report(&report),
         j(NO_CLAIM)
     );
     let digest = blake3_hash(body.as_bytes()).to_hex();
     let mut md = format!(
-        "# Kibali — {} · {release}\n\n**{}** as of {cut}. Whole koz, closed ±0.5 koz rounding intervals.\n\n{note}\n\n| Reporter | Printed | Interest | Source | Published | SHA-256 |\n|---|---|---|---|---|---|\n{rows}",
+        "# {} — {} · {release}\n\n**{}** as of {cut}. Whole koz, closed ±0.5 koz rounding intervals.\n\n{note}\n\n| Reporter | Printed | Interest | Source | Published | SHA-256 |\n|---|---|---|---|---|---|\n{rows}",
+        comparison.name,
         kind.as_str().replace('_', " "),
         status(Some(&report.verdict))
     );
@@ -820,7 +843,7 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
     )];
     let render = |c: Card| (c.json(), c.markdown());
     let result = match command {
-        Command::Kibali(p, cut, kind) => kibali(root, *p, cut, *kind),
+        Command::Filed(id, p, cut, kind) => filed(root, *id, *p, cut, *kind),
         Command::Public(s) => public(root, s).map(render),
         Command::Synthetic => {
             synthetic(MetricSelection::Single(MirrorMetric::ProductionKoz)).map(render)
@@ -860,15 +883,15 @@ fn claim<T>(c: &Claim<T>) -> String {
         c.parents.iter().map(|p| j(&p.to_string())).collect::<Vec<_>>().join(","), c.anchors.iter().map(source_anchor).collect::<Vec<_>>().join(","),
         c.uu_terms.iter().map(|u| format!("{{\"scenario_id\":{},\"description\":{},\"downside_exposure_usd_m\":{},\"trigger_indicator\":{}}}", j(&u.scenario_id), j(&u.description), if u.downside_exposure_usd_m.is_finite() { u.downside_exposure_usd_m.to_string() } else { "null".into() }, j(&u.trigger_indicator))).collect::<Vec<_>>().join(","))
 }
+fn items<T>(values: impl IntoIterator<Item = T>, render: impl Fn(T) -> String) -> String {
+    values.into_iter().map(render).collect::<Vec<_>>().join(",")
+}
+
 fn perimeter(p: &Perimeter) -> String {
     format!(
         "{{\"id\":{},\"operations\":[{}],\"valid_from\":{},\"valid_through\":{}}}",
         j(&p.id),
-        p.operations
-            .iter()
-            .map(|s| j(s))
-            .collect::<Vec<_>>()
-            .join(","),
+        items(&p.operations, |s| j(s)),
         j(&date_text(p.valid_from)),
         j(&date_text(p.valid_through))
     )
@@ -927,11 +950,11 @@ fn proof(c: &Certificate) -> String {
     match c {
         Certificate::Farkas { multipliers } => format!(
             "{{\"kind\":\"farkas\",\"multipliers\":[{}]}}",
-            multipliers
-                .iter()
-                .map(|(id, r)| format!("{{\"constraint\":{},\"multiplier\":{}}}", j(id), rat(*r)))
-                .collect::<Vec<_>>()
-                .join(",")
+            items(multipliers, |(id, r)| format!(
+                "{{\"constraint\":{},\"multiplier\":{}}}",
+                j(id),
+                rat(*r)
+            ))
         ),
         Certificate::Residual { identity, residual } => format!(
             "{{\"kind\":\"residual\",\"identity\":{},\"residual\":{}}}",
@@ -970,12 +993,8 @@ fn identity(i: &Identity) -> String {
         } => format!(
             "\"kind\":\"sum\",\"total\":{},\"lines\":[{}],\"signs\":[{}]",
             j(total),
-            lines.iter().map(|s| j(s)).collect::<Vec<_>>().join(","),
-            signs
-                .iter()
-                .map(i8::to_string)
-                .collect::<Vec<_>>()
-                .join(",")
+            items(lines, |s| j(s)),
+            items(signs, i8::to_string)
         ),
         IdentityKind::Ratio {
             rate,
@@ -992,11 +1011,7 @@ fn identity(i: &Identity) -> String {
         IdentityKind::WeightedMean { rate, parts } => format!(
             "\"kind\":\"weighted_mean\",\"rate\":{},\"parts\":[{}]",
             j(rate),
-            parts
-                .iter()
-                .map(|(r, w)| format!("[{},{}]", j(r), j(w)))
-                .collect::<Vec<_>>()
-                .join(",")
+            items(parts, |(r, w)| format!("[{},{}]", j(r), j(w)))
         ),
     };
     format!(
@@ -1011,11 +1026,11 @@ fn verdict(value: &MirrorVerdict) -> String {
     match value {
         MirrorVerdict::Consistent { witness } => format!(
             "{{\"status\":\"consistent\",\"independently_checked\":true,\"witness\":[{}]}}",
-            witness
-                .iter()
-                .map(|(cell, value)| format!("{{\"cell\":{},\"value\":{}}}", j(cell), rat(*value)))
-                .collect::<Vec<_>>()
-                .join(",")
+            items(witness, |(cell, value)| format!(
+                "{{\"cell\":{},\"value\":{}}}",
+                j(cell),
+                rat(*value)
+            ))
         ),
         MirrorVerdict::Conflict {
             certificate,
@@ -1027,17 +1042,10 @@ fn verdict(value: &MirrorVerdict) -> String {
             j(certificate_digest),
             proof(certificate),
             blame_status(blame),
-            minimal_source_sets
-                .iter()
-                .map(|set| format!(
-                    "[{}]",
-                    set.iter()
-                        .map(usize::to_string)
-                        .collect::<Vec<_>>()
-                        .join(",")
-                ))
-                .collect::<Vec<_>>()
-                .join(",")
+            items(minimal_source_sets, |set| format!(
+                "[{}]",
+                items(set, usize::to_string)
+            ))
         ),
         MirrorVerdict::Indeterminate { reason } => {
             format!("{{\"status\":\"indeterminate\",\"reason\":{}}}", j(reason))
@@ -1082,27 +1090,12 @@ fn single_report(report: &MirrorReport) -> String {
     });
     format!(
         "\"inputs\":[{}],\"normalized\":[{}],\"common\":{common},\"verdict\":{},\"proof\":{{\"rounding\":\"closed_half_last_place\",\"physical_nonnegative\":{},\"cells\":[{}],\"identities\":[{}]}}",
-        report
-            .inputs
-            .iter()
-            .map(reading)
-            .collect::<Vec<_>>()
-            .join(","),
-        report
-            .normalized
-            .iter()
-            .map(reading)
-            .collect::<Vec<_>>()
-            .join(","),
+        items(&report.inputs, reading),
+        items(&report.normalized, reading),
         verdict(&report.verdict),
         report.physical_nonnegative,
         proof_cells(&report.cells),
-        report
-            .identities
-            .iter()
-            .map(identity)
-            .collect::<Vec<_>>()
-            .join(",")
+        items(&report.identities, identity)
     )
 }
 
@@ -1123,11 +1116,11 @@ fn capex_report(report: &CapexReport) -> String {
     let joint = report.joint.as_ref().map_or("null".into(), |joint| {
         format!(
             "{{\"construction\":\"component_sum\",\"inputs\":[{}],\"normalized\":[{}],\"verdict\":{},\"proof\":{{\"rounding\":\"closed_half_last_place\",\"physical_nonnegative\":false,\"cells\":[{}],\"identities\":[{}]}}}}",
-            joint.inputs.iter().map(reading).collect::<Vec<_>>().join(","),
-            joint.normalized.iter().map(reading).collect::<Vec<_>>().join(","),
+            items(&joint.inputs,reading),
+            items(&joint.normalized,reading),
             verdict(&joint.verdict),
             proof_cells(&joint.cells),
-            joint.identities.iter().map(identity).collect::<Vec<_>>().join(",")
+            items(&joint.identities,identity)
         )
     });
     let overall = report.joint.as_ref().map_or_else(

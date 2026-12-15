@@ -25,6 +25,7 @@ from hemlo_ownership import page_texts
 # FACT. Pre-2026 pairs from fmine-public/src/mirror.rs (E457, E672, E560).
 # SOKIMO's 10% is outside the two Kibali readings. Never renormalize the shares.
 NGM, PV, KIBALI = "Nevada Gold Mines", "Pueblo Viejo", "Kibali"
+NGM_SITES = ("Carlin", "Cortez", "Turquoise Ridge", "Phoenix")
 PAIRS = {NGM: ("newmont", "61.5", "38.5"), PV: ("newmont", "60", "40"),
          KIBALI: ("anglogold_ashanti", "45", "45")}
 YEARS = (2023, 2024, 2025)
@@ -274,7 +275,8 @@ def claims(report, tab="YTD"):
             and p["public_claims"]["schema"] == "fmine.public_claims.v1", "expected Barrick public Claims")
     result = {}
     for item in p["public_claims"]["cells"]:
-        if item["subject"] in PAIRS and f":{tab}!" in item["at"] and item["line"].startswith("summary:au_"):
+        if ((item["subject"] in PAIRS or item["subject"] in NGM_SITES)
+                and f":{tab}!" in item["at"] and item["line"].startswith("summary:au_")):
             require(item["at"] not in result, f"duplicate Claim at {item['at']}")
             result[item["at"]] = item
     return result
@@ -300,7 +302,9 @@ def barrick(pin, raw, year, cells, q=None):
         finally:
             book.close()
     result = {}
-    for asset, (_, share, _) in PAIRS.items():
+
+    def extract(asset, share):
+        four_sites = False
         label = (asset + " LLC" if asset == NGM else asset) + f" ({share}%)"
         refs = [k for k, v in sheet.items() if re.fullmatch(r"A\d+", k) and re.fullmatch(re.escape(label)+r"\d*", v)]
         require(len(refs) == 1, f"FMINE-REF-104 · expected one {label} in {pin['file']}")
@@ -311,9 +315,10 @@ def barrick(pin, raw, year, cells, q=None):
             notes = [k for k, v in sheet.items() if v.startswith(footnote+" ") and "61.5% interest in Carlin" in v]
             require(len(notes) == 1, f"FMINE-REF-104 · missing NGM perimeter in {pin['file']}")
             note = sheet[notes[0]]
-            require(all(site in note for site in ("Carlin", "Cortez", "Turquoise Ridge", "Phoenix")),
+            require(all(site in note for site in NGM_SITES),
                     "FMINE-REF-104 · NGM operating scope changed")
             if "Long Canyon" not in note:
+                four_sites = True
                 membership = "four operations named, Long Canyon omitted"
             elif "care and maintenance" in note:
                 membership = "Long Canyon through end of 2023"
@@ -321,6 +326,8 @@ def barrick(pin, raw, year, cells, q=None):
                 membership = "five operations including Long Canyon"
             scope += f" · {tab}!{notes[0]} · {membership}"
         for col, (line, _) in columns.items():
+            if asset in NGM_SITES and col == "D":
+                continue
             addr = col + ref[1:]
             key = f"{pin['file']}:{tab}!{addr}"
             value = sheet[addr]
@@ -343,7 +350,20 @@ def barrick(pin, raw, year, cells, q=None):
                         and claim["value"]["stored"] == value and claim["label_as_printed"] == sheet[col+"4"],
                         f"FMINE-REF-202 · missing or inconsistent assurance Claim at {key}")
             result[asset, col] = reading(pin, f"{tab}!{addr}", value, owner, f"{scope} · {tab}!{col}4")
-    return result
+        return four_sites
+
+    operations = {}
+    for asset, (_, share, _) in PAIRS.items():
+        if not extract(asset, share):
+            continue
+        # DESIGN. Localize an internal separation without changing the partner verdict.
+        totals = {"project": result[asset, "B"], "barrick": result[asset, "C"]}
+        if compare(totals)["status"] == "separated":
+            for site in NGM_SITES:
+                extract(site, share)
+                pair = {"project": result[site, "B"], "barrick": result[site, "C"]}
+                operations[site] = {"sources": pair, **compare(pair)}
+    return result, operations
 
 
 def compare(sources):
@@ -418,10 +438,10 @@ def build(report, cutoff, archive=None, root=ROOT, *, quarters=False):
         old = year == 2023
         book = original((extra if old else main)["source"], f"Barrick_Q{q or 4}_{year}_Mine_Stats.xlsx",
                         year, q or 4)
-        left = {}
+        left, operations = {}, {}
         if book["published_at"] <= cutoff and (not old or archive):
             path = archive if old else root / main["corpus_dir"] / book["file"]
-            left = barrick(book, registered(path, book), year, cells, q)
+            left, operations = barrick(book, registered(path, book), year, cells, q)
         for name, prefix, reader in (("newmont", "nem", newmont), ("anglogold_ashanti", "au", anglogold)):
             reg = partners[name]
             if q and name == "anglogold_ashanti":
@@ -475,6 +495,8 @@ def build(report, cutoff, archive=None, root=ROOT, *, quarters=False):
                                    "is needed.", context=right[asset, "sales_note"])
                     else:
                         row.update(compare(sources))
+                        if asset == NGM and metric == "production" and operations:
+                            row["operations"] = operations
                         if asset == NGM and not old and not q:
                             row["exclusion"] = exclusion(root, main, book, cutoff, year, metric)
                         row.update(conditional_ranges(row))
@@ -514,6 +536,7 @@ def render(data):
     prompts = f'<aside><h2>What to ask the operators</h2>{" ".join(questions)}</aside>' if questions else ""
     roles = {"project": "Barrick · project", "barrick": "Barrick · share", "partner": "Partner · share"}
     largest, focus = 0, ""
+    internal = []
     for i, row in enumerate(rows):
         state = row["status"]
         partner = "Newmont" if row["partner"] == "newmont" else "AngloGold Ashanti"
@@ -558,6 +581,30 @@ def render(data):
         if "context" in row:
             src = row["context"]
             lines.append(f'<code>Sales exclusion · {src["file"]} · {src["at"]} · SHA-256 {src["sha256"]}</code>')
+        if "operations" in row:
+            sites = row["operations"]
+            separated = [site for site, check in sites.items() if check["status"] == "separated"]
+            if separated:
+                internal.append(f'<aside><b>Check Barrick’s own figures first · <a href="#case{i}">'
+                                f'{period} · {", ".join(separated)}</a></b><p>The project and attributable '
+                                'ranges disagree even before including Newmont. Follow the link to see the '
+                                'mine rows and how they add up.</p></aside>')
+            totals = []
+            for role in ("project", "barrick"):
+                total = sum(token(s["sources"][role]["raw"]) for s in sites.values())
+                totals.append(f'{total:,} vs {row["sources"][role]["raw"]} koz')
+            lines.append(f'<h4>Barrick production by operation</h4><p>Sum of printed rows vs reported NGM total '
+                         f'· project {totals[0]} · attributable {totals[1]}. '
+                         'Each row below tests the two Barrick cells alone. Confirm how interests and rounding '
+                         'were applied before attributing a difference.</p>')
+            for site, check in sites.items():
+                a, b = (check["sources"][role] for role in ("project", "barrick"))
+                outcome = "Overlap" if check["status"] == "overlap" else "Separated"
+                lines.append(f'<div class="line"><b class="{check["status"]}">{site} · {outcome}</b>'
+                             f'<span>{a["raw"]} koz at 100% · {b["raw"]} koz at {b["percent"]}%</span>'
+                             f'<code>{escape(a["file"])} · {a["at"]} · {b["at"]} · SHA-256 {a["sha256"]}</code>'
+                             f'<span>Project ranges in koz · {display(check["bounds"]["project"])} '
+                             f'and {display(check["bounds"]["barrick"])}</span></div>')
         if "exclusion" in row:
             note = row["exclusion"]
             explanation += f' {note["finding"]} Newmont’s treatment is unconfirmed.'
@@ -612,6 +659,7 @@ th,td{{padding:3px 6px}}.line,.stats{{padding:6px 0}}article a{{display:none}}.s
 <main id="top"><header><b>FrankenMining · Joint ventures · {data["as_of"]}</b>
 <h1>Do the joint-venture figures agree?</h1><p>{NOTICE}</p></header>
 <div class="stats">{"".join(counts)}</div>
+{"".join(internal)}
 {focus}
 <p>All figures in thousand ounces (koz). Compare original {period_type} reports under a common operating scope.
 The first three amounts are printed figures. The last column shows the common project range or the minimum

@@ -1585,8 +1585,8 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
   - `lint <draft> --issuer <issuer> [--through YYYYQn] [--discover]` or `--synthetic [--discover]`: bounded
     equalities checked against one verified canonical Claim snapshot, with JSON or readable Markdown output.
     Discovery searches for uncited matches while preserving ambiguous candidate sets (BD-345);
-  - `mirror --asset kibali --period YYYYQn --as-of YYYY-MM-DD [--metric production|sold]`
-    reads the registered quarterly Mine Stats workbook and operating statistics 6-K (bd-xzvb.1, bd-xzvb.3).
+  - `mirror --asset <ngm|pueblo-viejo|kibali> --period <YYYY|YYYYQn> --as-of YYYY-MM-DD [--metric production|sold]`
+    reads the registered Mine Stats workbook and partner filing (bd-xzvb.1, bd-xzvb.3).
   - `mirror --asset <slug> --period <YYYY|YYYYQn|YYYYHn> --as-of YYYY-MM-DD
     --left-issuer <issuer> --left-document <file> --right-issuer <issuer> --right-document <file>
     [--metric production|sold|copper-production|copper-sold]` or `--synthetic`: exact gold/copper production
@@ -2329,7 +2329,7 @@ and a FIFO that must refuse before it can hold a journal lock indefinitely.
   binds the base report, scenario names, original decimal tokens and all resulting Claims. JSON and
   Markdown keep refused quarters; any refused sensitivity produces a nonzero envelope with the complete
   result population. Authority flags remain false, and the envelope has no ledger anchor or certificate.
-- DESIGN (bd-xzvb.3). The Kibali quarterly shortcut emits `fmine.jv_kibali.v1` with automated prints,
+- DESIGN (bd-xzvb.3). The filing shortcut emits `fmine.jv_kibali.v1` or `fmine.jv_newmont.v1` with automated prints,
   their date bases and cell citations, and the exact comparison below. It grants no human review credit.
 - A successful document `mirror` emits `fmine.jv_mirror.v1` with both reporters' raw readings, source metadata,
   ownership Claims, source/perimeter anchors, normalized 100% Claims and an exact common interval or a
@@ -2472,10 +2472,13 @@ and a FIFO that must refuse before it can hold a journal lock indefinitely.
   readings and citations. Arithmetic conflicts have exit zero; missing/changed documents, disputed
   readings and incompatible definitions keep typed refusals. No per-ounce rate, accounting
   reconciliation, disclosure authority or authentic partner-corpus acceptance is asserted.
-- DESIGN (bd-xzvb.1). With all four reporter selectors absent, Kibali gold production and sales for
-  2025Q1–2026Q3 use the two issuer registries and the dated Kibali pair. The inclusive publication cut
-  retains the workbook date inference. Reports compare the two printed 45% amounts without rescaling
-  the interests to sum to one. Production also includes Barrick's 100% print. No annual substitution.
+- DESIGN (bd-xzvb.1). With all four reporter selectors absent, 2023–25 annual and 2025Q1–2026Q3 quarterly
+  gold comparisons use both issuer registries and the dated pair. FY2023 needs the private historical
+  workbook extension. The inclusive publication cut retains the workbook date inference. Production
+  includes Barrick's 100% print. Kibali's two 45% interests stay unscaled. Newmont has no standalone
+  Q4 10-Q and excludes Pueblo Viejo attributable sales (201). Unresolved NGM ownership in 2026Q3
+  refuses (104). The NGM comparison tests a common operating scope conditionally and cites the
+  workbook scope note. It cannot attribute a difference to Long Canyon.
 - DESIGN (BD-346): The transcription route selects two distinct issuer profiles and explicit documents, without default
   partners, shares or asset boundaries. Documents-only profiles use the existing sources/transcription
   schemas and required `[[subject]]`; workbook consumers retain their no-workbook refusal. Selected documents
