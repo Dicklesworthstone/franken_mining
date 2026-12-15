@@ -129,9 +129,24 @@ hashes. Keep that output separately if you want to check the page bytes later. A
 
 - Search **Total Gold 2024Q1 AISC** for E474. Compare the original QTD!G23 and later QTD!N22.
   A printed change alone cannot identify the correct figure.
+- Search **Veladero 2025Q4 J19** for the quarter, or **Veladero vintage:2025Q4** to include earlier
+  periods printed in that release. The two amount ranges answer separate questions. What sales
+  volume would fit the printed cost and rate? What cost would fit the printed sales volume and rate?
+  Expand each release to see the calculation and the cells for all three rates.
+- **INFERENCE (E691).** In `Barrick_Q4_2025_AISC.xlsx`, sheet `Q4 2025`, J5 prints USD 67 million,
+  J18 prints 47 thousand ounces sold and J19 prints USD 1,526/oz. Allowing half a unit on both
+  cost and rate gives 43.563–44.248 thousand ounces, rounded outward. Asking for the underlying
+  sales series is justified. The arithmetic cannot establish which figure or basis changed.
+- **DESIGN (bd-prmn.11).** The reader independently checks the separate one-cell cost-of-sales
+  records and their failure intervals. It applies the registered share only when the operating
+  adjustment calls for it. Regional weights use member rates and ounces. The three-rate comparison
+  treats each total as rounded once and intersects the possible sales ranges before rounding for
+  display. The component-sum classification stays in force. The same checks and evidence requests
+  appear in `--cell` output for unresolved cost of sales.
 - Select **Totals to reconcile**. Each subject, period and cost calculation appears once. Expand
   the inputs for each release. A repeated finding requires the same state, reason and arithmetic
-  inputs even when the workbook column moved.
+  inputs even when the workbook column moved. A line whose sign would close the difference is a
+  hypothesis to check with the issuer.
 - Filter for **Ownership conflict** to compare the printed and registered Porgera shares. **Regional
   boundary** shows the E461 filing note. Neither comparison generates a numeric change.
 - **Print finding** includes the selected evidence, workbook hashes and coverage limits. The review

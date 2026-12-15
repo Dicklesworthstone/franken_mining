@@ -29,6 +29,7 @@ small,.muted,footer{color:var(--muted)}
 .metrics strong{display:block;font-size:25px;font-weight:600}
 .metrics span{color:var(--muted);font-size:14px}
 .filters{grid-template-columns:1.15fr 1fr 1fr auto;align-items:end;margin:18px 0}
+#searchHelp{margin:-6px 0 14px}
 label{font-size:13px;color:var(--muted);font-weight:600;min-width:0}
 button,input,select{font:inherit;font-size:15px;color:var(--ink);border:1px solid #a3b6b0;border-radius:6px;background:white;padding:9px 12px;min-height:43px}
 input,select{display:block;width:100%;margin-top:4px;font-weight:400}
@@ -59,6 +60,13 @@ code{font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;white-space:nor
 .reading code{white-space:pre-line}
 .change{color:var(--teal);font-size:17px;font-weight:650;margin-bottom:10px}
 .note{padding:12px 15px;background:#fdf6e9;border-left:3px solid #c28442}
+.cost{margin:14px 0;font-size:14px}
+.cost h3{margin:0 0 6px}
+.cost p+p{margin-top:5px}
+.bounds{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(180px,100%),1fr));gap:10px;margin:10px 0}
+.bounds>div{padding:10px 12px;background:var(--pale)}
+.bounds strong{display:block;font-size:16px;color:var(--teal);margin:4px 0}
+.bounds small{color:var(--teal)}
 details{border-top:1px solid var(--rule);margin-top:14px;font-size:14px}
 summary{font-weight:600;padding:12px 0;color:var(--teal)}
 .evidence{display:grid;gap:14px}
@@ -86,10 +94,10 @@ footer{margin-top:20px;font-size:13px;overflow-wrap:anywhere}
   header>div,main,article{padding:8px 0}
   header p,.tag{color:#324342}
   h1,h2{font-size:21pt;margin:6px 0}
-  .filters,aside,button,.metrics{display:none}
+  .filters,#searchHelp,aside,button,.metrics{display:none}
   .layout{display:block}
   article{border:0}
-  .reading,.operand,.evidence>div{break-inside:avoid}
+  .reading,.operand,.evidence>div,.cost{break-inside:avoid}
   code{font-size:9pt}
 }
 </style>
@@ -103,11 +111,12 @@ footer{margin-top:20px;font-size:13px;overflow-wrap:anywhere}
   <noscript>Enable JavaScript to read the local workbook comparisons.</noscript>
   <section class="metrics" aria-label="Review totals"></section>
   <div class="filters">
-    <label>Find a figure<input id="query" type="search" placeholder="Site, period, metric or cell"></label>
+    <label>Find a figure<input id="query" type="search" placeholder="Site, period, metric or cell" aria-describedby="searchHelp"></label>
     <label>Finding<select id="category"><option value="">All findings</option></select></label>
     <label>Subject<select id="site"><option value="">All subjects</option></select></label>
     <button id="reset">Clear filters</button>
   </div>
+  <p id="searchHelp" class="muted basis">Use 2025Q4 for the period or vintage:2025Q4 for every figure in that release.</p>
   <div class="layout">
     <aside aria-label="Findings"><div id="count" role="status"></div><div id="index"></div></aside>
     <article id="detail" aria-label="Selected finding" tabindex="-1"></article>
@@ -196,8 +205,43 @@ const info = $("#method .evidence");
 el(info,"p",number(s.aisc_targets)+" printed cost calculations include "+number(s.aisc_targets-s.aisc_first_registered)+
   " repeat appearances. Of "+number(s.aisc_comparisons)+" cost line comparisons, "+number(s.aisc_non_numeric_comparisons)+
   " are nonnumeric. Findings cover changes in Mine Stats and exceptions in the cost tables. Unchanged pairs and unpublished calculations are omitted from this list.");
+const tally=s.one_cell_cos;
+el(info,"p","The separate cost-of-sales check covered "+tally.columns+" columns. "+tally.pass+" matched, "+
+  tally.fail+" fell outside rounding and "+tally.refused+" could not use a single cost figure. Regional checks use member rates when the ownership adjustment requires it.");
 el(info,"code","Saved report SHA-256  "+s.report_sha256);
 el(info,"code","Original workbook population SHA-256  "+s.population_sha256);
+const range = bounds => bounds.join("–");
+function explainRate(o,vintages){
+  const k=o.cost_check, section=el(detail,"section",null,"cost");
+  const gap=k.gap_floor==="0.000"?"less than 0.001":"at least "+k.gap_floor;
+  el(section,"h3","Rounding check · "+vintages);
+  el(section,"p","The printed rate sits "+gap+" USD/oz "+k.direction+" the possible range of "+
+    range(k.rate_usd_oz)+" USD/oz, allowing for rounding on both sides.");
+  if(k.members){
+    const names=refs=>refs.map(at=>o.inputs.find(v=>v.at===at).subject).join(", ");
+    el(section,"p","Weighted by ounces sold at "+names(k.members)+".");
+    if(k.excluded.length) el(section,"p","Excluded from the weights because both entries are zero or placeholders · "+names(k.excluded)+".");
+    return;
+  }
+  const factor=k.factor==="1/1"?"using the printed cost directly":"applying "+k.factor+" to the printed cost";
+  el(section,"p","Check one input at a time against the published rate, "+factor+".");
+  const pair=el(section,"div",null,"bounds");
+  function comparison(label,interval,unit,printed){
+    const block=el(pair,"div");
+    el(block,"small",label);
+    el(block,"strong",range(interval)+" "+unit);
+    el(block,"p","Printed · "+printed+" "+unit);
+  }
+  comparison("Volume at printed cost",k.implied_koz,"koz",k.sold_koz);
+  comparison("Cost at printed volume",k.implied_cost_usd_m,"USD million",k.cost_usd_m);
+  if(k.rounded_once){
+    const both=k.rounded_once.common_koz;
+    el(section,"p","If each total was rounded once, "+(both?
+      "the three rates share a possible sales range of "+range(both)+" koz.":
+      "no single sales volume fits all three rates.")+" This alternative leaves the component-sum result unchanged.");
+  }
+  el(section,"p","These ranges test assumptions and do not establish a correction.","muted");
+}
 function show(index){
   detail.replaceChildren();
   if(index<0){
@@ -221,7 +265,13 @@ function show(index){
     if(o.kind==="number") el(amount,"span"," "+unit(o));
     el(box,"p",basis(o.basis)+(o.basis.source==="registry"?" · registry":""),"basis");
     if(basis(o.basis)!==basis(o.printed)) el(box,"p",o.printed.kind==="unprinted"?"Share unprinted":"Printed share · "+basis(o.printed),"basis");
-    if(o.footing) el(box,"p","Lines sum to "+o.footing.component_sum+" · residual "+o.footing.residual+" "+unit(o),"basis");
+    if(o.footing){
+      const f=o.footing;
+      el(box,"p","Lines sum to "+f.component_sum+" · residual "+f.residual+" "+unit(o),"basis");
+      el(box,"p",f.sign_flip?"Reversing the sign of "+f.sign_flip+" would close the gap. Confirm the sign with the issuer.":
+        "No single line closes the gap by changing sign.","basis");
+      el(box,"p","Alternative · "+(f.rounded_once?"Fits":"Does not fit")+" if the total was rounded once.","basis");
+    }
     if(o.state) el(box,"p","State "+o.state+" · "+({i:"Consistent",np:"Unpublished"}[o.state]||names[o.state]),"basis");
     cite(box,o.at);
   });
@@ -230,7 +280,19 @@ function show(index){
     el(detail,"p",c.steps.every(t=>t.kind==="persisted")?"Same finding and arithmetic inputs across releases.":
       "Review each appearance. Inputs or classification changed.","change");
   }
-  const context=el(detail,"div",notes[c.category],"note");
+  const checks=obs.filter(o=>o.cost_check);
+  const calculation=o=>JSON.stringify(o.cost_check,(key,v)=>key.endsWith("_at")?undefined:v);
+  const same=checks.length===obs.length && c.steps?.every(t=>t.kind==="persisted") &&
+    checks.every(o=>calculation(o)===calculation(checks[0]));
+  if(same) explainRate(checks[0],checks.map(o=>o.vintage).join(" · "));
+  else for(const o of checks) explainRate(o,o.vintage);
+  const context=el(detail,"div",checks.length?null:notes[c.category],"note");
+  const requests=new Set(obs.filter(o=>o.missing_fact).map(o=>o.missing_fact));
+  if(requests.size){
+    el(context,"b","Request from the reporting team");
+    for(const request of requests) el(context,"p",title(request)+".");
+    for(const document of new Set(obs.map(o=>o.closing_document).filter(Boolean))) el(context,"p","Check "+document+".");
+  }
   if(c.category==="region_map" && region){
     el(context,"p",region.text); cite(context,region.at);
   }
@@ -246,6 +308,21 @@ function show(index){
     if(!o.inputs) continue;
     const fold = el(detail,"details");
     el(fold,"summary",o.vintage+" · Calculation inputs and cited labels");
+    if(o.cost_check){
+      const k=o.cost_check;
+      el(fold,"p","Each printed integer allows ±0.5 in its own unit. Bounds round outward. Exact separation · "+k.gap_usd_oz+" USD/oz.");
+      if(k.factor) el(fold,"p","USD/oz = 1,000 × "+k.factor+" × cost of sales in USD million ÷ ounces sold in thousands (koz).");
+      if(k.rounded_once){
+        el(fold,"h3","Alternative · each total rounded once");
+        for(const v of k.rounded_once.others){
+          const row=el(fold,"div",null,"operand");
+          el(row,"b",v.family==="aisc_per_oz"?"All-in sustaining costs":"Total cash costs");
+          el(row,"p",v.cost_usd_m+" USD million at "+v.rate_usd_oz+" USD/oz implies "+range(v.implied_koz)+" koz.");
+          cite(row,v.cost_at); cite(row,v.rate_at);
+        }
+        el(fold,"h3","Published cost-of-sales inputs");
+      }
+    }
     for(const v of o.inputs){
       const row = el(fold,"div",null,"operand");
       const block=v.line==="non-controlling interests" ? (v.occurrence===0?" (operating)":" (sustaining)") : "";
@@ -268,8 +345,13 @@ function filter(){
   cases.forEach((c,i)=>{
     if((category.value && c.category!==category.value)||(site.value && c.subject!==site.value)) return;
     const haystack=[c.subject,c.period,metric(c),c.line,names[c.category],...c.observations.flatMap(o=>
-      [o.at,o.shown,o.vintage,...(o.inputs||[]).map(v=>v.at)])].join(" ").toLowerCase();
-    if(!words.every(w=>haystack.includes(w))) return;
+      [o.at,o.shown,o.vintage,...(o.inputs||[]).map(v=>v.at),
+        ...(o.cost_check?.rounded_once?.others||[]).flatMap(v=>[v.cost_at,v.rate_at])])].join(" ").toLowerCase();
+    if(!words.every(w=>{
+      if(/^\d{4}(q[1-4]|h1|9m|fy)$/.test(w)) return c.period.toLowerCase()===w;
+      if(w.startsWith("vintage:")) return c.observations.some(o=>o.vintage.toLowerCase().startsWith(w.slice(8)));
+      return haystack.includes(w);
+    })) return;
     const button=el(list,"button");
     button.value=i;
     el(button,"small",names[c.category]); el(button,"b",c.subject+" · "+period(c)); el(button,"span",metric(c));

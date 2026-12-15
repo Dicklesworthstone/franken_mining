@@ -31,6 +31,7 @@ from mine_stats_vintage_census import (
     check_arithmetic,
     check_census,
     check_claims,
+    check_cost_rates,
     check_exception,
     check_histories,
     check_mine_components,
@@ -42,6 +43,7 @@ from mine_stats_vintage_census import (
     identity_history,
     independent_cells,
     locator,
+    rate_difference,
     receipt_pairs,
     regional_note,
     review_cases,
@@ -764,7 +766,7 @@ class VisibleIdentitiesTest(unittest.TestCase):
         changed = {("a", "b"): ("ii", None, "value", False),
                    ("c", "d"): (None, "non_numeric_comparison", "token", False),
                    ("b", "a"): ("iii", None, "registered_basis_correction", False)}
-        by_kind = {case["category"]: case for case in review_cases(claims, changed, {}, {}, {})}
+        by_kind = {case["category"]: case for case in review_cases(claims, changed, {}, {}, {}, {})}
         self.assertEqual(by_kind["value"]["change"], "-5")
         self.assertNotIn("change", by_kind["registered_basis_correction"])
         self.assertNotIn("change", by_kind["token"])
@@ -773,7 +775,7 @@ class VisibleIdentitiesTest(unittest.TestCase):
                       dict(claim("20"), ownership_basis={"kind": "consolidated100"})):
             pairs = {("a", "b"): ("ii", None, "value", False)}
             with self.subTest(later=later):
-                self.assertNotIn("change", review_cases(dict(claims, b=later), pairs, {}, {}, {})[0])
+                self.assertNotIn("change", review_cases(dict(claims, b=later), pairs, {}, {}, {}, {})[0])
 
     def test_region_change_requires_the_covered_period_and_the_original_note(self):
         note = dict(id="E461", file_name="A.xlsx", locator="QTD!A33", from_quarter="2025Q4",
@@ -920,6 +922,75 @@ class VisibleIdentitiesTest(unittest.TestCase):
 
 
 class AiscArithmeticTest(unittest.TestCase):
+    def test_closed_intervals_precede_display_rounding(self):
+        self.assertIsNone(rate_difference(1, Fraction(-1), Fraction(1, 2)))
+        self.assertIsNone(rate_difference(-1, Fraction(-1, 2), Fraction(1)))
+        sliver = rate_difference(1, Fraction(-1, 7), Fraction(1000, 2001))
+        self.assertEqual(sliver, dict(rate_usd_oz=["-0.143", "0.500"], direction="above",
+                                     gap_usd_oz="1/4002", gap_floor="0.000"))
+        self.assertEqual(rate_difference(-1, Fraction(-1000, 2001), Fraction(1))["direction"], "below")
+
+    def test_replay_cost_bounds_from_cells_and_reject_a_changed_k4_diagnostic(self):
+        def count(value, suffix=""):
+            return dict(v=value, rule="report.record_count", rules_version="m0-ledger/1",
+                        of="one_cell_cos.records" + suffix)
+
+        def row(site, column, state):
+            return dict(file="f", sheet="s", subject=site, column=column, state=state)
+
+        def failure(entry, basis, implied, at_share):
+            return dict({k: v for k, v in entry.items() if k != "state"},
+                        basis=basis, at_share=at_share, at_full=False, implied_oz=implied)
+
+        # FACT. E691 and E819 on a compact sheet. The comparison rows are synthetic.
+        records = [row("Veladero", "J", "fail"), row("North Mara", "M", "fail"),
+                   row("North Mara", "N", "pass"), row("Region", "R", "refused")]
+        failing = [failure(records[0], "1/1", ["43.563", "44.248"], None),
+                   failure(records[1], "21/25", ["35.761", "36.082"], False)]
+        report = {"records": records, "failing": failing, "columns": count(4), "pass": count(1, "[state=pass]"),
+                  "fail": count(2, "[state=fail]"), "refused": count(1, "[state=refused]")}
+        profile = {"share": [dict(subject="North Mara", num=21, den=25)]}
+        targets, shown = {}, {}
+
+        def add(site, family, rate, numerator, ounces, *extra):
+            refs = Counter([("f:s!" + rate, "rate"), ("f:s!" + numerator, "numerator"),
+                            ("f:s!" + ounces, "ounces"), *extra])
+            targets["f:s!" + rate, family] = site, refs, False
+
+        add("Veladero", "cos_per_oz", "J19", "J5", "J18")
+        add("Veladero", "tcc_per_oz", "J20", "J10", "J18")
+        add("Veladero", "aisc_per_oz", "J21", "J17", "J18")
+        add("North Mara", "cos_per_oz", "M19", "M5", "M18", ("f:s!A1", "label_check"))
+        add("North Mara", "cos_per_oz", "N19", "N5", "N18")  # E860, no operating adjustment
+        add("Region", "cos_per_oz", "R19", "R5", "R18", ("f:s!N19", "member_rate"),
+            ("f:s!N18", "member_ounces"), ("f:s!P19", "member_rate"), ("f:s!P18", "member_ounces"))
+        for cell, value in dict(J5=67, J10=39, J17=84, J18=47, J19=1526, J20=886, J21=1915,
+                                M5=117, M18=37, M19=2736, N5=10, N18=10, N19=1000,
+                                P19=0, P18=0, R5=9, R18=10, R19=900).items():
+            shown["f:s!" + cell] = ("shown", str(value))
+        checks, counts = check_cost_rates(report, targets, shown, profile)
+        self.assertEqual(counts, {"columns": 4, "fail": 2, "pass": 1, "refused": 1})
+        self.assertNotIn("f:s!N19", checks)
+        veladero = checks["f:s!J19"]
+        self.assertEqual(veladero["rate_usd_oz"], ["1400.000", "1451.613"])
+        self.assertEqual(veladero["gap_usd_oz"], "4581/62")
+        self.assertEqual(veladero["implied_cost_usd_m"], ["70.935", "72.509"])
+        self.assertEqual(veladero["rounded_once"]["common_koz"], ["43.591", "44.137"])
+        self.assertEqual(checks["f:s!M19"]["implied_cost_usd_m"], ["118.863", "122.166"])
+        self.assertNotIn("rounded_once", checks["f:s!M19"])
+        self.assertEqual(checks["f:s!R19"], dict(rate_usd_oz=["999.500", "1000.500"], direction="below",
+                                                gap_usd_oz="99", gap_floor="99.000", members=["f:s!N19"],
+                                                excluded=["f:s!P19"]))
+        shown["f:s!J20"] = ("shown", "500")
+        self.assertIsNone(check_cost_rates(report, targets, shown, profile)[0]["f:s!J19"]["rounded_once"]["common_koz"])
+        for change in ({"records": records[:3]}, {"records": [records[1], *records[1:]]},
+                       {"fail": count(2, "[state=pass]")}, {"failing": []},
+                       {"failing": [dict(failing[0], implied_oz=["43.564", "44.248"]), failing[1]]},
+                       {"failing": [failing[0], dict(failing[1], basis="1/1")]},
+                       {"failing": [failing[0], dict(failing[1], at_share=0)]}):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "one_cell_cos"):
+                check_cost_rates(dict(report, **change), targets, shown, profile)
+
     def score(self, share=None, **groups):
         refs, displayed = Counter(), {}
         for role, amounts in groups.items():
@@ -984,6 +1055,20 @@ class AiscArithmeticTest(unittest.TestCase):
                 check_exception(dict(item, certificate=dict(cert, **change)), row, {})
         with self.assertRaisesRegex(ValueError, "citations.*B4"):
             check_exception(dict(item, cited=dict(cited, derived=[])), row, {})
+
+    def test_the_specific_missing_fact_cannot_be_replaced_by_report_prose(self):
+        row = dict(at="f:s!J19", state="iv", cited=dict(operands=[dict(role="rate")]))
+        rule = dict(subject="Veladero", family="cos_per_oz", evidence="E691, E836",
+                    text="the ounce series behind the per-ounce rows")
+        profile = dict(missing_fact=[rule])
+        item = dict(subject="Veladero", family="cos_per_oz", label="undecidable_from_public_data",
+                    reason_code="rate_outside_interval", cited=row["cited"], closing_document=None,
+                    missing_fact="the ounce series behind the per-ounce rows (E691, E836)")
+        check_exception(item, row, profile)
+        for change in (dict(missing_fact="the numerator or denominator the issuer used"),
+                       dict(subject="Other"), dict(closing_document="unregistered")):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "undecidable rate"):
+                check_exception(dict(item, **change), row, profile)
 
 
 class MineStatsLedgerTest(unittest.TestCase):

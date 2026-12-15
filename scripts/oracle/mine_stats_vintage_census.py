@@ -986,8 +986,8 @@ def regional_note(entry, claim, profile, labels, sources):
     return {"at": at, "text": note["quoted_text"]}
 
 
-def review_cases(claims, expected, histories, instances, exceptions):
-    """Project checked fields only. Never copy report prose or a proposed review decision."""
+def review_cases(claims, expected, histories, instances, exceptions, cost_checks):
+    """Project checked fields only. Never copy unverified prose or a proposed review decision."""
     def observation(at):
         claim = claims[at]
         value = claim["value"]
@@ -1026,6 +1026,10 @@ def review_cases(claims, expected, histories, instances, exceptions):
             data.update(state=item["state"], inputs=[])
             if item["state"] == "iv":
                 data["reason"] = exception["reason_code"]
+                data["missing_fact"] = exception["missing_fact"]
+                data["closing_document"] = exception["closing_document"]
+                if ref in cost_checks:
+                    data["cost_check"] = cost_checks[ref]
             elif item["state"] == "ii":
                 data["rule"] = exception["rule"]
             for op in row["cited"]["operands"]:
@@ -1038,6 +1042,9 @@ def review_cases(claims, expected, histories, instances, exceptions):
                                                line=source["line"], occurrence=source["occurrence"]))
             if item["state"] == "iii":
                 data["footing"] = {d["name"]: d["v"] for d in row["cited"]["derived"]}
+                certificate = exception["certificate"]
+                data["footing"].update(sign_flip=certificate["sign_flip_witness"],
+                                       rounded_once=certificate["alternate_consistent"])
             observations.append(data)
         cases.append(dict(category=category, subject=history["subject"], line=claims[at]["line"],
                           period=history["period"], observations=observations, steps=history["steps"]))
@@ -1182,20 +1189,32 @@ def rounded_region_fits(used, rate):
     return reaches(1) and reaches(-1)
 
 
+def aisc_refs(required):
+    refs = defaultdict(list)
+    for locator, role in required.elements():
+        refs[role].append(locator)
+    return refs
+
+
+def region_result(refs, displayed):
+    def operand(at):
+        return at, region_census.operand({}, displayed, at)
+
+    members = [(a, operand(a), operand(b)) for a, b in
+               zip(refs["member_rate"], refs["member_ounces"], strict=True)]
+    return region_census.evaluate({"present": members, "region_rate": operand(refs["rate"][0]),
+                                   "region_oz": operand(refs["ounces"][0])})
+
+
 def aisc_result(target, displayed, shares):
     """Score the workbook target without using the receipt's values, input order or state."""
     subject, required, unpublished = target
     if unpublished:
         return "np", None, []
-    refs = defaultdict(list)
-    for locator, role in required.elements():
-        refs[role].append(locator)
-
-    def operand(at):
-        return at, region_census.operand({}, displayed, at)
+    refs = aisc_refs(required)
 
     def amount(at):
-        kind, value = operand(at)[1]
+        kind, value = region_census.operand({}, displayed, at)
         if kind not in ("whole", "token"):
             raise ValueError(f"no whole AISC amount at {at}")
         return value
@@ -1236,11 +1255,7 @@ def aisc_result(target, displayed, shares):
         return 2 * low <= 2 * r + 1 and 2 * high >= 2 * r - 1
 
     if refs["member_rate"]:
-        members = [(a, operand(a), operand(b)) for a, b in
-                   zip(refs["member_rate"], refs["member_ounces"], strict=True)]
-        verdict, _, _, used, _, _, _ = region_census.evaluate({
-            "present": members, "region_rate": operand(refs["rate"][0]),
-            "region_oz": operand(refs["ounces"][0])})
+        verdict, _, _, used, _, _, _ = region_result(refs, displayed)
         if verdict == "refused":
             return "v", None, values
         ok, alternate = verdict == "not_refuted", rounded_region_fits(used, r)
@@ -1253,6 +1268,121 @@ def aisc_result(target, displayed, shares):
             if fits(rate_box(n + amount(component), k + 1, q)):
                 return "ii", None, values
     return ("i", alternate, values) if ok else ("iv", None, values)
+
+
+def thousandths(ticks):
+    return f"{'-' if ticks < 0 else ''}{abs(ticks) // 1000}.{abs(ticks) % 1000:03d}"
+
+
+def outward(lo, hi):
+    return [thousandths(math.floor(lo * 1000)), thousandths(math.ceil(hi * 1000))]
+
+
+def rate_difference(r, lo, hi):
+    """Distance between closed intervals, before rounding either endpoint for display."""
+    above, below = Fraction(2 * r - 1, 2) - hi, lo - Fraction(2 * r + 1, 2)
+    gap = max(above, below)
+    if gap <= 0:
+        return None
+    return dict(rate_usd_oz=outward(lo, hi), direction="above" if above > 0 else "below",
+                gap_usd_oz=str(gap), gap_floor=thousandths(math.floor(1000 * gap)))
+
+
+def implied_sold(n, r, factor):
+    """Appendix K.4, positive printed USD million and USD/oz, one rounding step each."""
+    return (1000 * factor * (2 * n - 1) / (2 * r + 1),
+            1000 * factor * (2 * n + 1) / (2 * r - 1))
+
+
+def check_cost_rates(report, targets, displayed, profile):
+    """Replay the separate K.4 diagnostic and explain unresolved rates from the same original cells."""
+    shares = {s["subject"]: Fraction(s["num"], s["den"]) for s in profile.get("share", [])}
+    records, failures, checks = [], [], {}
+    # DESIGN. Match the three rates on their actual ounces cell, never on site and period
+    # alone. A later comparative may use a different column, basis or set of amounts.
+    siblings = defaultdict(dict)
+    for (at, family), (subject, required, unpublished) in targets.items():
+        if family in ("tcc_per_oz", "aisc_per_oz") and not unpublished:
+            refs = aisc_refs(required)
+            if not refs["component"]:
+                siblings[refs["ounces"][0]][family] = (refs["numerator"][0], at)
+
+    def whole(at):
+        kind, value = region_census.operand({}, displayed, at)
+        return value if kind == "whole" else None
+
+    for (at, family), (subject, required, unpublished) in targets.items():
+        if family != "cos_per_oz":
+            continue
+        file, address = at.split(":", 1)
+        sheet, cell = address.rsplit("!", 1)
+        key = dict(file=file, sheet=sheet, column=re.sub(r"\d+$", "", cell), subject=subject)
+        record = dict(key, state="refused")
+        records.append(record)
+        if unpublished:
+            continue
+        refs = aisc_refs(required)
+        ounces = refs["ounces"][0]
+        n, q, r = map(whole, (refs["numerator"][0], ounces, at))
+        if refs["member_rate"]:
+            verdict, _, _, used, excluded, lo, hi = region_result(refs, displayed)
+            if verdict == "refuted":
+                checks[at] = dict(rate_difference(r, lo, hi), members=[ref for ref, _, _ in used],
+                                  excluded=excluded)
+            continue
+        if any(v is None or v < 1 for v in (n, q, r)):
+            continue
+        # FACT (E860). A registered interest alone does not rescale a printed cost.
+        share = shares.get(subject)
+        factor = shares[subject] if refs["label_check"] else Fraction(1)
+        lo, hi = rate_box(n, 1, q)
+        check = rate_difference(r, lo * factor, hi * factor)
+        if check is None:
+            record["state"] = "pass"
+            continue
+        record["state"] = "fail"
+        basis = f"{factor.numerator}/{factor.denominator}"
+        low, high = implied_sold(n, r, factor)
+        implied = outward(low, high)
+        failures.append(dict(key, basis=basis, at_full=rate_difference(r, lo, hi) is None,
+                             at_share=None if share is None else share_census.check(share, n, q, r)[0],
+                             implied_oz=implied))
+        # Invert at the printed cost's basis. The two inversions are alternatives.
+        cost = outward((2 * r - 1) * (2 * q - 1) / (4000 * factor),
+                       (2 * r + 1) * (2 * q + 1) / (4000 * factor))
+        checks[at] = dict(check, factor=basis, sold_koz=q, cost_usd_m=n,
+                          implied_koz=implied, implied_cost_usd_m=cost)
+        # DESIGN. A separate rounded-once sensitivity, never a score or a joint
+        # feasibility claim about the component lines that make up both totals.
+        others = []
+        for kind, (amount_at, rate_at) in sorted(siblings[ounces].items()):
+            amount, rate = whole(amount_at), whole(rate_at)
+            if amount and amount > 0 and rate and rate > 0:
+                a, b = implied_sold(amount, rate, Fraction(1))
+                low, high = max(low, a), min(high, b)
+                others.append(dict(family=kind, cost_at=amount_at, rate_at=rate_at, cost_usd_m=amount,
+                                   rate_usd_oz=rate, implied_koz=outward(a, b)))
+        if len(others) == 2:
+            checks[at]["rounded_once"] = dict(others=others, common_koz=outward(low, high) if low <= high else None)
+
+    def location(row):
+        return row["file"], row["sheet"], row["column"]
+
+    counts = Counter({"pass": 0, "fail": 0, "refused": 0})
+    counts.update(row["state"] for row in records)
+    counts["columns"] = len(records)
+    for field in ("columns", "pass", "fail", "refused"):
+        selector = "one_cell_cos.records" + ("" if field == "columns" else f"[state={field}]")
+        if vintage.cited_count(report[field], "report.record_count", selector) != counts[field]:
+            raise ValueError(f"incorrect one_cell_cos {field} count")
+    for name, expected in (("records", records), ("failing", failures)):
+        rows = report[name]
+        if not isinstance(rows, list) or len(rows) != len(expected):
+            raise ValueError(f"incorrect one_cell_cos {name} population")
+        for actual, original in zip(sorted(rows, key=location), sorted(expected, key=location), strict=True):
+            if not same_json(actual, original):
+                raise ValueError(f"incorrect one_cell_cos {name} at {location(original)}")
+    return checks, dict(counts)
 
 
 def check_arithmetic(payload, targets, displayed, profile):
@@ -1326,8 +1456,21 @@ def check_exception(item, row, profile):
         reason = ("region_outside_members" if "member_rate" in roles else
                   "reconstruction_not_applied" if "component" in roles else
                   "rate_outside_interval_at_stated_share" if "label_check" in roles else "rate_outside_interval")
+        # FACT (fmine-public::name_missing_fact). A registered subject/family
+        # overrides the general request, including any document known to decide it.
+        rule = next((m for m in profile.get("missing_fact", [])
+                     if (m["subject"], m["family"]) == (item["subject"], item["family"])), None)
+        if rule:
+            fact = f"{rule['text']} ({rule['evidence']})"
+        elif reason == "region_outside_members":
+            fact = ("each member's attributable cost of sales and ounces sold behind the region's figure, "
+                    "including members that sold nothing or that the table does not print")
+        elif reason == "rate_outside_interval_at_stated_share":
+            fact = "the attributable cost of sales or ounces the issuer used"
+        else:
+            fact = "the numerator or denominator the issuer used for this rate"
         if (item["label"] != "undecidable_from_public_data" or item["reason_code"] != reason
-                or not isinstance(item["missing_fact"], str) or not item["missing_fact"].strip()):
+                or item["missing_fact"] != fact or item["closing_document"] != (rule or {}).get("closing_document")):
             raise ValueError(f"incorrect undecidable rate explanation at {at}")
 
 
@@ -1663,6 +1806,7 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
         check_exception(exception, instances[at, exception["family"]], profile)
         by_cell[at] = exception
     if registered:
+        cost_checks, result["one_cell_cos"] = check_cost_rates(payload["one_cell_cos"], targets, displayed, profile)
         reasons = {at: (e["label"], e["reason_code"] if e["state"] == "iv" else None)
                    for at, e in by_cell.items()}
         histories = check_histories(payload, claims, reprints, reasons)
@@ -1707,7 +1851,7 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
     if review:
         if not registered:
             raise ValueError("an offline review requires registered originals")
-        cases = review_cases(claims, expected, histories, instances, by_cell)
+        cases = review_cases(claims, expected, histories, instances, by_cell, cost_checks)
         result["review"] = dict(cases=cases, latest=through, region=region,
                                 sources={r["file"]: r["sha256"] for r in payload["sources"]})
     if cell is not None:
@@ -1726,6 +1870,11 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
         result["target"].update(family=item["family"], state=item["state"],
                                 operands=[{k: op[k] for k in ("at", "role", "sha256", "v", "token") if k in op}
                                           for op in item["cited"]["operands"]])
+        if item["state"] == "iv":
+            result["target"].update(missing_fact=by_cell[cell]["missing_fact"],
+                                    closing_document=by_cell[cell]["closing_document"])
+        elif item["state"] == "iii":
+            result["target"]["certificate"] = by_cell[cell]["certificate"]
         if item["family"] == "cos_per_oz" and item["state"] in ("i", "iv"):
             # E860. The citations above distinguish the earlier operating adjustment from
             # later sustaining costs. A numeric share on the Claim is not itself a multiplier.
@@ -1737,6 +1886,8 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
             else:
                 rule = "Use cost of sales directly. No nonzero operating adjustment precedes total cash costs."
             result["target"]["cost_of_sales_rule"] = rule
+            if registered and cell in cost_checks:
+                result["target"]["cost_check"] = cost_checks[cell]
     return result
 
 
