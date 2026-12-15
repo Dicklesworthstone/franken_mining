@@ -72,6 +72,34 @@ The result is $2,041,000. The stated invoice is $2,038,500. Check the invoice li
 deductions for the **$2,500 difference**. Lot B has only a provisional figure, so its change
 stays unknown. The files do not connect either shipment to a specific month of production.
 
+### Does the shipment explain the stock count?
+
+**FACT (synthetic example).** Add the [February store book and count](tests/plant/concentrate_close.toml)
+to the same review. The stock worksheet identifies both source exports by SHA-256.
+
+```sh
+fmine plant met-import --cas runs/custody-check \
+  --balance tests/plant/composite_balance.csv \
+  --sampler tests/plant/composite_sampler.csv \
+  --assay tests/plant/composite_assay.csv \
+  --shipment tests/plant/shipment_settled.csv \
+  --provisional-shipment tests/plant/shipment_provisional.csv \
+  --concentrate-stock tests/plant/concentrate_close.toml --format markdown
+```
+
+| February comparison | Dry tonnes | Contained copper (t) |
+|---|---:|---:|
+| Booked dispatch | 1,000 | 240 |
+| Final shipment | 980 | 245 |
+| Book closing stock | 1,200 | 151 |
+| Physical count | 1,220 | 146 |
+
+**INFERENCE.** Using the final shipment in the quantity calculation explains both count
+differences exactly. Check the dispatch ticket and final assay before proposing a correction.
+The issued cost stays at $1,300,000, using the $1,300 per dry tonne in the book at dispatch.
+The later receipt cannot change that cost. The $2,500 invoice difference and the four tonnes
+of copper under review inside the plant remain separate questions.
+
 ### Delivery status
 
 **FACT.** M0 public assurance remains open. The separate ultimate-pit gate records an exact match on

@@ -8,10 +8,13 @@ use fmine_claim::{AdditivityClass, Claim, ClaimId, Representation, SpatialSuppor
 use fmine_core::{codec::Encoder, hash::blake3_hash};
 use fmine_evidence::{EvidenceClass, KnowledgeState, Refusal, RefusalCode};
 use fmine_flow::balance::ExtensiveQuantities;
-use fmine_metalacct::{AccountClose, Route, StockBasis, StockClass, StockInput, close_stocks};
+use fmine_metalacct::{
+    AccountClose, Movement, Route, StockBasis, StockClass, StockClose, StockInput, close_stocks,
+};
 use fmine_units::{Currency, ExactQty, Money, UnitsError};
 
 pub mod composites;
+pub mod custody;
 pub mod heap;
 mod reclaim;
 
@@ -493,6 +496,16 @@ pub fn value_stocks(
     terms: &Claim<ValuationTerms>,
 ) -> Result<Claim<StockValuation>, Refusal> {
     let physical = close_stocks(stock)?;
+    cost_close(stock, terms, &physical, |_, _, _| Ok(()))
+}
+
+// One moving-average replay for both the stock worksheet and lot-level review.
+fn cost_close(
+    stock: &Claim<StockInput>,
+    terms: &Claim<ValuationTerms>,
+    physical: &Claim<StockClose>,
+    mut record_external: impl FnMut(&Movement, ExactQty, &ExtensiveQuantities) -> Result<(), Refusal>,
+) -> Result<Claim<StockValuation>, Refusal> {
     admit(terms, stock.claim_id)?;
     let value = &terms.value;
     let currency = value.currency;
@@ -533,19 +546,20 @@ pub fn value_stocks(
         require_dry_driver(&step.quantity, &step.id)?;
         match &step.route {
             Route::Receipt { into, .. } => {
-                pool(&mut pools, into)?.deposit(
-                    &step.quantity,
-                    in_currency(value.receipt_costs[&step.id], currency)?,
-                    &step.id,
-                )?;
+                let cost = in_currency(value.receipt_costs[&step.id], currency)?;
+                let account = pool(&mut pools, into)?;
+                account.deposit(&step.quantity, cost, &step.id)?;
+                record_external(step, cost, &account.stock)?;
             }
             Route::Transfer { from, into } => {
                 let amount = pool(&mut pools, from)?.withdraw(&step.quantity, &step.id)?;
                 pool(&mut pools, into)?.deposit(&step.quantity, amount, &step.id)?;
             }
             Route::Issue { from, .. } => {
-                let cost = pool(&mut pools, from)?.withdraw(&step.quantity, &step.id)?;
+                let account = pool(&mut pools, from)?;
+                let cost = account.withdraw(&step.quantity, &step.id)?;
                 issued = issued.checked_add(cost).map_err(arithmetic)?;
+                record_external(step, cost, &account.stock)?;
             }
         }
     }

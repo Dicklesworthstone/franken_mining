@@ -2,13 +2,13 @@
 //! shipment value to the plant balance or implying a cash receipt.
 //! Determinism: Exact
 
+use super::super::display;
 use super::{
     Comparison, Observation, RecoveryLedImportFile, Refusal, RefusalCode, cell, dec, fmt_exact,
     quoted,
 };
 use crate::worksheet_input::markdown_cell;
 use fmine_metalacct::shipment_restatement::{Invoice, InvoiceTerms};
-use fmine_units::ExactQty;
 use std::fmt::Write as _;
 
 pub(super) const LIMIT: &str = "Assumed terms for whole copper lots at 100% project basis, exact USD before rounding. Gross changes replace dry weight, assay, payability and price in order. Charge effects are changes in total deductions with the seller's sign. This check establishes neither payment nor a link to plant losses.";
@@ -37,32 +37,6 @@ fn terms((observation, file): Source<'_>) -> Result<InvoiceTerms, Refusal> {
         other_deductions: amount("OTHER_DEDUCTIONS_USD")?,
         stated_net: amount("NET_INVOICE_USD")?,
     })
-}
-
-// Keep sub-cent differences exact. Never silently round to the invoice.
-fn display(q: ExactQty) -> String {
-    let n = q.num().unsigned_abs();
-    let d = q.den() as u128;
-    if 1_000_000 % d != 0 {
-        return fmt_exact(q);
-    }
-    let digits = (n / d).to_string();
-    let mut text = if q.signum() < 0 {
-        "-".to_owned()
-    } else {
-        String::new()
-    };
-    for (i, c) in digits.chars().enumerate() {
-        if i > 0 && (digits.len() - i).is_multiple_of(3) {
-            text.push(',');
-        }
-        text.push(c);
-    }
-    if d != 1 {
-        let fraction = format!(".{:06}", n % d * 1_000_000 / d);
-        text.push_str(fraction.trim_end_matches('0'));
-    }
-    text
 }
 
 fn side(md: &mut String, name: &str, value: Option<&Invoice>) -> String {

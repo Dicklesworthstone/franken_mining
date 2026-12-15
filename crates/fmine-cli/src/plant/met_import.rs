@@ -2,6 +2,7 @@
 //! Determinism: Exact (pure rational arithmetic, canonical BTreeMap ordering, root-last FMT-CAS-1).
 
 mod composites;
+mod custody;
 mod restatement;
 
 use std::collections::BTreeMap;
@@ -29,7 +30,7 @@ use super::{actions, quoted};
 use crate::{Envelope, journal_arguments, worksheet_input};
 
 pub const VERB: &str = "plant met-import";
-pub const USAGE: &str = "plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv> [--provisional-shipment <csv>]] [--feed-tag <csv>] [--strip-personal]";
+pub const USAGE: &str = "plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv> [--provisional-shipment <csv>] [--concentrate-stock <toml>]] [--feed-tag <csv>] [--strip-personal]";
 pub const ROBOT_DOCS_JSON: &str = fmine_plant::import::ROBOT_DOCS_JSON;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -40,6 +41,7 @@ pub struct Args {
     pub assay: Option<PathBuf>,
     pub shipment: Option<PathBuf>,
     pub provisional_shipment: Option<PathBuf>,
+    pub concentrate_stock: Option<PathBuf>,
     pub feed_tag: Option<PathBuf>,
     pub strip_personal: bool,
 }
@@ -63,7 +65,8 @@ pub(super) fn parse(args: &[String]) -> Result<Args, String> {
     let assay = take_opt(&mut opts, "--assay")?;
     let shipment = take_opt(&mut opts, "--shipment")?;
     let provisional_shipment = take_opt(&mut opts, "--provisional-shipment")?;
-    if provisional_shipment.is_some() && shipment.is_none() {
+    let concentrate_stock = take_opt(&mut opts, "--concentrate-stock")?;
+    if (provisional_shipment.is_some() || concentrate_stock.is_some()) && shipment.is_none() {
         return Err(USAGE.into());
     }
     let feed_tag = take_opt(&mut opts, "--feed-tag")?;
@@ -78,6 +81,7 @@ pub(super) fn parse(args: &[String]) -> Result<Args, String> {
         assay,
         shipment,
         provisional_shipment,
+        concentrate_stock,
         feed_tag,
         strip_personal,
     })
@@ -399,6 +403,32 @@ fn fmt_exact(q: ExactQty) -> String {
     }
 }
 
+// Keep sub-cent differences exact. Never silently round to the invoice.
+fn display(q: ExactQty) -> String {
+    let n = q.num().unsigned_abs();
+    let d = q.den() as u128;
+    if 1_000_000 % d != 0 {
+        return fmt_exact(q);
+    }
+    let digits = (n / d).to_string();
+    let mut text = if q.signum() < 0 {
+        "-".to_owned()
+    } else {
+        String::new()
+    };
+    for (i, c) in digits.chars().enumerate() {
+        if i > 0 && (digits.len() - i).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(c);
+    }
+    if d != 1 {
+        let fraction = format!(".{:06}", n % d * 1_000_000 / d);
+        text.push_str(fraction.trim_end_matches('0'));
+    }
+    text
+}
+
 fn opt_json_str(val: Option<&str>) -> String {
     val.map_or_else(|| "null".into(), quoted)
 }
@@ -555,6 +585,7 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
         }
         let mut shipments = ShipmentReport::default();
         let mut restatement_json = String::from("null");
+        let mut custody_field = String::new();
         if let Some(p) = &args.shipment {
             let f = import_one(&cas, root, p, RecoveryLedFamily::Shipment, policy)?;
             shipments = reconcile_shipments(&f)?;
@@ -567,6 +598,11 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
             let (json, md) = restatement::report(prior.as_ref(), &f)?;
             restatement_json = json;
             shipments.markdown.push_str(&md);
+            if let Some(path) = &args.concentrate_stock {
+                let (json, md) = custody::report(&root.join(path), &months, &files[0], &f)?;
+                custody_field = format!(",\"concentrate_stock\":{json}");
+                shipments.markdown.push_str(&md);
+            }
             files.push(f);
         }
         if let Some(p) = &args.feed_tag {
@@ -594,7 +630,7 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
             .collect::<Vec<_>>()
             .join(",");
         let payload = format!(
-            "{{\"schema\":\"fmine.plant-met-import.v1\",\"table_digest\":{},\"files\":[{files_json}],\"record_counts\":{{\"months\":{},\"samplers\":{},\"assays\":{},\"shipments\":{},\"feed_tags\":{}}},\"months\":[{months_json}],\"verdict_details\":[{details_json}],\"composite_review\":{review},\"shipment_settlements\":[{}],\"shipment_restatement\":{restatement_json},\"no_claim\":{}}}",
+            "{{\"schema\":\"fmine.plant-met-import.v1\",\"table_digest\":{},\"files\":[{files_json}],\"record_counts\":{{\"months\":{},\"samplers\":{},\"assays\":{},\"shipments\":{},\"feed_tags\":{}}},\"months\":[{months_json}],\"verdict_details\":[{details_json}],\"composite_review\":{review},\"shipment_settlements\":[{}],\"shipment_restatement\":{restatement_json}{custody_field},\"no_claim\":{}}}",
             quoted(&digest_hex),
             counts[0],
             counts[1],

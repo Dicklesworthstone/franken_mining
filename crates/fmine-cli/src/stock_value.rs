@@ -18,7 +18,7 @@ use fmine_core::{anchor::SourceAnchor, hash::sha256};
 use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState, Refusal, RefusalCode};
 use fmine_metalacct::{AccountOpening, Movement, Route, StockBasis, StockClass, StockInput};
 use fmine_recon::stockpile::{MetallurgicalStateRequest, SulfurDegradationCard};
-use fmine_registry::toml_subset::parse_subset;
+use fmine_registry::toml_subset::{TomlDoc, TomlRow, parse_subset};
 use fmine_time::NS_PER_SEC;
 use fmine_units::{Currency, ExactQty, Money, Qty};
 
@@ -297,14 +297,47 @@ fn value_reclaim_options(
     Ok(values)
 }
 
-fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetValuation, Refusal> {
+fn verified(text: &str, source: &SourceAnchor) -> Result<TomlDoc, Refusal> {
     if sha256(text.as_bytes()).0 != source.artifact_sha256 {
         return Err(Refusal::new(
             RefusalCode::DigestMismatch505,
             "stock worksheet differs from retained SHA-256",
         ));
     }
-    let doc = parse_subset(text).map_err(|error| invalid(error.to_string()))?;
+    parse_subset(text).map_err(|error| invalid(error.to_string()))
+}
+
+pub(crate) struct Book {
+    pub stock: Claim<StockInput>,
+    pub terms: Claim<ValuationTerms>,
+    element: String,
+    shift: Option<Shift>,
+    reclaim_options: Vec<ReclaimOption>,
+}
+
+/// The final count and source bindings stay under the same worksheet hash.
+pub(crate) fn custody_book(text: &str, source: &SourceAnchor) -> Result<(Book, TomlRow), Refusal> {
+    let mut doc = verified(text, source)?;
+    let count = doc
+        .rows
+        .pop()
+        .filter(|r| r.table == "custody")
+        .ok_or_else(|| {
+            invalid("concentrate stock requires a final [[custody]] row with a closing count")
+        })?;
+    if doc
+        .rows
+        .iter()
+        .any(|r| !matches!(r.table.as_str(), "opening" | "movement"))
+    {
+        return Err(invalid(
+            "only openings and movements may precede [[custody]]",
+        ));
+    }
+    Ok((book(&doc, source)?, count))
+}
+
+fn book(doc: &TomlDoc, source: &SourceAnchor) -> Result<Book, Refusal> {
     let mut top = Fields::new("stock worksheet".into(), &doc.top);
     if top.text("schema")? != SCHEMA || top.text("currency")? != "USD" {
         return Err(invalid(
@@ -459,18 +492,35 @@ fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetValuation, Ref
         source.clone(),
         "worksheet: opening/receipt costs and valuation terms",
     );
+    Ok(Book {
+        stock,
+        terms,
+        shift,
+        element: element.into(),
+        reclaim_options,
+    })
+}
+
+fn evaluate(text: &str, source: &SourceAnchor) -> Result<WorksheetValuation, Refusal> {
+    let Book {
+        stock,
+        terms,
+        shift,
+        element,
+        reclaim_options,
+    } = book(&verified(text, source)?, source)?;
     let claim = value_stocks(&stock, &terms)?;
     let reclaim_options = value_reclaim_options(
         &stock,
         &terms,
         &claim.value,
-        element,
+        &element,
         reclaim_options,
         source,
     )?;
     Ok(WorksheetValuation {
         shift,
-        element: element.into(),
+        element,
         claim,
         reclaim_options,
     })
@@ -558,7 +608,7 @@ fn nrv_json(check: &NrvCheck) -> String {
     )
 }
 
-fn utc_time(ns: i64) -> String {
+pub(crate) fn utc_time(ns: i64) -> String {
     let seconds = format_utc(ns.div_euclid(NS_PER_SEC));
     let fraction = ns.rem_euclid(NS_PER_SEC);
     if fraction != 0

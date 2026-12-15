@@ -59,6 +59,19 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   hashes and row numbers identify the observations. No claim of payment, regulatory treatment,
   plant-to-shipment lineage, or price attribution to a plant residual.
 
+- DESIGN (bd-7ehc). With `--shipment`, `plant met-import --concentrate-stock <toml>` adds
+  `concentrate_stock` to the payload. Use the cost-only openings and movements of a single
+  `fmine.stock-value.v1` Cu concentrate account and append one `[[custody]]` row as in
+  `tests/plant/concentrate_close.toml`. Bind the original CSV bytes by `balance_sha256` and
+  `shipment_sha256`. The period selects one CuT statement. Its physical interval must equal the
+  stock interval. Supply receipts from `plant:<period>` and one issue per settled row with
+  `id = LOT_ID`. Use only that period's whole settled lots. Provisional rows are never issues.
+  Give the separate count ID, end instant, dry tonnes and Cu kg. The retrospective `review_ns`
+  declares when the worksheet was available and must cover the statement, count and settlements.
+  Missing links or invalid support refuse the request. Any signed difference prompts review,
+  including offsetting differences. Costs stay on book quantities. This assumes a common site
+  and complete input population. It authenticates neither custody nor the count.
+
 - DESIGN (bd-bud6, NS-10). To check stockpile evidence, append one `[[stockpile]]` followed by
   `[[reading]]` rows to the stock worksheet or to a production v2 worksheet with
   `supply_basis = "NS-10"`. The example in `crates/xtask/tests/forecast_plant_outcome.rs`

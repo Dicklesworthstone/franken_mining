@@ -24,7 +24,8 @@ pub const MET_IMPORT_PARITY_NO_CLAIM: &str = "Parity checks arithmetic reproduct
 
 /// Machine-readable documentation block for `fmine robot-docs` (`plant met-import`).
 pub const ROBOT_DOCS_JSON: &str = concat!(
-    r#"{"verb":"plant met-import","usage":"plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv> [--provisional-shipment <csv>]] [--feed-tag <csv>] [--strip-personal]","#,
+    r#"{"verb":"plant met-import","usage":"plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv> [--provisional-shipment <csv>] [--concentrate-stock <toml>]] [--feed-tag <csv>] [--strip-personal]","#,
+    r#""concentrate_stock":"With --shipment, supply a single project-total Cu stock worksheet ending in [[custody]]. Bind the exact balance and settled CSV hashes. Each issue ID is a whole settled lot, receipts come from plant:<period>. See tests/plant/concentrate_close.toml. Cost uses book movements only.","#,
     r#""dialects":["met_balance_month_v1","met_sampler_record_v1","met_assay_record_v1","met_shipment_v1","met_feed_tag_v1"],"determinism":"Exact","#,
     r#""composite_review":"COMPOSITE_SAMPLE_ID on each balance stream links to SAMPLE_ID in sampler and assay files. Only matching whole-period composites available at statement close qualify.","#,
     r#""shipment_restatement":"Provide --provisional-shipment and --shipment for earlier and later records. Both use SETTLEMENT_CU_PCT on declared dry tonnes. Exact lot and physical interval identify matches.","#,

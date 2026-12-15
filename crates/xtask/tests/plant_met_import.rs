@@ -813,6 +813,7 @@ fn robot_docs_and_verb_catalog_advertise_plant_met_import() {
     assert!(out.contains("plant met-import --cas <dir> --balance <csv>"));
     assert!(out.contains("\"plant_met_import\":{"));
     assert!(out.contains("NET_INVOICE_USD"));
+    assert!(out.contains("--concentrate-stock"));
 }
 
 #[test]
@@ -1235,5 +1236,247 @@ mod invoices {
             rows.iter()
                 .all(|row| row.get("invoice").unwrap().get("change") == Some(&Json::Null))
         );
+    }
+}
+
+mod custody {
+    use super::{TempDir, run_cli};
+    use fmine_core::hash::sha256;
+    use fmine_io::omf::json::{Json, parse};
+
+    const BOOK: &str = include_str!("../../../tests/plant/concentrate_close.toml");
+    const SETTLED: &str = include_str!("../../../tests/plant/shipment_settled.csv");
+
+    fn run(book: &str, settled: &str, markdown: bool) -> (u8, String) {
+        let tmp = TempDir::new("custody");
+        let cas = tmp.path().join("cas");
+        let input = tmp.write("store.toml", book);
+        let shipment = tmp.write("settled.csv", settled);
+        let mut args = vec![
+            "plant",
+            "met-import",
+            "--cas",
+            cas.to_str().unwrap(),
+            "--balance",
+            "tests/plant/composite_balance.csv",
+            "--shipment",
+            shipment.to_str().unwrap(),
+            "--provisional-shipment",
+            "tests/plant/shipment_provisional.csv",
+            "--concentrate-stock",
+            input.to_str().unwrap(),
+        ];
+        if markdown {
+            args.extend(["--format", "markdown"]);
+        } else {
+            args.push("--json");
+        }
+        run_cli(&args)
+    }
+
+    fn payload(book: &str, settled: &str) -> Json {
+        let (exit, out) = run(book, settled, false);
+        assert_eq!(exit, 0, "{out}");
+        parse(out.as_bytes())
+            .unwrap()
+            .get("payload")
+            .unwrap()
+            .clone()
+    }
+
+    fn field<'a>(obj: &'a Json, key: &str) -> &'a str {
+        obj.get(key).unwrap().as_str().unwrap()
+    }
+
+    fn mass(obj: &Json, key: &str, dry: &str, cu: &str) {
+        let value = obj.get(key).unwrap();
+        assert_eq!(field(value, "dry_t"), dry, "{key}");
+        assert_eq!(field(value, "cu_t"), cu, "{key}");
+    }
+
+    #[test]
+    fn settled_lot_explains_the_count_without_rewriting_stock_or_pricing_the_gap() {
+        let data = payload(BOOK, SETTLED);
+        let c = data.get("concentrate_stock").unwrap();
+        assert_eq!(Some(c), payload(BOOK, SETTLED).get("concentrate_stock"));
+        assert_eq!(field(c, "status"), "review");
+        assert_eq!(
+            field(c, "worksheet_sha256"),
+            sha256(BOOK.as_bytes()).to_hex()
+        );
+        assert_eq!(
+            field(c, "shipment_sha256"),
+            sha256(SETTLED.as_bytes()).to_hex()
+        );
+        assert_eq!(field(c, "opening_cost_usd"), "1680000");
+        mass(c, "opening", "1200", "300");
+        let receipts = c.get("receipts").unwrap();
+        mass(receipts, "book", "1000", "91");
+        mass(receipts, "external_minus_book", "0", "0");
+        assert_eq!(field(receipts, "book_cost_usd"), "1000000");
+        let issues = c.get("issues").unwrap().as_array().unwrap();
+        assert_eq!(issues.len(), 1);
+        assert_eq!(field(&issues[0], "lot_id"), "Lot-A");
+        assert_eq!(issues[0].get("settled_row").unwrap().u64(), Some(2));
+        let dispatch = issues[0].get("check").unwrap();
+        mass(dispatch, "book", "1000", "240");
+        mass(dispatch, "external", "980", "245");
+        mass(dispatch, "external_minus_book", "-20", "5");
+        // (1,680,000 + 400,000) / 1,600 dry t at dispatch. The second receipt comes later.
+        assert_eq!(field(dispatch, "book_cost_usd"), "1300000");
+        assert_eq!(field(c, "issued_cost_usd"), "1300000");
+        let close = c.get("closing").unwrap();
+        mass(close, "book", "1200", "151");
+        mass(close, "external_minus_book", "20", "-5");
+        assert_eq!(field(close, "book_cost_usd"), "1380000");
+        mass(c, "count_minus_expected", "0", "0");
+        let lots = data
+            .get("shipment_restatement")
+            .unwrap()
+            .get("lots")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            field(
+                lots[0].get("invoice").unwrap().get("change").unwrap(),
+                "unexplained_usd"
+            ),
+            "-2500"
+        );
+        assert_eq!(field(&lots[1], "status"), "provisional_only");
+        let (exit, md) = run(BOOK, SETTLED, true);
+        assert_eq!(exit, 0, "{md}");
+        assert!(
+            md.contains("Lot-A vs settled row 2 | 1,000 | 980 | -20 | 240 | 245 | 5 | 1,300,000 |")
+        );
+        assert!(md.contains("**0 dry t and 0 t Cu**"));
+        assert!(md.contains("Reviewed at 2025-03-19T00:00:00Z."));
+    }
+
+    #[test]
+    fn count_and_receipt_differences_are_independent_of_invoice_and_cost() {
+        let updated = BOOK.replace("146000", "145750");
+        let data = payload(&updated, SETTLED);
+        let c = data.get("concentrate_stock").unwrap();
+        mass(c, "count_minus_expected", "0", "-1/4");
+        assert_eq!(field(c, "issued_cost_usd"), "1300000");
+        let matching = BOOK
+            .replace("dry_t = \"1000\"", "dry_t = \"980\"")
+            .replace("240000\"", "245000\"");
+        let data = payload(&matching, SETTLED);
+        let c = data.get("concentrate_stock").unwrap();
+        assert_eq!(field(c, "status"), "consistent");
+        assert_eq!(field(c, "issued_cost_usd"), "1274000");
+        let data = payload(&matching.replace("\"54600\"", "\"53600\""), SETTLED);
+        let c = data.get("concentrate_stock").unwrap();
+        assert_eq!(field(c, "status"), "review");
+        mass(c.get("receipts").unwrap(), "external_minus_book", "0", "1");
+        mass(c.get("closing").unwrap(), "external_minus_book", "0", "1");
+        mass(c, "count_minus_expected", "0", "0");
+    }
+
+    #[test]
+    fn offsetting_lot_differences_stay_visible_and_each_issue_uses_its_own_cost() {
+        // Settlement file order is deliberately different from posting order.
+        let (header, first) = SETTLED.split_once('\n').unwrap();
+        let second = "Lot-C,125,4,120,5,5,,5,1740700800000000000,1740787200000000000,1740787200000000000,1742256000000000000,0.96,9000,80,200,0,41088";
+        let settled = format!("{header}\n{second}\n{first}");
+        let book = BOOK
+            .replace(
+                "[[custody]]",
+                r#"[[movement]]
+id = "Lot-C"
+route = "issue"
+from = "Filter shed"
+to = "Smelter"
+at_ns = 1740700800000000000
+dry_t = "100"
+water_t = "5"
+contained_kg = "11000"
+
+[[custody]]"#,
+            )
+            .replace("\"1220\"", "\"1100\"")
+            .replace("\"146000\"", "\"140000\"")
+            .replace(
+                &sha256(SETTLED.as_bytes()).to_hex(),
+                &sha256(settled.as_bytes()).to_hex(),
+            );
+        let data = payload(&book, &settled);
+        let c = data.get("concentrate_stock").unwrap();
+        assert_eq!(field(c, "status"), "review");
+        mass(c.get("closing").unwrap(), "external_minus_book", "0", "0");
+        mass(c, "count_minus_expected", "0", "0");
+        let issues = c.get("issues").unwrap().as_array().unwrap();
+        assert_eq!(issues.len(), 2);
+        for (i, lot, line, dry, cu, cost) in [
+            (0, "Lot-A", 3, "-20", "5", "1300000"),
+            (1, "Lot-C", 2, "20", "-5", "115000"),
+        ] {
+            assert_eq!(field(&issues[i], "lot_id"), lot);
+            assert_eq!(issues[i].get("settled_row").unwrap().u64(), Some(line));
+            let check = issues[i].get("check").unwrap();
+            assert_eq!(field(check, "status"), "review");
+            mass(check, "external_minus_book", dry, cu);
+            assert_eq!(field(check, "book_cost_usd"), cost);
+        }
+        assert_eq!(field(c, "issued_cost_usd"), "1415000");
+        assert_eq!(field(c.get("closing").unwrap(), "book_cost_usd"), "1265000");
+    }
+
+    fn refused(book: &str, settled: &str, code: &str) {
+        let (exit, out) = run(book, settled, false);
+        assert_ne!(exit, 0, "expected {code}");
+        let json = parse(out.as_bytes()).unwrap();
+        assert_eq!(json.get("payload"), Some(&Json::Null));
+        assert_eq!(
+            field(json.get("refusal").unwrap(), "code"),
+            format!("FMINE-REF-{code}"),
+            "{out}"
+        );
+    }
+
+    #[test]
+    fn custody_needs_complete_bound_evidence_on_the_same_basis_at_review() {
+        for (from, to, code) in [
+            ("8c77d4a9", "7c77d4a9", "505"),
+            ("plant:2025-02", "plant:2025-01", "102"),
+            (
+                "project_total\"",
+                "attributable\"\ninterest = \"0.5\"",
+                "105",
+            ),
+            ("element = \"Cu\"", "element = \"Au\"", "102"),
+            ("class = \"concentrate\"", "class = \"heap\"", "102"),
+            ("1738368000000000000", "1738368000000000001", "102"),
+            (
+                "count_at_ns = 1740787200000000000",
+                "count_at_ns = 1740787199999999999",
+                "102",
+            ),
+            ("1739491200000000000", "1739577600000000000", "102"),
+            ("Lot-A", "Another-lot", "102"),
+            ("1742342400000000000", "1742255999999999999", "110"),
+            ("146000", "1220001", "109"),
+            ("dry_t = \"1000\"", "dry_t = \"1700\"", "101"),
+            // The stock recovers at the next receipt, but briefly contains 96.4 t Cu in 50 dry t.
+            ("dry_t = \"1000\"", "dry_t = \"1550\"", "109"),
+            ("count_cu_kg", "count_cu_t", "107"),
+            ("receipt_usd = \"600000\"", "", "107"),
+        ] {
+            assert!(BOOK.contains(from));
+            refused(&BOOK.replace(from, to), SETTLED, code);
+        }
+        let another = format!(
+            "{SETTLED}{}\n",
+            SETTLED.lines().nth(1).unwrap().replace("Lot-A", "Lot-C")
+        );
+        refused(BOOK, &another, "505");
+        let rebound = BOOK.replace(
+            &sha256(SETTLED.as_bytes()).to_hex(),
+            &sha256(another.as_bytes()).to_hex(),
+        );
+        refused(&rebound, &another, "102");
     }
 }

@@ -1,0 +1,58 @@
+# DESIGN. Synthetic February store, dispatch before the second receipt.
+schema = "fmine.stock-value.v1"
+site = "North Basin synthetic"
+element = "Cu"
+currency = "USD"
+ownership = "project_total"
+start_ns = 1738368000000000000
+end_ns = 1740787200000000000
+
+[[opening]]
+id = "Filter shed"
+class = "concentrate"
+dry_t = "1200"
+water_t = "150"
+contained_kg = "300000"
+opening_usd = "1680000"
+
+[[movement]]
+id = "Receipt-01"
+route = "receipt"
+from = "plant:2025-02"
+to = "Filter shed"
+at_ns = 1739145600000000000
+dry_t = "400"
+water_t = "50"
+contained_kg = "36400"
+receipt_usd = "400000"
+
+[[movement]]
+id = "Lot-A"
+route = "issue"
+from = "Filter shed"
+to = "Smelter"
+at_ns = 1739491200000000000
+dry_t = "1000"
+water_t = "140"
+contained_kg = "240000"
+
+[[movement]]
+id = "Receipt-02"
+route = "receipt"
+from = "plant:2025-02"
+to = "Filter shed"
+at_ns = 1740700800000000000
+dry_t = "600"
+water_t = "75"
+contained_kg = "54600"
+receipt_usd = "600000"
+
+[[custody]]
+period = "2025-02"
+balance_sha256 = "8c77d4a92f4d7c0d12e9e40c36b4d5a7f0ab819fe16d8840d7396dded3ae8840"
+shipment_sha256 = "af603137f0eeb732099e165734ef8372111b6f551190ac8aa18abba8fdf52a68"
+count_id = "Count-0228"
+count_at_ns = 1740787200000000000
+count_dry_t = "1220"
+count_cu_kg = "146000"
+review_ns = 1742342400000000000

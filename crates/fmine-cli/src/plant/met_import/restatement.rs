@@ -11,7 +11,7 @@ use std::fmt::Write as _;
 
 mod invoice;
 
-fn observations(file: &RecoveryLedImportFile) -> Result<Vec<Observation>, Refusal> {
+pub(super) fn observations(file: &RecoveryLedImportFile) -> Result<Vec<Observation>, Refusal> {
     let tonnes =
         |column, raw| TonneUnit::parse(unit_of(file, column)?)?.to_tonnes(dec(raw, column, false)?);
     let mut observations = Vec::with_capacity(file.admitted_rows.len());

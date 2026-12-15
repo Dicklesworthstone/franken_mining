@@ -13,7 +13,17 @@ reclaim date when the policy supplies a degradation card.
 - **Layer:** E
 - **Subsystem:** Bullion
 - **LOC budget:** 22,000 planned / 25,000 ceiling
-- **Allowed Module Families:** `[lib, heap, reclaim, composites]`
+- **Allowed Module Families:** `[lib, heap, reclaim, composites, custody]`
+
+DESIGN (bd-7ehc, §17.6 and §21.5). `custody::review` compares a single project-total copper
+concentrate account with that period's CuT output, whole settled shipments and a separate
+end count. The same physical close and moving-average replay as `value_stocks` provide the
+cost consumed at each issue. The store receives only plant concentrate. A ledger issue ID
+must identify one settled lot covering that instant. Duplicate, unpaired, unavailable or
+off-period observations refuse the comparison. No count or settlement changes the postings.
+Differences are external minus book in dry tonnes and tonnes of contained Cu. The separate
+residual is count − opening − plant output + settled shipments. A zero residual can coexist
+with offsetting differences. Opening inventory prevents inferring production-batch lineage.
 
 DESIGN (bd-7ehc). `composites::Evidence` compares a monthly statement with its declared
 full-period composite assays on the same project dry tonnes. The cut is the latest availability
