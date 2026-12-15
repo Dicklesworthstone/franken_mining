@@ -228,6 +228,24 @@ def receipt_pairs(ledger, sources, claims):
     return pairs
 
 
+def check_pair_totals(scope, ledger, expected):
+    """Recount from original workbook pairs, including every non-numeric exclusion."""
+    counts = Counter(state or exclusion for state, exclusion, _, _ in expected.values())
+    states = {state: counts[state] for state in ("i", "ii", "iii", "iv", "v")}
+    totals = {
+        "comparisons": len(expected),
+        "instances": sum(states.values()),
+        "excluded": len(expected) - sum(states.values()),
+        "by_state": states,
+        "ii_reconstructed": states["ii"],
+        "ii_stated": 0,
+    }
+    for key, want in totals.items():
+        if not same_json(ledger.get(key), want):
+            raise ValueError(f"incorrect {scope} {key}: expected {want}, got {ledger.get(key)}")
+    return counts
+
+
 def mine_identities(directory, sources, profile_path, profile):
     """Use only the verified releases through this cut, including their comparative columns."""
     releases = mine.collect([str(directory / name) for name in sources])
@@ -1453,9 +1471,11 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
     if extra := claims.keys() - cells.keys() - keys.keys():
         raise ValueError(f"unexpected AISC Claim at {min(extra)}")
     check_arithmetic(payload, targets, displayed, profile)
-    reprints = aisc_reprints(keys, claims, aisc_files, payload["cross_vintage_ledger"]["aisc"])
+    aisc_ledger = payload["cross_vintage_ledger"]["aisc"]
+    reprints = aisc_reprints(keys, claims, aisc_files, aisc_ledger)
+    aisc_counts = check_pair_totals("aisc", aisc_ledger, reprints)
     result["aisc_comparisons"] = len(reprints)
-    result["aisc_non_numeric_comparisons"] = sum(state is None for state, *_ in reprints.values())
+    result["aisc_non_numeric_comparisons"] = aisc_counts["non_numeric_comparison"]
     if aisc_files and not targets:
         raise ValueError("no visible identity tables in the registered AISC sources")
     summary = payload["identity_ledger"]
@@ -1486,19 +1506,7 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
             for pair in sorted(pairs)[:8]:
                 print(name, *pair, expected.get(pair), actual.get(pair))
         raise SystemExit(1)
-    counts = Counter(state or exclusion for state, exclusion, _, _ in expected.values())
-    states = {state: counts[state] for state in ("i", "ii", "iii", "iv", "v")}
-    totals = {
-        "comparisons": len(expected),
-        "instances": sum(states.values()),
-        "excluded": len(expected) - sum(states.values()),
-        "by_state": states,
-        "ii_reconstructed": states["ii"],
-        "ii_stated": 0,
-    }
-    for key, want in totals.items():
-        if not same_json(ledger[key], want):
-            raise SystemExit(f"{key}: expected {want}, got {ledger[key]}")
+    counts = check_pair_totals("mine_stats", ledger, expected)
     args_coverage = population, identities, files, expected, displayed
     anchors, _ = site_coverage(*args_coverage, anchors=True)
     participation, uncovered = site_coverage(*args_coverage, anchors=False)

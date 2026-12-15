@@ -28,6 +28,7 @@ from mine_stats_vintage_census import (
     aisc_targets,
     assurance_payload,
     check_aisc_keys,
+    check_pair_totals,
     check_arithmetic,
     check_census,
     check_claims,
@@ -697,6 +698,17 @@ class VisibleIdentitiesTest(unittest.TestCase):
         self.claims[first["at"]]["subject"] = "Kibali"
         with self.assertRaisesRegex(ValueError, "subject.*B11"):
             check_targets(self.rows, self.targets, self.claims)
+
+    def test_reprint_summary_cannot_swap_states_or_count_withheld_as_numeric(self):
+        pairs = {("a", "b"): ("i", None, None, False),
+                 ("c", "d"): (None, "non_numeric_comparison", None, False)}
+        states = dict(i=1, ii=0, iii=0, iv=0, v=0)
+        ledger = dict(comparisons=2, instances=1, excluded=1, by_state=states, ii_reconstructed=0, ii_stated=0)
+        self.assertEqual(check_pair_totals("aisc", ledger, pairs), {"i": 1, "non_numeric_comparison": 1})
+        for change in (dict(by_state=dict(states, i=0, iii=1)), dict(by_state=dict(states, i=True)),
+                       dict(instances=2, excluded=0), dict(comparisons=1), dict(ii_stated=1)):
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "incorrect aisc"):
+                check_pair_totals("aisc", dict(ledger, **change), pairs)
 
     def test_sustaining_interest_cannot_replace_operating_interest_on_reprint(self):
         keys, claims, sources, entries = {}, {}, {}, []
