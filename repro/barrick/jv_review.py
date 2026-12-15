@@ -1,4 +1,4 @@
-"""JV-sensitive offline comparison of annual public gold production and sales (BD-346.S1/S3)."""
+"""JV-sensitive offline comparison of public gold production and sales (BD-346.S1/S3)."""
 
 import argparse
 import hashlib
@@ -28,6 +28,8 @@ NGM, PV, KIBALI = "Nevada Gold Mines", "Pueblo Viejo", "Kibali"
 PAIRS = {NGM: ("newmont", "61.5", "38.5"), PV: ("newmont", "60", "40"),
          KIBALI: ("anglogold_ashanti", "45", "45")}
 YEARS = (2023, 2024, 2025)
+ENDS = ("March 31", "June 30", "September 30", "December 31")
+QUARTERS = ((2025, 1), (2025, 2), (2025, 3), (2025, 4), (2026, 1), (2026, 2), (2026, 3))
 NOTICE = ("JV-sensitive · From public filings. No affiliation with either issuer implied. "
           "Automated review only. Human transcription and operating scope require confirmation.")
 
@@ -46,12 +48,13 @@ def registered(path, pin):
     return raw
 
 
-def original(rows, name, year):
+def original(rows, name, year, q=4):
     matches = [r for r in rows if r["file"] == name]
     require(len(matches) == 1, f"expected one registered original for {name}")
     pin = matches[0]
-    require(pin.get("release", pin.get("quarter")) == f"{year}Q4"
-            and date.fromisoformat(pin["published_at"]) > date(year, 12, 31), f"invalid annual period for {name}")
+    require(pin.get("release", pin.get("quarter")) == f"{year}Q{q}"
+            and date.fromisoformat(pin["published_at"]) > date(year, q*3, (31, 30, 30, 31)[q-1]),
+            f"invalid period for {name}")
     return pin
 
 
@@ -122,34 +125,58 @@ def row_for(table, label):
     return hits[0]
 
 
-def newmont(pin, raw, year):
-    # FACT. The 10-K production summary reports Pueblo Viejo below the equity
+def newmont(pin, raw, year, q=None):
+    # FACT. The production summary reports Pueblo Viejo below the equity
     # method heading. Its ounces do not belong to the consolidated sales table.
-    scope, prod = {2023: (24, 80), 2024: (22, 81), 2025: (23, 74)}[year]
-    tables, text = filing(raw, (13, scope, 25, prod))
-    # FACT. In FY2025 the operating summary continues onto t14 before the notes.
+    if q:
+        prod, detail = {2025: ((63, 76), (71, 85), (70, 84)),
+                        2026: ((60, 69), (65, 75), (65, 75))}[year][q-1]
+        tables, text = filing(raw, (13, prod, detail))
+    else:
+        scope, prod = {2023: (24, 80), 2024: (22, 81), 2025: (23, 74)}[year]
+        tables, text = filing(raw, (13, scope, 25, prod))
+    # FACT. The 10-Q and FY2025 summaries continue onto t14 before the notes.
     summary = tables[13]
-    heading, note_table = (9, 14) if year == 2025 else (8, 13)
+    heading, _ = row_for(summary, "Attributable gold ounces (thousands):")
+    note_table = 14 if q or year == 2025 else 13
     sale_row, _ = row_for(summary, "Sold (2)")
     exclusion = "Attributable gold ounces sold excludes ounces related to the Pueblo Viejo mine"
     before, found, _ = raw.partition(exclusion.encode())
-    require(summary[2][5 if year == 2023 else 1] == str(year)
-            and summary[heading-1][0] == "Attributable gold ounces (thousands):"
+    require(summary[2][5 if year == 2023 or q == 1 else 1] == str(year)
             and summary[sale_row-2][0].startswith("Produced") and sale_row > heading
             and text.count("(2) " + exclusion) == 1 and found and before.count(b"<table") == note_table,
             "FMINE-REF-202 · expected the Pueblo Viejo attributable sales exclusion")
+    results = tables[prod]
+    require(results[1][1] == "Gold or Other Metals Produced" and results[2][1] == str(year)
+            and results[3][:2] == ["Gold", "(ounces in thousands)"], "wrong gold column")
+    pi, pv = row_for(results, "Pueblo Viejo (40%)")
+    require(results[pi-2][0].startswith("Attributable gold from equity method investments")
+            and results[pi-2][1] == "(ounces in thousands)", "Pueblo Viejo equity basis is missing")
+    ni, ngm = row_for(results, "NGM")
+    readings = {
+        (PV, "production"): reading(pin, f"t{prod} r{pi} c2", pv[1], "40", f"t{prod} r{pi} c1 · equity method"),
+        (PV, "sales_note"): {"file": pin["file"], "sha256": pin["sha256"], "published": pin["published_at"],
+                             "at": f"t13 r{sale_row} c1 · note 2 after t{note_table}"},
+    }
+    if q:
+        end = ENDS[q-1]
+        sales = tables[detail]
+        si, amounts = row_for(sales, "NGM")
+        require(results[2][0] == f"Three Months Ended {end},"
+                and sales[1][0] == f"Three Months Ended{end}, {year}" and sales[2][0] == "Gold"
+                and sales[1][17] == "Ounces (000) Sold", "wrong quarter or sales column")
+        owner = "38.5% interest in NGM"
+        require(text.count(owner) == 1 and raw.count(owner.encode()) == 1, "FMINE-REF-104 · NGM interest")
+        readings[NGM, "production"] = reading(pin, f"t{prod} r{ni} c2", ngm[1], "38.5", owner)
+        readings[NGM, "sales"] = reading(pin, f"t{detail} r{si} c26", amounts[25], "38.5", owner,
+                                         scale=f"t{detail} r2 c18 · thousands sold")
+        return readings
     description = tables[scope][1][0]
     require(description.startswith("NGM, Nevada, U.S. (38.5% owned)")
             and all(s in description for s in ("proportionate consolidation", "Carlin", "Cortez",
                                                 "Turquoise Ridge", "Phoenix", "Long Canyon")),
             "FMINE-REF-104 · NGM ownership or property description changed")
-    annual, detail = tables[prod], tables[25]
-    require(annual[1][1] == "Gold or Other Metals Produced" and annual[2][1] == str(year)
-            and annual[3][:2] == ["Gold", "(ounces in thousands)"], "wrong annual gold column")
-    pi, pv = row_for(annual, "Pueblo Viejo (40%)")
-    require(annual[pi-2][0].startswith("Attributable gold from equity method investments")
-            and annual[pi-2][1] == "(ounces in thousands)", "Pueblo Viejo equity basis is missing")
-    ni, ngm = row_for(annual, "NGM")
+    detail = tables[25]
     di, quantities = row_for(detail, "NGM")
     sold = {2023: 34, 2024: 33, 2025: 31}[year]
     require(detail[1][1] == "Mining and Production Detail (1)" and detail[2][0].endswith(f"December 31, {year}")
@@ -163,9 +190,7 @@ def newmont(pin, raw, year):
                                     corroboration=f"t25 r{di} c28"),
         (NGM, "sales"): reading(pin, f"t25 r{di} c{sold}", quantities[sold-1], "38.5", owner,
                                scale="t25 note 1 · thousands"),
-        (PV, "production"): reading(pin, f"t{prod} r{pi} c2", pv[1], "40", f"t{prod} r{pi} c1 · equity method"),
-        (PV, "sales_note"): {"file": pin["file"], "sha256": pin["sha256"], "published": pin["published_at"],
-                             "at": f"t13 r{sale_row} c1 · note 2 after t{note_table}"},
+        **readings,
     }
 
 
@@ -186,7 +211,7 @@ def anglogold(pin, raw, year):
     }
 
 
-def claims(report):
+def claims(report, tab="YTD"):
     envelope = json.loads(report)
     flags = {"reserve_disclosure_claim", "execution_authorized", "geotechnical_signoff", "regulatory_compliance_claim"}
     require(envelope["schema_version"] == "fmine.env.v1" and envelope["verb"] == "assure public"
@@ -198,18 +223,21 @@ def claims(report):
             and p["public_claims"]["schema"] == "fmine.public_claims.v1", "expected Barrick public Claims")
     result = {}
     for item in p["public_claims"]["cells"]:
-        if item["subject"] in PAIRS and ":YTD!" in item["at"] and item["line"].startswith("summary:au_"):
+        if item["subject"] in PAIRS and f":{tab}!" in item["at"] and item["line"].startswith("summary:au_"):
             require(item["at"] not in result, f"duplicate Claim at {item['at']}")
             result[item["at"]] = item
     return result
 
 
-def barrick(pin, raw, year, cells):
-    sheet = xl.load(BytesIO(raw))["YTD"]
+def barrick(pin, raw, year, cells, q=None):
+    tab = "QTD" if q else "YTD"
+    period = f"{year}Q{q}" if q else f"{year}FY"
+    span = f"three months ended {ENDS[q-1]}" if q else "twelve months ended December 31"
+    sheet = xl.load(BytesIO(raw))[tab]
     columns = {"B": ("prod_100", "produced (000s ozs 100% basis)"),
                "C": ("prod_attr", "produced (000s ozs attributable share)"),
                "D": ("sold_attr", "sold (000s ozs attributable share)")}
-    require(sheet["A3"] == "For the twelve months ended December 31," and sheet["B3"] == str(year)
+    require(sheet["A3"] == f"For the {span}," and sheet["B3"] == str(year)
             and all(sheet[c+"4"] == "Gold " + label for c, (_, label) in columns.items()),
             f"wrong gold unit, basis or period in {pin['file']}")
     if year == 2023:
@@ -222,11 +250,13 @@ def barrick(pin, raw, year, cells):
             book.close()
     result = {}
     for asset, (_, share, _) in PAIRS.items():
+        if q and asset == KIBALI:
+            continue
         label = (asset + " LLC" if asset == NGM else asset) + f" ({share}%)"
         refs = [k for k, v in sheet.items() if re.fullmatch(r"A\d+", k) and re.fullmatch(re.escape(label)+r"\d*", v)]
         require(len(refs) == 1, f"FMINE-REF-104 · expected one {label} in {pin['file']}")
         ref = refs[0]
-        scope = f"YTD!{ref}"
+        scope = f"{tab}!{ref}"
         if asset == NGM:
             footnote = sheet[ref][len(label):]
             notes = [k for k, v in sheet.items() if v.startswith(footnote+" ") and "61.5% interest in Carlin" in v]
@@ -240,10 +270,10 @@ def barrick(pin, raw, year, cells):
                 membership = "Long Canyon through end of 2023"
             else:
                 membership = "five operations including Long Canyon"
-            scope += f" · YTD!{notes[0]} · {membership}"
+            scope += f" · {tab}!{notes[0]} · {membership}"
         for col, (line, _) in columns.items():
             addr = col + ref[1:]
-            key = f"{pin['file']}:YTD!{addr}"
+            key = f"{pin['file']}:{tab}!{addr}"
             value = sheet[addr]
             owner = "100" if col == "B" else share
             if year == 2023:
@@ -258,12 +288,12 @@ def barrick(pin, raw, year, cells):
                          {"kind": "attributable", "share": str(F(share)/100), "source": "printed"})
                 require(claim and claim["issuer"] == "barrick" and claim["subject"] == asset
                         and claim["line"] == f"summary:au_{line}_koz" and claim["ownership_basis"] == basis
-                        and claim["period"] == f"{year}FY" and claim["vintage"] == f"{year}Q4"
+                        and claim["period"] == period and claim["vintage"] == f"{year}Q{q or 4}"
                         and claim["sha256"] == pin["sha256"] and claim["unit"] == "koz"
                         and claim["value"]["kind"] == "number" and claim["value"]["displayed"] == value
                         and claim["value"]["stored"] == value and claim["label_as_printed"] == sheet[col+"4"],
-                        f"FMINE-REF-202 · missing or inconsistent annual assurance Claim at {key}")
-            result[asset, col] = reading(pin, "YTD!" + addr, value, owner, scope + " · YTD!" + col + "4")
+                        f"FMINE-REF-202 · missing or inconsistent assurance Claim at {key}")
+            result[asset, col] = reading(pin, f"{tab}!{addr}", value, owner, f"{scope} · {tab}!{col}4")
     return result
 
 
@@ -323,7 +353,7 @@ def exclusion(root, profile, book, cutoff, year, metric):
             "page": page, "finding": finding}
 
 
-def build(report, cutoff, archive=None, root=ROOT):
+def build(report, cutoff, archive=None, root=ROOT, *, quarters=False):
     require(date.fromisoformat(cutoff).isoformat() == cutoff, "expected a YYYY-MM-DD cutoff")
     def profile(issuer):
         reg = tomllib.loads((ROOT / "registries/sources" / f"{issuer}.toml").read_text(encoding="utf-8"))
@@ -333,26 +363,35 @@ def build(report, cutoff, archive=None, root=ROOT):
     main = profile("barrick")
     partners = {name: profile(name) for name in ("newmont", "anglogold_ashanti")}
     extra = tomllib.loads(Path(__file__).with_name("2023Q4.toml").read_text(encoding="utf-8"))
-    cells = claims(report)
+    cells = claims(report, "QTD" if quarters else "YTD")
     rows = []
-    for year in YEARS:
+    for year, q in QUARTERS if quarters else [(year, None) for year in YEARS]:
         old = year == 2023
-        book = original((extra if old else main)["source"], f"Barrick_Q4_{year}_Mine_Stats.xlsx", year)
+        book = original((extra if old else main)["source"], f"Barrick_Q{q or 4}_{year}_Mine_Stats.xlsx",
+                        year, q or 4)
         left = {}
         if book["published_at"] <= cutoff and (not old or archive):
             path = archive if old else root / main["corpus_dir"] / book["file"]
-            left = barrick(book, registered(path, book), year, cells)
+            left = barrick(book, registered(path, book), year, cells, q)
         for name, prefix, reader in (("newmont", "nem", newmont), ("anglogold_ashanti", "au", anglogold)):
+            if q and name != "newmont":
+                continue
             reg = partners[name]
-            pin = original(reg["html"], f"{prefix}-{year}1231.htm", year)
+            end = ("0331", "0630", "0930", "1231")[(q or 4)-1]
+            pin = original(reg["html"], f"{prefix}-{year}{end}.htm", year, q or 4)
             eligible = pin["published_at"] <= cutoff
-            right = reader(pin, registered(root / reg["corpus_dir"] / pin["file"], pin), year) if eligible else {}
+            right = {}
+            if eligible and q != 4:
+                raw = registered(root / reg["corpus_dir"] / pin["file"], pin)
+                right = newmont(pin, raw, year, q) if q else reader(pin, raw, year)
             for asset, (issuer, _, share) in PAIRS.items():
                 if issuer != name:
                     continue
                 for metric in ("production", "sales"):
                     sources = {}
                     row = {"year": year, "asset": asset, "metric": metric, "partner": name, "sources": sources}
+                    if q:
+                        row["quarter"] = f"{year}Q{q}"
                     if left:
                         if metric == "production":
                             sources["project"] = left[asset, "B"]
@@ -360,8 +399,15 @@ def build(report, cutoff, archive=None, root=ROOT):
                     if partner := right.get((asset, metric)):
                         require(partner["percent"] == share, f"FMINE-REF-104 · unexpected share for {asset}")
                         sources["partner"] = partner
-                    if not eligible or book["published_at"] > cutoff:
-                        row.update(status="unavailable", reason="FMINE-REF-108 · annual filing after cutoff")
+                    if book["published_at"] > cutoff or (not eligible and q != 4):
+                        row.update(status="unavailable", reason="FMINE-REF-108 · filing after cutoff")
+                    elif q == 4:
+                        row.update(status="unavailable", reason="FMINE-REF-201 · no standalone Q4 10-Q. "
+                                   "An annual figure cannot substitute for a quarter.")
+                    elif asset == NGM and (year, q) == (2026, 3):
+                        row.update(status="unavailable", reason="FMINE-REF-104 · confirm the effective date and "
+                                   "equity terms of the NGM agreement before comparing this quarter. "
+                                   "The percentages shown are reported interests.")
                     elif not left:
                         row.update(status="unavailable", reason="FMINE-REF-201 · supply the original " + book["file"])
                     elif not partner:
@@ -371,7 +417,7 @@ def build(report, cutoff, archive=None, root=ROOT):
                                    "is needed.", context=right[asset, "sales_note"])
                     else:
                         row.update(compare(sources))
-                        if asset == NGM and not old:
+                        if asset == NGM and not old and not q:
                             row["exclusion"] = exclusion(root, main, book, cutoff, year, metric)
                         row.update(conditional_ranges(row))
                     rows.append(row)
@@ -392,9 +438,14 @@ def display(bounds):
 
 def render(data):
     rows = data["rows"]
+    quarterly = "quarter" in rows[0]
+    period_type = "quarterly" if quarterly else "annual"
     summary, evidence = [], []
     questions = []
-    if any(r["asset"] == NGM and "partner" in r["sources"] for r in rows):
+    if quarterly and any("bounds" in r and r["asset"] == NGM for r in rows):
+        questions.append("Check whether the Nevada Gold Mines totals cover the same operations and dates. "
+                         "If the two Barrick ranges are disjoint, check the ownership calculation first.")
+    elif not quarterly and any(r["asset"] == NGM and "partner" in r["sources"] for r in rows):
         questions.append("For Nevada Gold Mines, check which operations and closing dates each figure covers, "
                          "especially Long Canyon. A property description alone cannot establish which ounces "
                          "entered the total. A gap alone cannot identify an error or its cause.")
@@ -408,7 +459,8 @@ def render(data):
     for i, row in enumerate(rows):
         state = row["status"]
         partner = "Newmont" if row["partner"] == "newmont" else "AngloGold Ashanti"
-        heading = f'{row["asset"]} · FY{row["year"]} · {row["metric"].title()}'
+        period = row.get("quarter", f'FY{row["year"]}')
+        heading = f'{row["asset"]} · {period} · {row["metric"].title()}'
         title = f'<a href="#case{i}">{row["metric"].title()}</a>'
         if state == "unavailable":
             result = "Unavailable"
@@ -418,14 +470,15 @@ def render(data):
             result = ("Overlap · " + display(row["common"]) if common else
                       "Gap ≥ " + decimal(row["separation"]))
             prints = row["compatible_prints"]
-            explanation = ("No common quantity fits the Barrick rows." if prints is None else
+            explanation = ("No common quantity fits the Barrick rows. Check the ownership calculation first."
+                           if prints is None else
                            f"At the stated share, the Barrick figures are compatible with {partner} reporting "
                            f"<b>{display(prints)} koz</b> under this rounding rule.")
             if not common:
                 if row["metric"] == "production" and row["separation"] > largest:
                     largest = row["separation"]
                     focus = (f'<aside><b>Largest production gap · <a href="#case{i}">{row["asset"]}, '
-                             f'FY{row["year"]}</a></b><p>At least {decimal(largest)} koz separate the project ranges '
+                             f'{period}</a></b><p>At least {decimal(largest)} koz separate the project ranges '
                              f'if both companies count the same operations. {explanation} '
                              f'{partner} reported {row["sources"]["partner"]["raw"]} koz. Check scope first.</p></aside>')
                 explanation += " Separated pairs include " + ", ".join(
@@ -455,8 +508,10 @@ def render(data):
                                 f'<b>{display(row["extra_scope_if_only_cause"])} koz</b> more on a project basis. '
                                 'This range does not measure Long Canyon output.')
             lines.append(f'<code>{note["file"]} · p{note["page"]} · SHA-256 {note["sha256"]}</code>')
-        if i % 6 == 0:
-            summary.append(f'<tr><th colspan="5">FY{row["year"]}</th></tr>')
+        if i % (4 if quarterly else 6) == 0:
+            summary.append(f'<tr><th colspan="5">{period}</th></tr>')
+        if ("barrick", "project") in row.get("disjoint_pairs", ()):
+            result += " · Check Barrick rows"
         summary.append(f'<tr><td>{row["asset"]} · {title}</td>{"".join(cells)}'
                        f'<td class="{state}"><b>{result}</b><small> · {partner}</small></td></tr>')
         evidence.append(f'<article id="case{i}"><h3>{heading}</h3><p>{explanation}</p>'
@@ -466,6 +521,11 @@ def render(data):
         group = [r["status"] for r in rows if r["metric"] == metric]
         counts.append(f'<div><b>{metric.title()} · {len(group)} cases</b><br>{group.count("overlap")} overlap · '
                       f'{group.count("separated")} separated · {group.count("unavailable")} unavailable</div>')
+    method = ("Barrick QTD cells are checked against the supplied assurance run. Newmont figures use the "
+              "original three-month columns of each 10-Q. AISC reconciliation tables supply NGM ounces sold."
+              if quarterly else
+              "FY2024–25 Barrick cells are checked against the supplied assurance run. FY2023 uses two workbook\n"
+              "readers when the original is supplied. The partner sources are first annual 10-K and 20-F filings only.")
     return f"""<!doctype html>
 <html lang="en"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <meta http-equiv="Content-Security-Policy" content="default-src 'none';style-src 'unsafe-inline';base-uri 'none'">
@@ -494,7 +554,7 @@ th,td{{padding:3px 6px}}.line,.stats{{padding:6px 0}}article a{{display:none}}.s
 <h1>Do the joint-venture figures agree?</h1><p>{NOTICE}</p></header>
 <div class="stats">{"".join(counts)}</div>
 {focus}
-<p>All figures in thousand ounces (koz). Compare original annual reports under a common operating scope.
+<p>All figures in thousand ounces (koz). Compare original {period_type} reports under a common operating scope.
 The first three amounts are printed figures. The last column shows the common project range or the minimum
 gap after rounding. Select a measure for the arithmetic and sources.</p>
 <div class="scroll"><table><thead><tr><th>Asset and measure</th><th>Project</th><th>Barrick</th>
@@ -504,8 +564,7 @@ gap after rounding. Select a measure for the arithmetic and sources.</p>
 <p>Each whole-koz amount allows half a unit either way, with a physical lower bound of zero.
 Divide by its own ownership fraction. Overlap requires one value common to every range.
 Bounds display outward to three decimals. A gap is rounded down. Sales and production are separate.</p>
-<p>FY2024–25 Barrick cells are checked against the supplied assurance run. FY2023 uses two workbook
-readers when the original is supplied. The partner sources are first annual 10-K and 20-F filings only.
+<p>{method}
 Table, row and original cell numbers start at one, including blank cells. No later comparative fills a gap.</p>
 <code>Supplied assurance SHA-256 {data["assurance_sha256"]}</code>
 {"".join(evidence)}</main></html>
@@ -516,11 +575,14 @@ def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("report", type=Path, help="saved fmine assure public --issuer barrick JSON")
     cli.add_argument("--as-of", type=date.fromisoformat, required=True)
-    cli.add_argument("--original-2023", type=Path, help="original FY2023 Mine Stats matching 2023Q4.toml")
+    mode = cli.add_mutually_exclusive_group()
+    mode.add_argument("--original-2023", type=Path, help="original FY2023 Mine Stats matching 2023Q4.toml")
+    mode.add_argument("--newmont-quarters", action="store_true", help="Newmont 10-Q review from 2025Q1 to 2026Q3")
     cli.add_argument("--review", type=Path, help="write a new offline HTML file")
     args = cli.parse_args()
     try:
-        data = build(args.report.read_bytes(), args.as_of.isoformat(), args.original_2023)
+        data = build(args.report.read_bytes(), args.as_of.isoformat(), args.original_2023,
+                     quarters=args.newmont_quarters)
         text = json.dumps(data, default=str, sort_keys=True, separators=(",", ":"), allow_nan=False)
         if args.review:
             page = render(data)

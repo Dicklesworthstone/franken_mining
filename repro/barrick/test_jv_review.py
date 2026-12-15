@@ -166,6 +166,65 @@ class AnnualReview(unittest.TestCase):
         self.assertEqual(page.count("SHA-256 "), 50)
 
 
+class QuarterlyReview(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        if __name__ != "__main__" or not quarters:
+            raise unittest.SkipTest("Use --quarters with the assurance run through 2026Q3")
+        cls.raw = report.read_bytes()
+        cls.data = j.build(cls.raw, "2026-12-15", quarters=True)
+        cls.index = {(r["quarter"], r["asset"], r["metric"]): r for r in cls.data["rows"]}
+
+    def test_printed_quarter_columns_are_not_ytd_or_comparatives(self):
+        # FACT. QTD!B:D, 10-Q three-month production and gold AISC ounce denominator.
+        # Each tuple gives NGM full/share/sold, PV full/share/sold, then partner
+        # NGM produced/sold and PV produced. There is no standalone Q4 10-Q.
+        expected = {
+            "2025Q1": (556, 342, 345, 123, 74, 76, 216, 216, 49),
+            "2025Q2": (620, 381, 376, 158, 95, 93, 239, 237, 63),
+            "2025Q3": (654, 402, 406, 179, 107, 108, 251, 254, 72),
+            "2025Q4": (757, 466, 475, 172, 103, 106, None, None, None),
+            "2026Q1": (612, 376, 380, 135, 81, 82, 236, 239, 54),
+            "2026Q2": (623, 382, 386, 186, 112, 108, 240, 242, 74),
+            "2026Q3": (648, 400, 392, 161, 97, 96, 251, 247, 65),
+        }
+        self.assertEqual(len(self.index), 28)
+        for period, amounts in expected.items():
+            a, b, c, d = [self.index[period, asset, metric]["sources"]
+                          for asset in (j.NGM, j.PV) for metric in ("production", "sales")]
+            self.assertNotIn("partner", d)
+            cells = (a["project"], a["barrick"], b["barrick"], c["project"], c["barrick"], d["barrick"])
+            self.assertTrue(all(v["at"].startswith("QTD!") for v in cells))
+            entries = (*cells, a.get("partner"), b.get("partner"), c.get("partner"))
+            self.assertEqual(tuple(int(v["raw"]) if v else None for v in entries), amounts)
+        self.assertEqual([self.index[q, j.NGM, "production"]["status"] for q in expected],
+                         ["separated", "overlap", "separated", "unavailable", "overlap", "separated", "unavailable"])
+        self.assertTrue(all(r["status"] == "unavailable" for (p, _, _), r in self.index.items() if p == "2025Q4"))
+
+    def test_no_partner_print_can_fix_internal_separation(self):
+        row = self.index["2026Q2", j.NGM, "production"]
+        self.assertIn(("barrick", "project"), row["disjoint_pairs"])
+        self.assertEqual(row["separation"], F(1245, 2) - F(76500, 123))
+        self.assertIsNone(row["compatible_prints"])
+        self.assertEqual(j.render(self.data).count("Check Barrick rows"), 1)
+
+    def test_cutoff_and_unresolved_perimeter_are_separate(self):
+        prior = j.build(self.raw, "2026-10-21", quarters=True)
+        for r in prior["rows"]:
+            if r["quarter"] == "2026Q3":
+                self.assertNotIn("partner", r["sources"])
+                self.assertIn("108", r["reason"])
+        for metric in ("production", "sales"):
+            row = self.index["2026Q3", j.NGM, metric]
+            self.assertIn("104", row["reason"])
+            self.assertIn("partner", row["sources"])
+            self.assertNotIn("bounds", row)
+        self.assertEqual(self.index["2026Q3", j.PV, "production"]["status"], "overlap")
+
+
 if __name__ == "__main__":
     report, workbook = map(Path, sys.argv[1:3])
+    quarters = "--quarters" in sys.argv[3:]
+    if quarters:
+        sys.argv.remove("--quarters")
     unittest.main(argv=[sys.argv[0], *sys.argv[3:]])

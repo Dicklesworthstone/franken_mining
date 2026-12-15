@@ -229,6 +229,19 @@ The review checks original cells against the supplied assurance report for FY202
 readers check the FY2023 workbook and each partner table. These are conditional comparisons.
 Confirm the operating scope and obtain independent human readings before using a MirrorCard.
 
+To isolate a difference by quarter, supply the six original Newmont 10-Q filings for Q1–Q3 of
+2025 and 2026. The quarterly view checks the Barrick QTD sheets. It keeps standalone Q4 unavailable
+and shows the printed 2026Q3 Nevada amounts without assuming an effective date for the agreement.
+Use the same private paths as above.
+
+```sh
+fmine assure public --issuer barrick --through 2026Q3 --json > "$scratch/through-q3.json"
+uv run --with openpyxl==3.1.5 python3 -IB repro/barrick/jv_review.py "$scratch/through-q3.json" \
+  --as-of 2026-12-15 --newmont-quarters --review "$scratch/quarters.html" > "$scratch/quarters.json"
+uv run --with openpyxl==3.1.5 python3 -IB repro/barrick/test_jv_review.py \
+  "$scratch/through-q3.json" "$original" --quarters -v
+```
+
 ### Review a site's guidance at a quarterly cutoff
 
 **DESIGN (bd-230t.5).** From the repository root use the registered Mine Stats workbooks and
