@@ -1,0 +1,289 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Barrick workbook review · FrankenMining</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#172f30;--muted:#4d6565;--rule:#cdd8d3;--teal:#13675d;--rust:#954519;--pale:#e9f3ee}
+body{margin:0;color:var(--ink);background:#f5f6f2;font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{background:#102e30;color:#fff;border-bottom:4px solid #ce9250}
+header>div,main{max-width:1340px;margin:auto;padding:24px clamp(16px,4vw,56px)}
+.bar,.between{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+.brand{display:flex;align-items:center;gap:9px;font-weight:650;letter-spacing:.02em}
+.tag,small{font-size:12px;font-weight:650;letter-spacing:.075em;text-transform:uppercase}
+.tag{color:#f3ca91}
+h1,h2,h3,p{margin:0}
+h1,h2{font-family:Georgia,serif;font-weight:500;line-height:1.14}
+h1{font-size:clamp(30px,4.1vw,49px);margin:22px 0 9px;letter-spacing:-.03em}
+header p{color:#d3e5df}
+main{padding-top:18px}
+h2{font-size:clamp(26px,3vw,35px);letter-spacing:-.02em;margin:12px 0 4px}
+h3{font-size:16px;margin:18px 0 7px}
+small,.muted,footer{color:var(--muted)}
+.metrics,.filters,.layout,.pair{display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr))}
+.metrics{grid-template-columns:repeat(4,1fr);padding-bottom:18px;border-bottom:1px solid var(--rule)}
+.metrics button{background:transparent;border:1px solid transparent;text-align:left;line-height:1.4;padding:4px 7px}
+.metrics button:hover,.metrics button[aria-pressed=true]{background:var(--pale);border-color:var(--rule)}
+.metrics strong{display:block;font-size:25px;font-weight:600}
+.metrics span{color:var(--muted);font-size:14px}
+.filters{grid-template-columns:1.15fr 1fr 1fr auto;align-items:end;margin:18px 0}
+label{font-size:13px;color:var(--muted);font-weight:600;min-width:0}
+button,input,select{font:inherit;font-size:15px;color:var(--ink);border:1px solid #a3b6b0;border-radius:6px;background:white;padding:9px 12px;min-height:43px}
+input,select{display:block;width:100%;margin-top:4px;font-weight:400}
+button,summary,select{cursor:pointer}
+button:hover,summary:hover{background:var(--pale)}
+:focus-visible{outline:3px solid #c2792f;outline-offset:2px}
+.layout{grid-template-columns:minmax(270px, .55fr) minmax(0,1fr);gap:20px;align-items:start}
+aside,article{background:white;border:1px solid var(--rule);border-radius:10px;min-width:0}
+aside{overflow:hidden}
+#count{padding:12px 16px;background:#ecf0ec;color:var(--muted);font-size:13px;font-weight:600}
+#index{max-height:64vh;overflow:auto;overscroll-behavior:contain}
+#index button{display:block;text-align:left;width:100%;border:0;border-top:1px solid var(--rule);border-radius:0;padding:14px 16px;line-height:1.4}
+#index button[aria-current=true]{box-shadow:inset 4px 0 var(--teal);background:var(--pale)}
+#index button:focus-visible{outline-offset:-3px}
+#index b{display:block;font-size:16px;margin:3px 0}
+#index span{display:block;color:var(--muted);font-size:14px}
+article{padding:clamp(16px,2.3vw,30px);overflow-wrap:anywhere}
+article small,#index small{color:var(--rust)}
+article button{font-size:13px;min-height:35px;padding:6px 10px}
+.pair{grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));margin:20px 0 12px}
+.reading{border-top:3px solid var(--teal);background:#f1f5f2;padding:14px}
+.reading small{color:var(--teal)}
+.value{font-size:28px;font-weight:600;line-height:1.3;margin:8px 0}
+.value span{font-size:14px;color:var(--muted);font-weight:500}
+.basis,.note{font-size:14px}
+code{font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;white-space:normal}
+.reading code,.note code{display:block;margin-top:10px}
+.reading code{white-space:pre-line}
+.change{color:var(--teal);font-size:17px;font-weight:650;margin-bottom:10px}
+.note{padding:12px 15px;background:#fdf6e9;border-left:3px solid #c28442}
+details{border-top:1px solid var(--rule);margin-top:14px;font-size:14px}
+summary{font-weight:600;padding:12px 0;color:var(--teal)}
+.evidence{display:grid;gap:14px}
+.evidence code{display:block}
+.operand{border-top:1px solid #e6ece8;padding:8px 0}
+.operand b{font-weight:600}
+footer{margin-top:20px;font-size:13px;overflow-wrap:anywhere}
+@media(max-width:760px){
+  .layout{grid-template-columns:1fr;gap:12px}
+  .filters,.metrics{grid-template-columns:repeat(2,minmax(0,1fr));gap:10px}
+  .filters label:first-child,.filters label:nth-child(2){grid-column:1/-1}
+  .filters{grid-template-columns:minmax(0,1fr) auto}
+  .filters button{min-height:43px;padding:6px 10px}
+  .metrics button{padding:0}
+  .metrics strong{font-size:21px}
+  #index{max-height:195px}
+  #index button{padding:10px 15px}
+  .reading{padding:12px}
+  .value{font-size:24px}
+  input,select{font-size:16px}
+}
+@media print{
+  body{background:#fff;font-size:11pt}
+  header{color:#142f30;background:#fff;border-bottom:1px solid #999}
+  header>div,main,article{padding:8px 0}
+  header p,.tag{color:#324342}
+  h1,h2{font-size:21pt;margin:6px 0}
+  .filters,aside,button,.metrics{display:none}
+  .layout{display:block}
+  article{border:0}
+  .reading,.operand,.evidence>div{break-inside:avoid}
+  code{font-size:9pt}
+}
+</style>
+<header><div>
+  <div class="bar"><span class="brand"><svg width="28" height="25" viewBox="0 0 28 25" aria-hidden="true"><path d="M1 9 11 3l8 4 8-4M1 15l10-6 8 4 8-4M1 21l10-6 8 4 8-4" stroke="#f2bb77" stroke-width="2.8" fill="none"/></svg>FrankenMining</span>
+  <span class="tag">Public filings · Internal review</span></div>
+  <h1>Barrick workbook review</h1>
+  <p id="scope"></p>
+</div></header>
+<main>
+  <noscript>Enable JavaScript to read the local workbook comparisons.</noscript>
+  <section class="metrics" aria-label="Review totals"></section>
+  <div class="filters">
+    <label>Find a figure<input id="query" type="search" placeholder="Site, period, metric or cell"></label>
+    <label>Finding<select id="category"><option value="">All findings</option></select></label>
+    <label>Subject<select id="site"><option value="">All subjects</option></select></label>
+    <button id="reset">Clear filters</button>
+  </div>
+  <div class="layout">
+    <aside aria-label="Findings"><div id="count" role="status"></div><div id="index"></div></aside>
+    <article id="detail" aria-label="Selected finding" tabindex="-1"></article>
+  </div>
+  <footer>
+    <p>First means the earliest release in the registered workbooks. The comparison does not decide which figure is correct.
+    No human sign-off or permission for external use is implied. FrankenMining has no affiliation with Barrick.</p>
+    <details id="method"><summary>Coverage and report fingerprints</summary><div class="evidence"></div></details>
+  </footer>
+</main>
+<script type="application/json" id="workbooks"><!--WORKBOOK_DATA--></script>
+<script>
+"use strict";
+const $ = selector => document.querySelector(selector);
+const {summary:s, latest, sources, cases, region} = JSON.parse($("#workbooks").textContent);
+const names = {
+  value:"Amount changed", iii:"Total differs from sum", token:"Symbol changed",
+  registered_basis_correction:"Ownership conflict", region_map:"Regional boundary",
+  iv:"Cost basis unresolved", ii:"Reconstructed rate", v:"Missing input",
+  glyph:"Symbol variant", display_refused:"Display unavailable"
+};
+const notes = {
+  value:"The same period appears with a different amount. Compare the two cited cells and ask what changed before using the later figure.",
+  token:"The publication status changed. Keep a blank, a dash and “n/a” distinct. None supplies a numeric difference.",
+  registered_basis_correction:"The printed share conflicts with the registered basis. Confirm which ownership perimeter applies before comparing the amounts.",
+  region_map:"The regional membership changed. Compare the constituent mines on a common perimeter before interpreting any movement.",
+  iii:"The displayed lines do not add to the printed total under component summation. Ask for the underlying calculation and rounding method.",
+  ii:"A separate cited component supports the reconstruction. Confirm the issuer’s calculation before relying on it.",
+  iv:"Public inputs do not resolve this rate. Request the calculation basis and unrounded amounts from the reporting team.",
+  v:"A required input is missing. Leave this calculation unresolved.",
+  glyph:"The printed symbol changed within the same class.",
+  display_refused:"The reader could not establish a display value for comparison."
+};
+const metrics = {
+  "summary:aisc_usd_per_oz":"All-in sustaining costs", "summary:cos_usd_per_oz":"Cost of sales",
+  "summary:tcc_usd_per_oz":"Total cash costs", "summary:au_prod_100_koz":"Gold produced, 100% basis",
+  "summary:au_prod_attr_koz":"Attributable gold produced", "summary:au_sold_attr_koz":"Attributable gold sold"
+};
+const units = {usd_m:"USD million", usd_per_oz:"USD/oz", usd_per_t:"USD/t", g_per_t:"g/t", koz:"koz", kt:"kt", ratio:"ratio"};
+const query = $("#query"), category = $("#category"), site = $("#site"), list = $("#index"), detail = $("#detail");
+const number = n => n.toLocaleString("en-US");
+const title = text => text.charAt(0).toUpperCase() + text.slice(1);
+const metric = c => metrics[c.line] || title(c.line.replace(/^site::?/,"").replaceAll(":", " · "));
+const period = c => c.period.slice(0,4) + " " + c.period.slice(4);
+const end = c => c.period.slice(0,4) + ({H1:"Q2","9M":"Q3",FY:"Q4"}[c.period.slice(4)]||c.period.slice(4));
+const unit = o => units[o.unit] || o.unit;
+function el(parent,tag,text,cls){
+  const child = document.createElement(tag);
+  if(text != null) child.textContent = text;
+  if(cls) child.className = cls;
+  parent.append(child);
+  return child;
+}
+function basis(b){
+  if(b.kind==="consolidated100") return "100% basis";
+  if(!b.share) return "Share unprinted";
+  const [n,d=1] = b.share.split("/");
+  return number(100*n/d) + "% attributable";
+}
+function displayed(o){
+  if(o.kind==="missing") return "Blank";
+  if(o.kind==="number" && o.shown==null) return "Display unavailable";
+  if(o.kind==="nil" && o.shown==="0") return "Withheld";
+  return o.shown;
+}
+const groups = Object.keys(names);
+cases.sort((a,b)=>groups.indexOf(a.category)-groups.indexOf(b.category) ||
+  end(a).localeCompare(end(b)) || a.subject.localeCompare(b.subject) || a.line.localeCompare(b.line));
+$("#scope").textContent = "Through " + latest + "  ·  " + s.workbooks + " workbooks  ·  " +
+  number(s.mine_stats_comparisons) + " Mine Stats comparisons  ·  " + number(s.aisc_first_registered) + " distinct cost calculations";
+function stat(key,label){
+  const box = el($(".metrics"),"button");
+  box.value=key;
+  box.disabled=!total(key);
+  box.onclick=()=>{query.value=site.value="";category.value=category.value===key?"":key;filter();};
+  el(box,"strong",number(total(key))); el(box,"span",label);
+}
+function total(key){ return cases.filter(c=>c.category===key).length; }
+stat("value","Changed amounts");
+stat("token","Changed symbols");
+stat("iii","Totals to reconcile");
+stat("iv","Unresolved cost rates");
+for(const key of groups) if(total(key)) category.add(new Option(names[key]+" ("+total(key)+")",key));
+for(const name of [...new Set(cases.map(c=>c.subject))].sort()) site.add(new Option(name,name));
+const info = $("#method .evidence");
+el(info,"p",number(s.aisc_targets)+" printed cost calculations include "+number(s.aisc_targets-s.aisc_first_registered)+
+  " repeat appearances. Of "+number(s.aisc_comparisons)+" cost line comparisons, "+number(s.aisc_non_numeric_comparisons)+
+  " are nonnumeric. Findings cover changes in Mine Stats and exceptions in the cost tables. Unchanged pairs and unpublished calculations are omitted from this list.");
+el(info,"code","Saved report SHA-256  "+s.report_sha256);
+el(info,"code","Original workbook population SHA-256  "+s.population_sha256);
+function show(index){
+  detail.replaceChildren();
+  if(index<0){
+    el(detail,"h2","No matching findings"); el(detail,"p","Try another site or clear the filters."); return;
+  }
+  for(const button of list.children) button.setAttribute("aria-current",String(button.value===String(index)));
+  const c = cases[index], obs = c.observations;
+  const top = el(detail,"div",null,"between");
+  el(top,"small",names[c.category]);
+  el(top,"button","Print finding").onclick=()=>window.print();
+  el(detail,"h2",c.subject+" · "+period(c));
+  el(detail,"p",metric(c),"muted");
+  const readings = el(detail,"div",null,"pair"), files = new Set();
+  function cite(parent,at){
+    files.add(at.split(":")[0]); el(parent,"code",at.replace(":",":\n"));
+  }
+  obs.forEach((o,i)=>{
+    const box = el(readings,"div",null,"reading");
+    el(box,"small",(i?"Reprint":"First registered")+" · "+o.vintage);
+    const amount = el(box,"div",displayed(o),"value");
+    if(o.kind==="number") el(amount,"span"," "+unit(o));
+    el(box,"p",basis(o.basis)+(o.basis.source==="registry"?" · registry":""),"basis");
+    if(basis(o.basis)!==basis(o.printed)) el(box,"p",o.printed.kind==="unprinted"?"Share unprinted":"Printed share · "+basis(o.printed),"basis");
+    if(o.footing) el(box,"p","Lines sum to "+o.footing.component_sum+" · residual "+o.footing.residual+" "+unit(o),"basis");
+    if(o.state) el(box,"p","State "+o.state+" · "+({i:"Consistent",np:"Unpublished"}[o.state]||names[o.state]),"basis");
+    cite(box,o.at);
+  });
+  if(c.change) el(detail,"p","Printed change  "+c.change+" "+unit(obs[1]),"change");
+  if(c.steps && obs.length>1){
+    el(detail,"p",c.steps.every(t=>t.kind==="persisted")?"Same finding and arithmetic inputs across releases.":
+      "Review each appearance. Inputs or classification changed.","change");
+  }
+  const context=el(detail,"div",notes[c.category],"note");
+  if(c.category==="region_map" && region){
+    el(context,"p",region.text); cite(context,region.at);
+  }
+  const reasons = {
+    rate_outside_interval_at_stated_share:"The reported rate falls outside the range implied by the registered share.",
+    region_outside_members:"Weighting the listed member rates by ounces sold does not explain the regional rate.",
+    rate_outside_interval:"Rounding the published numerator and ounces sold does not explain the rate.",
+    reconstruction_not_applied:"The proposed reconstruction does not explain this rate."
+  };
+  const why = new Set(obs.map(o=>o.rule||reasons[o.reason]).filter(Boolean));
+  for(const text of why) el(context,"p",text);
+  for(const o of obs){
+    if(!o.inputs) continue;
+    const fold = el(detail,"details");
+    el(fold,"summary",o.vintage+" · Calculation inputs and cited labels");
+    for(const v of o.inputs){
+      const row = el(fold,"div",null,"operand");
+      const block=v.line==="non-controlling interests" ? (v.occurrence===0?" (operating)":" (sustaining)") : "";
+      el(row,"b",title(v.role.replaceAll("_"," "))+(v.line?" · "+v.subject+" · "+metric(v)+block:""));
+      el(row,"p",v.line?displayed(v)+" "+unit(v)+" · "+basis(v.basis):v.shown);
+      cite(row,v.at);
+    }
+  }
+  const source = el(detail,"details");
+  el(source,"summary","Source workbooks · SHA-256");
+  const grid=el(source,"div",null,"evidence");
+  for(const file of files){
+    const block=el(grid,"div"); el(block,"b",file); el(block,"code",sources[file]);
+  }
+}
+function filter(){
+  for(const button of $(".metrics").children) button.setAttribute("aria-pressed",String(button.value===category.value));
+  const words=query.value.trim().toLowerCase().split(/\s+/);
+  list.replaceChildren();
+  cases.forEach((c,i)=>{
+    if((category.value && c.category!==category.value)||(site.value && c.subject!==site.value)) return;
+    const haystack=[c.subject,c.period,metric(c),c.line,names[c.category],...c.observations.flatMap(o=>
+      [o.at,o.shown,o.vintage,...(o.inputs||[]).map(v=>v.at)])].join(" ").toLowerCase();
+    if(!words.every(w=>haystack.includes(w))) return;
+    const button=el(list,"button");
+    button.value=i;
+    el(button,"small",names[c.category]); el(button,"b",c.subject+" · "+period(c)); el(button,"span",metric(c));
+    button.onclick=()=>{show(i);if(matchMedia("(max-width:760px)").matches) detail.focus();};
+  });
+  list.scrollTop=0;
+  $("#count").textContent=list.children.length+" of "+cases.length+" findings";
+  show(list.children.length ? Number(list.firstChild.value) : -1);
+}
+query.oninput=category.onchange=site.onchange=filter;
+$("#reset").onclick=()=>{query.value=category.value=site.value="";filter();query.focus();};
+let opened=[];
+window.onbeforeprint=()=>{opened=[...document.querySelectorAll("details:not([open])")];for(const d of opened)d.open=true;};
+window.onafterprint=()=>{for(const d of opened)d.open=false;};
+filter();
+</script>
+</html>

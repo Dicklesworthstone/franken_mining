@@ -875,6 +875,175 @@ def aisc_reprints(keys, claims, sources, ledger):
     return expected
 
 
+def arithmetic_inputs(row, claims):
+    """A moved column preserves an input. A swapped role, ownership basis or occurrence need not."""
+    inputs = Counter()
+    for operand in row["cited"]["operands"]:
+        if operand["role"] == "label_check":
+            continue
+        claim = claims[operand["at"]]
+        key = [claim[k] for k in ("subject", "period", "line", "occurrence", "unit", "ownership_basis", "scope")]
+        inputs[operand["role"], json.dumps(key, sort_keys=True), operand["v"]] += 1
+    return inputs
+
+
+def identity_history(rows, claims, reasons):
+    """Reconstruct adjacent steps from checked operands, independently of the report's history."""
+    first = claims[rows[0]["at"]]
+    sequence, steps = [], []
+    prior_inputs = None
+    for i, row in enumerate(rows):
+        at, state = row["at"], row["state"]
+        claim = claims[at]
+        sequence.append(dict(at=at, release=claim["vintage"], sha256=claim["sha256"], state=state))
+        inputs = arithmetic_inputs(row, claims)
+        if i:
+            before = rows[i - 1]
+            changed = prior_inputs != inputs
+            if (not changed and state == before["state"]
+                    and reasons.get(at) == reasons.get(before["at"])):
+                kind = "persisted"
+            elif before["state"] == "iii" and state in ("i", "ii") and changed:
+                kind = "corrected"
+            elif before["state"] == "i" and state == "iii":
+                kind = "broken"
+            else:
+                kind = "reclassified"
+            steps.append({"from": f"/sequence/{i - 1}", "to": f"/sequence/{i}",
+                          "kind": kind, "operands_changed": changed})
+        prior_inputs = inputs
+    if not steps:
+        steps.append({"from": "/sequence/0", "to": "/sequence/0", "kind": "single_vintage", "operands_changed": None})
+    return dict(family=rows[0]["family"], subject=first["subject"], period=first["period"],
+                total={"at": rows[0]["at"], "sha256": first["sha256"]}, first_registered=sequence[0],
+                sequence=sequence, steps=steps, ambiguous_vintages=[])
+
+
+def check_histories(payload, claims, reprints, reasons):
+    """Use the independent first-to-reprint pairs to count each arithmetic observation once."""
+    section = payload["issuer_consistency"]
+    if section["unkeyed"] != []:
+        raise ValueError("unkeyed AISC observation in a fully keyed workbook population")
+    first = {later: orig for orig, later in reprints}
+    groups = defaultdict(list)
+    counts = dict(first_registered=Counter(), all_files=Counter())
+    for row in payload["instances"]:
+        groups[first.get(row["at"], row["at"])].append(row)
+        counts["all_files"][row["family"], row["state"]] += 1
+    histories = {}
+    for at, rows in groups.items():
+        rows.sort(key=lambda r: claims[r["at"]]["vintage"])
+        history = identity_history(rows, claims, reasons)
+        histories[at] = history
+        counts["first_registered"][history["family"], rows[0]["state"]] += 1
+    unseen = set(histories)
+    for history in section["transitions"]:
+        at = history["total"]["at"]
+        if at not in unseen or not same_json(histories[at], history):
+            raise ValueError(f"incorrect or duplicate AISC history at {at}")
+        unseen.remove(at)
+    if unseen:
+        raise ValueError(f"missing AISC history at {min(unseen)}")
+    for name, population in counts.items():
+        source = "instances" if name == "all_files" else "issuer_consistency.transitions.first_registered"
+        totals = section["within_vintage"][name]
+        if set(totals) != set(vintage.AISC_FAMILIES.values()):
+            raise ValueError(f"incorrect {name} AISC families")
+        for family, total in totals.items():
+            states = total["states"]
+            if set(states) != set(vintage.AISC_STATES):
+                raise ValueError(f"incorrect {name} states for {family}")
+            for state, item in states.items():
+                selector = f"{source}[family={family},state={state}]"
+                if vintage.cited_count(item["n"], "report.record_count", selector) != population[family, state]:
+                    raise ValueError(f"incorrect {name} count for {family} state {state}")
+            n = sum(population[family, state] for state in states)
+            if vintage.cited_count(total["n"], "report.record_count", f"{source}[family={family}]") != n:
+                raise ValueError(f"incorrect {name} total for {family}")
+    return histories
+
+
+def regional_note(entry, claim, profile, labels, sources):
+    """Bind a perimeter change to the original footnote and its registered coverage."""
+    note, = (n for n in profile["restatement_note"] if n["id"] == "E461")
+    at = note["file_name"] + ":" + note["locator"]
+    digest, release = sources[note["file_name"]]
+    start, end = period_bounds(claim["period"])
+    scopes = [s for s in profile["restatement_scope"] if s["note"] == note["id"]
+              and (s["subject"], s["line"]) == (claim["subject"], claim["line"])
+              and s["period_from"] <= start and end <= s["period_to"]]
+    if (len(scopes) != 1 or max(release, note["from_quarter"]) > claim["vintage"]
+            or " ".join(labels[at].split()) != " ".join(note["quoted_text"].split())):
+        raise ValueError(f"unconfirmed regional disclosure for {claim['at']}")
+    scope = {k: v for k, v in scopes[0].items() if k != "note"}
+    scope.update(unit=claim["unit"], occurrence=claim["occurrence"])
+    expected = dict(note_id=note["id"], at=at, sha256=digest, source_release=release,
+                    from_quarter=note["from_quarter"], quoted_text=note["quoted_text"],
+                    evidence=note["evidence"], scope=scope)
+    item, = entry["comparison"]["disclosures"]
+    if not same_json(expected, {k: item.get(k) for k in expected}):
+        raise ValueError(f"incorrect regional disclosure for {claim['at']}")
+    return {"at": at, "text": note["quoted_text"]}
+
+
+def review_cases(claims, expected, histories, instances, exceptions):
+    """Project checked fields only. Never copy report prose or a proposed review decision."""
+    def observation(at):
+        claim = claims[at]
+        value = claim["value"]
+        shown = value.get("displayed") if value["kind"] == "number" else value.get("token")
+        return dict(at=at, vintage=claim["vintage"], unit=claim["unit"], kind=value["kind"],
+                    shown=shown, basis=claim["ownership_basis"], printed=claim["printed_basis"])
+
+    cases = []
+    for (a, b), (_, _, reason, glyph) in sorted(expected.items()):
+        if not reason and not glyph:
+            continue
+        claim = claims[b]
+        pair = [observation(a), observation(b)]
+        case = dict(category=reason or "glyph", subject=claim["subject"], period=claim["period"],
+                    line=claim["line"], observations=pair)
+        if (reason == "value" and claims[a]["unit"] == claim["unit"]
+                and claims[a]["ownership_basis"] == claim["ownership_basis"]
+                and all(o["kind"] == "number" and re.fullmatch(r"[+-]?[0-9]+(?:\.[0-9]+)?", o["shown"] or "")
+                        for o in pair)):
+            # Only subtract like-for-like decimal displays. Percentages, formatted
+            # dashes and changes of basis stay visible as two separate assertions.
+            case["change"] = format(Decimal(pair[1]["shown"]) - Decimal(pair[0]["shown"]), "+f")
+        cases.append(case)
+    for at, history in sorted(histories.items()):
+        sequence = history["sequence"]
+        states = {item["state"] for item in sequence}
+        category = next((s for s in ("iii", "v", "iv", "ii") if s in states), None)
+        if not category:
+            continue
+        observations = []
+        for item in sequence:
+            ref = item["at"]
+            row = instances[ref, history["family"]]
+            data = observation(ref)
+            exception = exceptions.get(ref, {})
+            data.update(state=item["state"], inputs=[])
+            if item["state"] == "iv":
+                data["reason"] = exception["reason_code"]
+            elif item["state"] == "ii":
+                data["rule"] = exception["rule"]
+            for op in row["cited"]["operands"]:
+                loc = op["at"]
+                if op["role"] == "label_check":
+                    data["inputs"].append(dict(at=loc, role="label_check", shown=op.get("token", op.get("v"))))
+                else:
+                    source = claims[loc]
+                    data["inputs"].append(dict(observation(loc), role=op["role"], subject=source["subject"],
+                                               line=source["line"], occurrence=source["occurrence"]))
+            if item["state"] == "iii":
+                data["footing"] = {d["name"]: d["v"] for d in row["cited"]["derived"]}
+            observations.append(data)
+        cases.append(dict(category=category, subject=history["subject"], line=claims[at]["line"],
+                          period=history["period"], observations=observations, steps=history["steps"]))
+    return cases
+
+
 def aisc_targets(prefix, cells, shown, quarter, profile, share_labels, *, keys=None):
     """Use the same visible subject columns and family labels as the independent readers."""
     labels = {int(ref[1:]): census2.norm(text).lower() for ref, text in cells.items()
@@ -1377,7 +1546,7 @@ def main():
 
 
 def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, checks_path=None,
-            registered=False, through_cut=None, expected_digest=None, report_digest=None, cell=None):
+            registered=False, through_cut=None, expected_digest=None, report_digest=None, cell=None, review=False):
     profile = tomllib.loads(profile_path.read_text(encoding="utf-8"))
     rows = read_json(extract)
     through = max((release(r) for r in rows), default="")
@@ -1486,11 +1655,18 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
     exceptions, _, _ = vintage.visible_identity_details(
         payload, {file: digest for file, (digest, _) in aisc_files.items()}, "known-file")
     instances = {(i["at"], i["family"]): i for i in payload["instances"]}
+    by_cell = {}
     for exception in exceptions:
         at = f"{exception['file']}:{exception['sheet']}!{exception['cell']}"
         if exception["subject"] != claims[at]["subject"]:
             raise ValueError(f"incorrect exception subject at {at}")
         check_exception(exception, instances[at, exception["family"]], profile)
+        by_cell[at] = exception
+    if registered:
+        reasons = {at: (e["label"], e["reason_code"] if e["state"] == "iv" else None)
+                   for at, e in by_cell.items()}
+        histories = check_histories(payload, claims, reprints, reasons)
+        result["aisc_first_registered"] = len(histories)
     print(f"visible_aisc_tables={tables} identity_targets={len(targets)}")
     check_mine_identities(payload["mine_stats_ledger"], identities, files)
     check_mine_components(payload["mine_stats_ledger"], identities)
@@ -1507,6 +1683,12 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
                 print(name, *pair, expected.get(pair), actual.get(pair))
         raise SystemExit(1)
     counts = check_pair_totals("mine_stats", ledger, expected)
+    region = None
+    if registered:
+        for entry in ledger["entries"]:
+            if entry["exclusion"] == "region_map":
+                current = claims[entry["current"][0]["at"]]
+                region = regional_note(entry, current, profile, labels, sources)
     args_coverage = population, identities, files, expected, displayed
     anchors, _ = site_coverage(*args_coverage, anchors=True)
     participation, uncovered = site_coverage(*args_coverage, anchors=False)
@@ -1522,6 +1704,12 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
         print(f"{name}={count}")
     print(f"token_changes={sum(reason == 'token' for _, _, reason, _ in expected.values())}")
     print(f"glyph_changes={sum(glyph for _, _, _, glyph in expected.values())}")
+    if review:
+        if not registered:
+            raise ValueError("an offline review requires registered originals")
+        cases = review_cases(claims, expected, histories, instances, by_cell)
+        result["review"] = dict(cases=cases, latest=through, region=region,
+                                sources={r["file"]: r["sha256"] for r in payload["sources"]})
     if cell is not None:
         if cell not in keys:
             raise ValueError(f"no visible AISC line at {cell}")

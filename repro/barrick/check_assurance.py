@@ -35,7 +35,22 @@ def check(args, extract):
     with contextlib.redirect_stdout(sys.stderr):
         return census.compare(PROFILE, directory, extract, args.report, registered=True,
                               through_cut=args.through, expected_digest=args.expected_population,
-                              report_digest=args.report_sha256, cell=args.cell)
+                              report_digest=args.report_sha256, cell=args.cell, review=bool(args.review))
+
+
+def write_review(path, result):
+    review = result.pop("review")
+    template = Path(__file__).with_name("review.html").read_text(encoding="utf-8")
+    if template.count("<!--WORKBOOK_DATA-->") != 1:
+        raise ValueError("expected a single workbook data block in review.html")
+    # The JSON is inert, including when a workbook cell contains a closing script tag.
+    summary = {k: v for k, v in result.items() if k != "target"}
+    data = json.dumps(dict(review, summary=summary), allow_nan=False, sort_keys=True, separators=(",", ":"))
+    html = template.replace("<!--WORKBOOK_DATA-->", data.replace("<", "\\u003c")).encode("utf-8")
+    with path.open("xb") as output:
+        output.write(html)
+    result["review_cases"] = len(review["cases"])
+    result["review_sha256"] = hashlib.sha256(html).hexdigest()
 
 
 def main():
@@ -47,9 +62,10 @@ def main():
     parser.add_argument("--expected-population", help="require the earlier --prepare result before reading the report")
     parser.add_argument("--report-sha256", help="require these exact report bytes")
     parser.add_argument("--extract", type=Path, help="retain the W1 extraction at a new private path")
+    parser.add_argument("--review", type=Path, help="write a new self-contained HTML review of changes and exceptions")
     args = parser.parse_args()
     if args.prepare == bool(args.report) or (args.prepare and any(
-            arg is not None for arg in (args.cell, args.expected_population, args.report_sha256))):
+            arg is not None for arg in (args.cell, args.expected_population, args.report_sha256, args.review))):
         parser.error("provide either a report or --prepare alone with its cutoff")
     if args.report and not args.report.is_file():
         parser.error(f"missing saved report {args.report}")
@@ -61,6 +77,8 @@ def main():
         else:
             with tempfile.TemporaryDirectory(prefix="fmine-check-") as scratch:
                 result = check(args, Path(scratch) / "extract.json")
+        if args.review:
+            write_review(args.review, result)
     except (ValueError, KeyError, TypeError, AttributeError, IndexError, OSError, subprocess.SubprocessError) as error:
         parser.exit(1, f"workbook check failed: {error}\n")
     if args.prepare:

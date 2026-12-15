@@ -112,6 +112,36 @@ then repeats that read and requires the same population digest before opening th
 Set `FMINE_ORACLE_PYTHON` to an interpreter with openpyxl, or use the default Python or offline uv
 cache. The synthetic command does not use the workbook reader. Keep extracts and reports out of git.
 
+### Review differences offline
+
+**DESIGN (bd-504e.6).** To make a standalone review from the saved report above, use a new output path.
+
+```sh
+python3 -IB repro/barrick/check_assurance.py "$review/assurance.json" --through 2026Q3 \
+  --review "$review/review.html"
+```
+
+Open the HTML file in a browser with JavaScript enabled. It embeds the selected evidence and makes
+no network requests. The command prints the page's SHA-256 alongside the report and workbook population
+hashes. Keep that output separately if you want to check the page bytes later. A real run of
+`tests/e2e/m0_public.sh --issuer barrick --through 2026Q3 --run-dir "$review/m0"` also writes
+`review.html` in its run directory after the checks pass. Use a fresh directory for each run.
+
+- Search **Total Gold 2024Q1 AISC** for E474. Compare the original QTD!G23 and later QTD!N22.
+  A printed change alone cannot identify the correct figure.
+- Select **Totals to reconcile**. Each subject, period and cost calculation appears once. Expand
+  the inputs for each release. A repeated finding requires the same state, reason and arithmetic
+  inputs even when the workbook column moved.
+- Filter for **Ownership conflict** to compare the printed and registered Porgera shares. **Regional
+  boundary** shows the E461 filing note. Neither comparison generates a numeric change.
+- **Print finding** includes the selected evidence, workbook hashes and coverage limits. The review
+  covers Mine Stats changes and cost-table exceptions. It omits unchanged pairs and unpublished
+  calculations. It supplies no independent human confirmation or external-use clearance.
+
+From the repository root, with the web dependencies, Chrome and Poppler installed, exercise a Q2 or
+Q3 export offline with `bun web/tests/workbook-review.ts "$review/review.html"`. The test reads the
+selected printout in memory with `pdftotext`.
+
 ## Run it
 
 You need git, bash, awk, curl, `sha256sum` or `shasum`, Python 3.11 or newer, and Rust through rustup.

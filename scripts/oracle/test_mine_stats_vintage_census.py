@@ -28,19 +28,23 @@ from mine_stats_vintage_census import (
     aisc_targets,
     assurance_payload,
     check_aisc_keys,
-    check_pair_totals,
     check_arithmetic,
     check_census,
     check_claims,
     check_exception,
+    check_histories,
     check_mine_components,
     check_mine_exceptions,
     check_mine_identities,
+    check_pair_totals,
     check_sources,
     check_targets,
+    identity_history,
     independent_cells,
     locator,
     receipt_pairs,
+    regional_note,
+    review_cases,
     row_metadata,
     site_box,
     site_checks,
@@ -709,6 +713,88 @@ class VisibleIdentitiesTest(unittest.TestCase):
                        dict(instances=2, excluded=0), dict(comparisons=1), dict(ii_stated=1)):
             with self.subTest(change=change), self.assertRaisesRegex(ValueError, "incorrect aisc"):
                 check_pair_totals("aisc", dict(ledger, **change), pairs)
+
+    def test_moved_total_needs_identical_semantic_inputs_to_persist(self):
+        claims, rows = {}, []
+        for vintage, col in (("2024Q3", "B"), ("2025Q2", "G")):
+            prefix = vintage + "!" + col
+            row = dict(at=prefix+"11", family="tcc_footing", state="iii", cited={"operands": []})
+            rows.append(row)
+            for r, name, amount in ((5, "cost of sales", 12), (6, "depreciation", -2), (11, "total cash costs", 9)):
+                at = prefix + str(r)
+                claims[at] = dict(subject="Example", period="2024Q2", vintage=vintage, sha256=col.lower() * 64,
+                                  line=name, occurrence=0, unit="usd_m", scope={"kind": "site"},
+                                  ownership_basis={"kind": "unprinted"})
+                row["cited"]["operands"].append(dict(at=at, role="line" if r < 11 else "total", v=amount))
+        first, later = rows
+        steps = identity_history(rows, claims, {})["steps"]
+        self.assertEqual(steps, [{"from": "/sequence/0", "to": "/sequence/1",
+                                  "kind": "persisted", "operands_changed": False}])
+        later["cited"]["operands"].reverse()
+        self.assertEqual(identity_history(rows, claims, {})["steps"], steps)
+        claims["2025Q2!G6"]["occurrence"] = 1
+        self.assertEqual(identity_history(rows, claims, {})["steps"][0]["kind"], "reclassified")
+        claims["2025Q2!G6"]["occurrence"] = 0
+        a, b = later["cited"]["operands"][1:]
+        a["v"], b["v"] = b["v"], a["v"]
+        self.assertTrue(identity_history(rows, claims, {})["steps"][0]["operands_changed"])
+        later["state"] = "i"
+        self.assertEqual(identity_history(rows, claims, {})["steps"][0]["kind"], "corrected")
+        self.assertEqual(identity_history([first], claims, {})["steps"][0]["kind"], "single_vintage")
+
+    def test_deleted_or_relabelled_history_cannot_count_as_the_first_observation(self):
+        claims = {k: dict(subject="Example", period="2024Q2", vintage=q, sha256=k * 64)
+                  for k, q in (("a", "2024Q3"), ("b", "2025Q2"))}
+        rows = [dict(at=k, family="tcc_footing", state="iii", cited={"operands": []}) for k in claims]
+        history = identity_history(rows, claims, {})
+        for changed in ([], [history, history], [dict(history, subject="Other")],
+                        [dict(history, first_registered=history["sequence"][1])],
+                        [dict(history, sequence=history["sequence"][::-1])],
+                        [dict(history, steps=[dict(history["steps"][0], operands_changed=0)])]):
+            section = dict(unkeyed=[], transitions=changed)
+            with self.assertRaisesRegex(ValueError, "AISC history"):
+                check_histories(dict(instances=rows, issuer_consistency=section), claims, {("a", "b"): None}, {})
+
+    def test_review_keeps_a_token_change_and_a_basis_conflict_out_of_arithmetic(self):
+        def claim(shown, kind="number"):
+            return dict(subject="Example", period="2024Q1", line="summary:aisc_usd_per_oz",
+                        vintage="2025Q1", unit="usd_per_oz", ownership_basis={"kind": "unprinted"},
+                        printed_basis={"kind": "unprinted"}, value=dict(kind=kind, displayed=shown, token=shown))
+        claims = dict(a=claim("25"), b=claim("20"), c=claim("—", "nil"), d=claim("n/a", "not_applicable"))
+        changed = {("a", "b"): ("ii", None, "value", False),
+                   ("c", "d"): (None, "non_numeric_comparison", "token", False),
+                   ("b", "a"): ("iii", None, "registered_basis_correction", False)}
+        by_kind = {case["category"]: case for case in review_cases(claims, changed, {}, {}, {})}
+        self.assertEqual(by_kind["value"]["change"], "-5")
+        self.assertNotIn("change", by_kind["registered_basis_correction"])
+        self.assertNotIn("change", by_kind["token"])
+        self.assertEqual([v["shown"] for v in by_kind["token"]["observations"]], ["—", "n/a"])
+        for later in (claim("—"), claim("25%"), dict(claim("20"), unit="usd_m"),
+                      dict(claim("20"), ownership_basis={"kind": "consolidated100"})):
+            pairs = {("a", "b"): ("ii", None, "value", False)}
+            with self.subTest(later=later):
+                self.assertNotIn("change", review_cases(dict(claims, b=later), pairs, {}, {}, {})[0])
+
+    def test_region_change_requires_the_covered_period_and_the_original_note(self):
+        note = dict(id="E461", file_name="A.xlsx", locator="QTD!A33", from_quarter="2025Q4",
+                    quoted_text="Boundary changed", evidence="E461")
+        scope = dict(note="E461", subject="Region", line="gold", period_from="2024Q1", period_to="2025Q4")
+        profile = dict(restatement_note=[note], restatement_scope=[scope])
+        claim = dict(at="B!X1", subject="Region", line="gold", period="2024H1", unit="koz", occurrence=0, vintage="2026Q2")
+        receipt = dict(note_id="E461", at="A.xlsx:QTD!A33", sha256="a" * 64, source_release="2025Q4",
+                       from_quarter="2025Q4", quoted_text="Boundary changed", evidence="E461",
+                       scope=dict(subject="Region", line="gold", period_from="2024Q1", period_to="2025Q4",
+                                  unit="koz", occurrence=0))
+
+        def verify(source=claim, text="Boundary changed", submitted=receipt):
+            return regional_note({"comparison": {"disclosures": [submitted]}}, source, profile,
+                                 {"A.xlsx:QTD!A33": text}, {"A.xlsx": ("a" * 64, "2025Q4")})
+
+        self.assertEqual(verify()["text"], "Boundary changed")
+        for wrong in (dict(source=dict(claim, vintage="2025Q3")), dict(source=dict(claim, period="2023FY")),
+                      dict(text="Different text"), dict(submitted=dict(receipt, at="A.xlsx:QTD!B33"))):
+            with self.assertRaisesRegex(ValueError, "regional disclosure"):
+                verify(**wrong)
 
     def test_sustaining_interest_cannot_replace_operating_interest_on_reprint(self):
         keys, claims, sources, entries = {}, {}, {}, []

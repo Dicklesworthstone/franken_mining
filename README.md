@@ -155,13 +155,19 @@ run this from the repository root against a report saved with `--through 2026Q3 
 
 ```sh
 python3 -IB repro/barrick/check_assurance.py assurance.json --through 2026Q3 \
-  --cell 'Barrick_Q3_2026_AISC.xlsx:Q3 2026!L19'
+  --cell 'Barrick_Q3_2026_AISC.xlsx:Q3 2026!L19' --review review.html
 ```
 
 The Kibali result shows why applying the ownership share again would be wrong. The operating
 adjustment at L9 is zero. The adjustment at L16 comes after total cash costs. The reader checks
 the rate against the reported numerator and ounces sold, then shows the source cells, workbook
 hash and other appearances of the same figure. Historical differences remain in the original record.
+
+**FACT (E474).** Open `review.html` offline and search for **Total Gold 2024Q1 AISC**. The page puts
+the original figure beside the following year's comparative, with the workbook, cell and ownership
+basis for each. Select **Totals to reconcile** to see how often a discrepancy appeared, which amounts
+went into the sum and the residual. Print a selected finding to take its evidence into a review meeting.
+The page records differences without deciding which figure to use.
 
 ### Delivery status
 

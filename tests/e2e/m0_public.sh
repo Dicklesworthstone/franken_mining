@@ -19,6 +19,7 @@
 # Usage:
 #   tests/e2e/m0_public.sh --synthetic [--run-dir <dir>]
 #   tests/e2e/m0_public.sh --issuer barrick [--through 2026Q2|2026Q3] [--run-dir <dir>]
+#   A real run with --run-dir saves review.html after the final checks. Use a fresh directory.
 #   Real runs require openpyxl 3.1.5 in FMINE_ORACLE_PYTHON (default python3).
 #   Either mode accepts --binary-sha256 HEX to require a nominated build. Otherwise pin the local bytes.
 set -euo pipefail
@@ -68,7 +69,7 @@ while [ "$#" -gt 0 ]; do
             shift 2
             ;;
         -h|--help)
-            sed -n '2,20p' "$0"
+            sed -n '2,23p' "$0"
             exit 0
             ;;
         *)
@@ -77,6 +78,12 @@ while [ "$#" -gt 0 ]; do
             ;;
     esac
 done
+
+# Avoid mixing a previous public review with new logs, including a synthetic rerun.
+if [ -n "$OUT_RUN_DIR" ] && { [ -e "$OUT_RUN_DIR/review.html" ] || [ -L "$OUT_RUN_DIR/review.html" ]; }; then
+    echo "m0_public.sh: review.html already exists. Choose a fresh --run-dir." >&2
+    exit 2
+fi
 
 SCRATCH="$(mktemp -d "${TMPDIR:-/tmp}/fmine-bd074-m0.XXXXXX")"
 cleanup() {
@@ -167,7 +174,7 @@ e2e_step "check_citations" 0 ok - \
 
 if [ "$MODE" = real ]; then
     WORKBOOK_CHECK="$("${READER[@]}" "$ASSURE_JSON" --report-sha256 "$RUN1_DIGEST" \
-        --expected-population "$POPULATION" --extract "$SCRATCH/after.json")"
+        --expected-population "$POPULATION" --extract "$SCRATCH/after.json" --review "$SCRATCH/review.html")"
 fi
 
 # Extract run-1 wall-clock timing from the harness step record for `m0_run`.
@@ -285,7 +292,8 @@ e2e_step "refuse_altered_registered_file" 8 refused FMINE-REF-505 \
 # ------------------------------------------------------------------------------
 SUMMARY_JSON="$(e2e_finish)"
 
-python3 -I - "$E2E_LOG_FILE" "$E2E_SUMMARY_FILE" "$SUMMARY_JSON" "$M0_RUN_EVENT" "$MODE" "$REPLAY_JSON" <<'PY'
+python3 -I - "$E2E_LOG_FILE" "$E2E_SUMMARY_FILE" "$SUMMARY_JSON" "$M0_RUN_EVENT" "$MODE" "$REPLAY_JSON" \
+    "$SCRATCH/review.html" "$OUT_RUN_DIR" <<'PY'
 import hashlib, json, pathlib, sys
 
 log_path = pathlib.Path(sys.argv[1])
@@ -401,5 +409,13 @@ out = {
     "certificate": m0["certificate"],
     "run_dir": str(log_path.parent),
 }
+if mode == "real" and sys.argv[8]:
+    page = pathlib.Path(sys.argv[7]).read_bytes()
+    if hashlib.sha256(page).hexdigest() != m0["workbook_check"]["review_sha256"]:
+        raise ValueError("workbook review changed before export")
+    target = log_path.parent / "review.html"
+    with target.open("xb") as review:
+        review.write(page)
+    out["review"] = str(target)
 print(json.dumps(out, separators=(",", ":"), ensure_ascii=False))
 PY
