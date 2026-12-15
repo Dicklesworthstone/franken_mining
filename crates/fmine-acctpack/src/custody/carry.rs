@@ -1,6 +1,7 @@
 //! DESIGN (bd-7ehc). Retrospective settlement sensitivity alongside unchanged stock Claims.
 //! Determinism: Exact
 
+use super::quarter::Close;
 use super::{Count, KG_PER_T, Mass, Review, dollars, mismatch, review};
 use crate::{CostPool, ValuationTerms, ZERO, arithmetic, in_currency};
 use fmine_claim::Claim;
@@ -23,6 +24,7 @@ struct Previous {
 
 #[derive(Default)]
 pub struct RollForward {
+    pub(super) history: Vec<Close>,
     previous: Option<Previous>,
     lots: BTreeSet<String>,
     counts: BTreeSet<String>,
@@ -199,6 +201,22 @@ impl RollForward {
                 "settlement replay failed to conserve carrying cost",
             ));
         }
+        self.history.push(Close {
+            period: month.period.clone(),
+            start_ns: book.start_ns,
+            end_ns: book.end_ns,
+            review_ns: count.review_ns,
+            opening: sensitivity.opening_delta_usd,
+            issued: sensitivity.issued_delta_usd,
+            closing: sensitivity.closing_delta_usd,
+            count_minus_replay: sensitivity.count_minus_replay,
+            changed_weight: r
+                .issues
+                .iter()
+                .rev()
+                .find(|i| i.check.difference.dry_t != ZERO)
+                .map(|i| i.shipment.lot.clone()),
+        });
         self.previous = Some(Previous {
             site: book.site.clone(),
             account: account.clone(),

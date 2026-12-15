@@ -815,6 +815,7 @@ fn robot_docs_and_verb_catalog_advertise_plant_met_import() {
     assert!(out.contains("NET_INVOICE_USD"));
     assert!(out.contains("--concentrate-stock"));
     assert!(out.contains("--next-stock <toml> <settled-csv>"));
+    assert!(out.contains("--quarterly-review-usd"));
 }
 
 #[test]
@@ -1250,6 +1251,330 @@ mod custody {
     const MARCH: &str = include_str!("../../../tests/plant/concentrate_march.toml");
     const LOT: &str = include_str!("../../../tests/plant/shipment_march.csv");
 
+    // DESIGN. December 2023 seeds eight subsequent quarters. Each stock book holds
+    // 2,000 dry t at $1,000/t. Only the final weights change, all at 9.1% Cu.
+    fn history(changes: &[i32], delay_at: Option<usize>, markdown: bool) -> String {
+        use fmine_time::{CivilDate, NS_PER_DAY, days_in_month};
+        use std::fmt::Write as _;
+        let tmp = TempDir::new("quarterly");
+        let mut balance = String::from(
+            "PERIOD,STREAM,DRY_TONNES,SPECIES,GRADE_PCT,CONTAINED_T,METHOD,STATED_RECOVERY_PCT,STATED_METHOD,PHYSICAL_START_NS,PHYSICAL_END_NS,COLLECTION_NS,AVAILABILITY_NS\n",
+        );
+        let mut periods = Vec::new();
+        let mut count = 2000;
+        for i in 0..=3 * (changes.len() - 1) {
+            let year = 2023 + (i + 11) as i32 / 12;
+            let month = 1 + ((i + 11) % 12) as u8;
+            let period = format!("{year}-{month:02}");
+            let start = CivilDate::new(year, month, 1).unwrap().to_epoch_days() * NS_PER_DAY;
+            let end = start + i64::from(days_in_month(year, month)) * NS_PER_DAY;
+            for stream in [
+                "Feed,10000,CuT,1.00,100",
+                "Concentrate,1000,CuT,9.10,91",
+                "Tail,9000,CuT,0.10,9",
+            ] {
+                writeln!(
+                    balance,
+                    "{period},{stream},Measured,91.0,Mass_Measured,{start},{end},{end},{end}"
+                )
+                .unwrap();
+            }
+            let change = if i % 3 == 0 { changes[i / 3] } else { 0 };
+            count -= change;
+            let dry = 1000 + change;
+            let wet = dry * 5 / 4;
+            let review = end + i64::from(delay_at == Some(i));
+            let csv = format!(
+                "{}\nL-{period},{wet},20,{dry},9.1,9.1,,9.1,{start},{end},{end},{review}\n",
+                LOT.lines().next().unwrap()
+            );
+            periods.push((period, start, end, review, count, csv));
+        }
+        let cas = tmp.path().join("cas");
+        let bal = tmp.write("balance.csv", &balance);
+        let digest = sha256(balance.as_bytes()).to_hex();
+        let mut args = vec![
+            "plant".to_string(),
+            "met-import".into(),
+            "--cas".into(),
+            cas.display().to_string(),
+            "--balance".into(),
+            bal.display().to_string(),
+            "--quarterly-review-usd".into(),
+            "20000".into(),
+        ];
+        for (i, (period, start, end, review, count, csv)) in periods.into_iter().enumerate() {
+            let book = format!(
+                r#"schema = "fmine.stock-value.v1"
+site = "Synthetic Copper"
+element = "Cu"
+currency = "USD"
+ownership = "project_total"
+start_ns = {start}
+end_ns = {end}
+[[opening]]
+id = "Store"
+class = "concentrate"
+dry_t = "2000"
+water_t = "500"
+contained_kg = "182000"
+opening_usd = "2000000"
+[[movement]]
+id = "L-{period}"
+route = "issue"
+from = "Store"
+to = "Smelter"
+at_ns = {start}
+dry_t = "1000"
+water_t = "250"
+contained_kg = "91000"
+[[movement]]
+id = "R-{period}"
+route = "receipt"
+from = "plant:{period}"
+to = "Store"
+at_ns = {}
+dry_t = "1000"
+water_t = "250"
+contained_kg = "91000"
+receipt_usd = "1000000"
+[[custody]]
+period = "{period}"
+balance_sha256 = "{digest}"
+shipment_sha256 = "{}"
+count_id = "C-{period}"
+count_at_ns = {end}
+count_dry_t = "{count}"
+count_cu_kg = "{}"
+review_ns = {review}
+"#,
+                end - NS_PER_DAY,
+                sha256(csv.as_bytes()).to_hex(),
+                count * 91
+            );
+            let store = tmp
+                .write(&format!("{period}.toml"), &book)
+                .display()
+                .to_string();
+            let shipment = tmp
+                .write(&format!("{period}.csv"), &csv)
+                .display()
+                .to_string();
+            if i == 0 {
+                args.extend([
+                    "--concentrate-stock".into(),
+                    store,
+                    "--shipment".into(),
+                    shipment,
+                ]);
+            } else {
+                args.extend(["--next-stock".into(), store, shipment]);
+            }
+        }
+        args.extend([
+            "--format".into(),
+            if markdown { "markdown" } else { "json" }.into(),
+        ]);
+        let (out, exit) = super::run(&args, &super::workspace_root());
+        assert_eq!(exit, 0, "{out}");
+        out
+    }
+
+    fn quarters(out: &str) -> Json {
+        parse(out.as_bytes())
+            .unwrap()
+            .get("payload")
+            .unwrap()
+            .get("quarterly_review")
+            .unwrap()
+            .clone()
+    }
+
+    #[test]
+    fn eight_quarters_distinguish_misses_false_alarms_and_incomplete_history() {
+        let changes = [-20, 0, 20, 0, 20, 0, -20, -20, 20];
+        let review = quarters(&history(&changes, None, false));
+        for (key, n) in [
+            ("scored", 8),
+            ("confirmed", 2),
+            ("missed", 2),
+            ("false_alarms", 3),
+            ("below", 1),
+        ] {
+            assert_eq!(review.get(key).unwrap().u64(), Some(n), "{key}");
+        }
+        let rows = review.get("quarters").unwrap().as_array().unwrap();
+        assert_eq!(rows.len(), 10);
+        assert_eq!(rows[0].get("decision"), Some(&Json::Null));
+        assert_eq!(
+            rows[0].get("outcome").unwrap().get("reached_threshold"),
+            Some(&Json::Null)
+        );
+        assert_eq!(rows[9].get("outcome"), Some(&Json::Null));
+        for (q, expected) in rows.iter().zip([
+            "partial",
+            "confirmed",
+            "false_alarm",
+            "below",
+            "missed",
+            "confirmed",
+            "false_alarm",
+            "missed",
+            "false_alarm",
+            "pending",
+        ]) {
+            assert_eq!(field(q, "result"), expected);
+        }
+        let first = rows[1].get("decision").unwrap();
+        assert_eq!(field(first, "check_lot"), "L-2023-12");
+        assert_eq!(first.get("review_ns"), rows[1].get("start_ns"));
+        assert_eq!(
+            field(rows[5].get("decision").unwrap(), "known_delta_usd"),
+            "-20000"
+        );
+        let second = rows[2].get("outcome").unwrap();
+        assert_eq!(field(second, "opening_delta_usd"), "20000");
+        assert_eq!(field(second, "issued_delta_usd"), "20000");
+        assert_eq!(field(second, "closing_delta_usd"), "0");
+        mass(second, "count_minus_replay", "0", "0");
+        let md = history(&changes, None, true);
+        let table = md
+            .split_once("## Quarterly settlement review")
+            .unwrap()
+            .1
+            .split_once("## Shipment")
+            .unwrap()
+            .0;
+        assert!(table.contains("8 quarters scored"));
+        assert!(table.contains("| 2025Q1 | 2024-12 | -20,000 | Check L-2024-12 |"));
+        assert!(
+            table.contains("| 2026Q1 | 2025-12 | 0 | Routine review | 0 | — | — | — | Pending |")
+        );
+        println!("## Quarterly settlement review{table}");
+    }
+
+    #[test]
+    fn stock_screen_keeps_the_actual_cut_and_refuses_unsupported_quarters() {
+        const BAL: &str = include_str!("../../../tests/plant/composite_balance.csv");
+        let run = |amount: &str, balance: &str, book: &str, extra: &[&str]| {
+            let tmp = TempDir::new("quarter-cut");
+            let cas = tmp.path().join("cas");
+            let bal = tmp.write("balance.csv", balance);
+            let bound = book.replace(
+                &sha256(BAL.as_bytes()).to_hex(),
+                &sha256(balance.as_bytes()).to_hex(),
+            );
+            let stock = tmp.write("stock.toml", &bound);
+            let mut args = vec![
+                "plant",
+                "met-import",
+                "--cas",
+                cas.to_str().unwrap(),
+                "--balance",
+                bal.to_str().unwrap(),
+                "--shipment",
+                "tests/plant/shipment_settled.csv",
+                "--concentrate-stock",
+                stock.to_str().unwrap(),
+                "--quarterly-review-usd",
+                amount,
+            ];
+            args.extend_from_slice(extra);
+            run_cli(&args)
+        };
+        let pair = [
+            "--next-stock",
+            "tests/plant/concentrate_march.toml",
+            "tests/plant/shipment_march.csv",
+        ];
+        let (exit, out) = run(
+            "25000",
+            BAL,
+            BOOK,
+            &[&pair[..], &["--format", "markdown"]].concat(),
+        );
+        assert_eq!(exit, 0, "{out}");
+        assert!(out.contains("| 2025Q2 | 2025-02 | 26,000 | Check Lot-A |"));
+        assert!(out.contains("2025-04-01T00:00:00Z"));
+        assert!(out.contains("2025-04-05T00:00:00Z"));
+        assert!(out.contains("2025-03-19T00:00:00Z"));
+        let (exit, out) = run("26000.0001", BAL, BOOK, &[&pair[..], &["--json"]].concat());
+        assert_eq!(exit, 0, "{out}");
+        let review = quarters(&out);
+        let rows = review.get("quarters").unwrap().as_array().unwrap();
+        assert_eq!(review.get("scored").unwrap().u64(), Some(0));
+        assert_eq!(
+            rows[1]
+                .get("decision")
+                .unwrap()
+                .get("flag")
+                .unwrap()
+                .as_bool(),
+            Some(false)
+        );
+        for (amount, code) in [("0", "109"), ("-100", "109"), ("USD", "208")] {
+            check_refusal(run(amount, BAL, BOOK, &["--json"]), code);
+        }
+        for (from, to) in [
+            ("2025-02", "2025-04"),
+            ("1738368000000000000", "1738368000000000001"),
+        ] {
+            check_refusal(
+                run(
+                    "100",
+                    &BAL.replace(from, to),
+                    &BOOK.replace(from, to),
+                    &["--json"],
+                ),
+                "102",
+            );
+        }
+        assert_eq!(
+            run_cli(&[
+                "plant",
+                "met-import",
+                "--cas",
+                "cas",
+                "--balance",
+                "b.csv",
+                "--quarterly-review-usd",
+                "1"
+            ])
+            .0,
+            2
+        );
+    }
+
+    #[test]
+    fn quarterly_action_uses_only_complete_reviews_available_at_the_cut() {
+        let run = |changes: &[i32], delay| {
+            quarters(&history(changes, delay, false))
+                .get("quarters")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .to_vec()
+        };
+        let just_seed = run(&[-20], None);
+        let settled = run(&[-20, 20, 0], None);
+        let changed = run(&[-20, 0, 0], None);
+        assert_eq!(just_seed[1].get("decision"), settled[1].get("decision"));
+        assert_eq!(settled[1].get("decision"), changed[1].get("decision"));
+        assert_eq!(field(&settled[1], "result"), "false_alarm");
+        assert_eq!(field(&changed[1], "result"), "confirmed");
+        // March clears the entire exposure one nanosecond after Q2 opens.
+        let delayed = run(&[-20, 20, 0], Some(3));
+        assert_eq!(
+            field(delayed[2].get("decision").unwrap(), "source_period"),
+            "2024-02"
+        );
+        assert_eq!(field(&delayed[2], "result"), "false_alarm");
+        assert_eq!(field(&settled[2], "result"), "below");
+        let missing = run(&[-20, 0], Some(0));
+        assert_eq!(missing[1].get("decision"), Some(&Json::Null));
+        assert_eq!(field(&missing[1], "result"), "no_history");
+    }
+
     fn run(book: &str, settled: &str, markdown: bool) -> (u8, String) {
         series(book, settled, &[], markdown)
     }
@@ -1479,6 +1804,7 @@ contained_kg = "11000"
         let feb = data.get("concentrate_stock").unwrap();
         let alone = payload(BOOK, SETTLED);
         let single = alone.get("concentrate_stock").unwrap();
+        assert!(alone.get("quarterly_review").is_none());
         assert!(single.get("settlement_sensitivity").is_none());
         for key in [
             "physical_claim",

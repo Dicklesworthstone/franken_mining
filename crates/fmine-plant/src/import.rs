@@ -24,7 +24,8 @@ pub const MET_IMPORT_PARITY_NO_CLAIM: &str = "Parity checks arithmetic reproduct
 
 /// Machine-readable documentation block for `fmine robot-docs` (`plant met-import`).
 pub const ROBOT_DOCS_JSON: &str = concat!(
-    r#"{"verb":"plant met-import","usage":"plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv> [--provisional-shipment <csv>] [--concentrate-stock <toml> [--next-stock <toml> <settled-csv>]...]] [--feed-tag <csv>] [--strip-personal]","#,
+    r#"{"verb":"plant met-import","usage":"plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv> [--provisional-shipment <csv>] [--concentrate-stock <toml> [--next-stock <toml> <settled-csv>]... [--quarterly-review-usd <amount>]]] [--feed-tag <csv>] [--strip-personal]","#,
+    r#""quarterly_review":"--quarterly-review-usd sets a positive absolute closing cost difference for a stock review. At each UTC quarter start use the latest available worksheet. Compare with the subsequent three-month close. Require contiguous full YYYY-MM UTC stock periods. Partial quarters, absent history and pending outcomes stay unscored.","#,
     r#""concentrate_stock":"With --shipment, supply a single project-total Cu stock worksheet ending in [[custody]]. Bind the exact balance and settled CSV hashes. Each issue ID is a whole settled lot, receipts come from plant:<period>. See tests/plant/concentrate_close.toml. Cost uses book movements only.","#,
     r#""following_periods":"Repeat --next-stock <toml> <settled-csv> in chronological order with the same balance export. Opening quantities and costs must match the previous book exactly. settlement_sensitivity replays final dry tonnes and Cu at dispatch without changing the book. --provisional-shipment applies to the first export only.","#,
     r#""dialects":["met_balance_month_v1","met_sampler_record_v1","met_assay_record_v1","met_shipment_v1","met_feed_tag_v1"],"determinism":"Exact","#,

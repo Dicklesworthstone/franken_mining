@@ -130,6 +130,23 @@ Check February’s adjustment history before investigating March handling losses
 uses later evidence, leaves the original books intact and makes no claim about profit.
 Repeat `--next-stock` with each subsequent worksheet and settled shipment CSV.
 
+### Would the stock controller have flagged this at quarter start?
+
+**DESIGN.** Add `--quarterly-review-usd 25000` to the command above. The controller wants to
+know whether to check the shipment paperwork before the next close. The example uses $25,000
+as an illustrative review threshold. Choose it before looking at outcomes.
+
+**FACT (synthetic example).** On April 1, the latest available review covered February.
+Its $26,000 difference triggers a check of Lot A’s dispatch ticket, final weight certificate
+and adjustment history. March’s $24,500 difference would have fallen below the threshold.
+That worksheet arrived on April 5. It cannot change the April 1 flag.
+
+The report leaves January–March partial because January stock is missing. April–June is
+pending. With a longer history, each complete quarter compares the opening flag with the
+eventual closing difference. Confirmed flags, false alarms, misses and quarters below the
+threshold are shown separately. The comparison measures the rule against a settlement
+replay. It cannot establish a loss, savings or the effectiveness of an intervention.
+
 ### Delivery status
 
 **FACT.** M0 public assurance remains open. The separate ultimate-pit gate records an exact match on

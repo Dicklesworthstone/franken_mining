@@ -30,7 +30,7 @@ use super::{actions, quoted};
 use crate::{Envelope, journal_arguments, worksheet_input};
 
 pub const VERB: &str = "plant met-import";
-pub const USAGE: &str = "plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv> [--provisional-shipment <csv>] [--concentrate-stock <toml> [--next-stock <toml> <settled-csv>]...]] [--feed-tag <csv>] [--strip-personal]";
+pub const USAGE: &str = "plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv> [--provisional-shipment <csv>] [--concentrate-stock <toml> [--next-stock <toml> <settled-csv>]... [--quarterly-review-usd <amount>]]] [--feed-tag <csv>] [--strip-personal]";
 pub const ROBOT_DOCS_JSON: &str = fmine_plant::import::ROBOT_DOCS_JSON;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,6 +43,7 @@ pub struct Args {
     pub provisional_shipment: Option<PathBuf>,
     pub concentrate_stock: Option<PathBuf>,
     pub next_stock: Vec<(PathBuf, PathBuf)>,
+    pub quarterly_review_usd: Option<String>,
     pub feed_tag: Option<PathBuf>,
     pub strip_personal: bool,
 }
@@ -94,7 +95,8 @@ pub(super) fn parse(args: &[String]) -> Result<Args, String> {
     let shipment = take_opt(&mut opts, "--shipment")?;
     let provisional_shipment = take_opt(&mut opts, "--provisional-shipment")?;
     let concentrate_stock = take_opt(&mut opts, "--concentrate-stock")?;
-    if (!next_stock.is_empty() && concentrate_stock.is_none())
+    let quarterly_review_usd = opts.remove("--quarterly-review-usd");
+    if ((!next_stock.is_empty() || quarterly_review_usd.is_some()) && concentrate_stock.is_none())
         || ((provisional_shipment.is_some() || concentrate_stock.is_some()) && shipment.is_none())
     {
         return Err(USAGE.into());
@@ -113,6 +115,7 @@ pub(super) fn parse(args: &[String]) -> Result<Args, String> {
         provisional_shipment,
         concentrate_stock,
         next_stock,
+        quarterly_review_usd,
         feed_tag,
         strip_personal,
     })
@@ -628,7 +631,8 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
             let (json, md) = restatement::report(prior.as_ref(), &f)?;
             restatement_json = json;
             shipments.markdown.push_str(&md);
-            let mut chain = (!args.next_stock.is_empty()).then(Default::default);
+            let mut chain = (!args.next_stock.is_empty() || args.quarterly_review_usd.is_some())
+                .then(Default::default);
             if let Some(path) = &args.concentrate_stock {
                 let (json, md) =
                     custody::report(&root.join(path), &months, &files[0], &f, chain.as_mut())?;
@@ -658,6 +662,11 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
                     ",\"following_periods\":[{}]",
                     following.join(",")
                 );
+            }
+            if let (Some(chain), Some(threshold)) = (chain, &args.quarterly_review_usd) {
+                let (json, md) = custody::quarterly(&chain, threshold)?;
+                let _ = write!(custody_field, ",\"quarterly_review\":{json}");
+                shipments.markdown.insert_str(0, &md);
             }
             counts[3] = shipments.rows_json.len();
         }

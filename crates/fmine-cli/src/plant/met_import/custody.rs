@@ -2,8 +2,8 @@
 //! Determinism: Exact
 
 use super::{
-    MetBalanceMonth, Path, RecoveryLedImportFile, Refusal, RefusalCode, Species, display,
-    fmt_exact, quoted, restatement,
+    ExactQty, MetBalanceMonth, Path, RecoveryLedImportFile, Refusal, RefusalCode, Species, display,
+    fmt_exact, opt_json_str, quoted, restatement,
 };
 use crate::{
     stock_value,
@@ -19,6 +19,135 @@ use fmine_acctpack::{
 };
 use fmine_core::Digest32;
 use std::fmt::Write as _;
+
+const POLICY: &str = "At each UTC quarter start, flag an extra review if the latest available closing cost difference reaches the threshold in either direction. Compare that flag with the eventual quarter-end difference. Each difference is replay minus book, in project USD. The first supplied opening is the baseline. This historical screen uses declared review times. Small samples cannot establish future accuracy or savings.";
+
+pub(super) fn quarterly(chain: &RollForward, raw: &str) -> Result<(String, String), Refusal> {
+    let threshold = ExactQty::from_decimal_str(raw).map_err(|_| {
+        Refusal::new(
+            RefusalCode::SourceCellUnusable208,
+            "supply a positive decimal amount in USD for quarterly review",
+        )
+    })?;
+    let mut out = format!(
+        "\n## Quarterly settlement review · {} USD threshold\n\n{POLICY}\n\n| Quarter | Known close | Known Δ | Action at start | Months | Opening Δ | Issued Δ | Closing Δ | Result |\n|---|---|---:|---|---:|---:|---:|---:|---|\n",
+        display(threshold)
+    );
+    let mut rows = Vec::new();
+    let mut timing = String::new();
+    let mut prior_close = None;
+    let (mut confirmed, mut false_alarms, mut missed, mut below) = (0, 0, 0, 0);
+    for q in chain.quarter_reviews(threshold)? {
+        let (action, decision) = if let Some(d) = &q.decision {
+            let action = match d.check_lot {
+                Some(id) => format!("Check {}", md(id)),
+                None if d.flag => "Check adjustments".into(),
+                None => "Routine review".into(),
+            };
+            let decision = format!(
+                r#"{{"source_period":{},"review_ns":{},"known_delta_usd":"{}","flag":{},"check_lot":{}}}"#,
+                quoted(d.period),
+                d.review_ns,
+                fmt_exact(d.known_delta_usd),
+                d.flag,
+                opt_json_str(d.check_lot)
+            );
+            (action, decision)
+        } else {
+            ("No history".into(), "null".into())
+        };
+        if let Some((through, available)) = prior_close
+            && available > q.start_ns
+        {
+            let _ = writeln!(
+                timing,
+                "\n**{}** opened at {}. The {} worksheet became available later, at {}.",
+                q.label,
+                stock_value::utc_time(q.start_ns),
+                through,
+                stock_value::utc_time(available)
+            );
+            if let Some(d) = &q.decision {
+                let _ = writeln!(
+                    timing,
+                    "The latest available review covered {} and arrived at {}.",
+                    d.period,
+                    stock_value::utc_time(d.review_ns)
+                );
+            }
+        }
+        prior_close = q.outcome.as_ref().map(|o| (o.last_period, o.available_ns));
+        let outcome = q.outcome.as_ref().map_or_else(|| "null".to_string(), |o| {
+            format!(concat!(
+                r#"{{"from":{},"through":{},"available_ns":{},"opening_delta_usd":"{}","issued_delta_usd":"{}","#,
+                r#""closing_delta_usd":"{}","count_minus_replay":{},"reached_threshold":{}}}"#),
+                quoted(o.first_period), quoted(o.last_period), o.available_ns,
+                fmt_exact(o.opening_delta_usd), fmt_exact(o.issued_delta_usd), fmt_exact(o.closing_delta_usd),
+                mass(o.count_minus_replay), o.reached_threshold.map_or_else(|| "null".into(), |b| b.to_string()))
+        });
+        let (result, label) = match (
+            q.decision.as_ref().map(|d| d.flag),
+            q.outcome.as_ref().and_then(|o| o.reached_threshold),
+        ) {
+            (_, None) if q.months == 0 => ("pending", "Pending"),
+            (_, None) => ("partial", "Partial"),
+            (None, _) => ("no_history", "No history"),
+            (Some(true), Some(true)) => {
+                confirmed += 1;
+                ("confirmed", "Flag confirmed")
+            }
+            (Some(true), Some(false)) => {
+                false_alarms += 1;
+                ("false_alarm", "False alarm")
+            }
+            (Some(false), Some(true)) => {
+                missed += 1;
+                ("missed", "Missed")
+            }
+            (Some(false), Some(false)) => {
+                below += 1;
+                ("below", "Below threshold")
+            }
+        };
+        let show = |value: Option<ExactQty>| value.map_or_else(|| "—".to_string(), display);
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+            q.label,
+            q.decision.as_ref().map_or("—", |d| d.period),
+            show(q.decision.as_ref().map(|d| d.known_delta_usd)),
+            action,
+            q.months,
+            show(q.outcome.as_ref().map(|o| o.opening_delta_usd)),
+            show(q.outcome.as_ref().map(|o| o.issued_delta_usd)),
+            show(q.outcome.as_ref().map(|o| o.closing_delta_usd)),
+            label
+        );
+        rows.push(format!(
+            r#"{{"quarter":{},"start_ns":{},"decision":{decision},"months":{},"outcome":{outcome},"result":"{result}"}}"#,
+            quoted(&q.label), q.start_ns, q.months));
+    }
+    let scored = confirmed + false_alarms + missed + below;
+    let _ = writeln!(
+        out,
+        "\n{scored} quarters scored · {confirmed} confirmed · {false_alarms} false alarms · {missed} missed · {below} below threshold.\n{timing}\nFor a flag, start with the most recent changed dry weight. Compare its dispatch ticket and final weight certificate with the adjustment ledger before attributing the difference. Partial rows show only the supplied months. A dash means unavailable."
+    );
+    let json = format!(
+        concat!(
+            r#"{{"threshold_usd":"{}","scored":{},"confirmed":{},"false_alarms":{},"missed":{},"below":{},"#,
+            r#""quarters":[{}],"policy":{}}}"#
+        ),
+        fmt_exact(threshold),
+        scored,
+        confirmed,
+        false_alarms,
+        missed,
+        below,
+        rows.join(","),
+        quoted(POLICY)
+    );
+    Ok((json, out))
+}
 
 const LIMIT: &str = "Retrospective comparison on declared whole lots, 100% project basis. Costs follow booked dry tonnes in posting order. No cost is assigned to a discrepancy. A common store does not identify which production batch supplied a shipment.";
 const REPLAY_LIMIT: &str = "Retrospective sensitivity only. Replay final dry tonnes and Cu at dispatch, keeping receipts, water and receipt costs fixed. Carry the replay balance forward without posting it. Counts remain independent. Final weights and assays may have arrived after dispatch.";

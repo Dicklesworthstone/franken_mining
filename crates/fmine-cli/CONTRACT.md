@@ -78,6 +78,14 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   `settlement_sensitivity` with replay minus book costs, count minus replay quantities and
   dispatches preceding final evidence for earlier adjustments. A broken link refuses the whole
   comparison. See `tests/plant/concentrate_march.toml` and `tests/plant/shipment_march.csv`.
+  With `--quarterly-review-usd <amount>`, each stock period must cover the full UTC calendar
+  month named by `YYYY-MM`. The positive threshold applies to the magnitude of the difference
+  in carrying cost. In `quarterly_review.quarters`, link `decision.source_period` to the latest
+  worksheet available at `start_ns` and `outcome.through` to the eventual closing worksheet.
+  The decision is null without available history. Partial quarters show only the supplied span
+  and have null `reached_threshold`. At a quarter boundary the next quarter has a pending row
+  with a null outcome. Only complete quarters with an opening decision enter `scored`.
+  The trigger concerns an extra settlement check. Independent count and plant findings still stand.
 
 - DESIGN (bd-bud6, NS-10). To check stockpile evidence, append one `[[stockpile]]` followed by
   `[[reading]]` rows to the stock worksheet or to a production v2 worksheet with

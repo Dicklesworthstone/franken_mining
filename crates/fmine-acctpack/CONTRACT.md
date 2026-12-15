@@ -34,6 +34,15 @@ equals the sum of issued and closing differences. Each issue before a changed pr
 names the latest outstanding availability. The count never feeds the pool. This comparison gives
 neither a journal entry nor an estimate of what a dispatcher knew.
 
+DESIGN (bd-7ehc). `RollForward::quarter_reviews` evaluates one positive USD threshold across
+full UTC calendar months. At quarter start, use only prior months reviewed by that instant.
+Compare the magnitude of the latest known closing cost difference with the threshold, including
+equality. A flag names the latest changed dry weight as a first check. Score against the absolute
+closing difference after all three monthly reviews. Sum issued cost differences across months.
+Use the first opening and last closing differences once. No outcome enters the decision, and
+no missing month or unobserved decision counts as below threshold. Evidence is conditional on
+the initial book and declared availability. This historical rule has no forecast calibration.
+
 DESIGN (bd-7ehc). `composites::Evidence` compares a monthly statement with its declared
 full-period composite assays on the same project dry tonnes. The cut is the latest availability
 of the three required statement rows. Only unique, visible, same-stream and same-window samples

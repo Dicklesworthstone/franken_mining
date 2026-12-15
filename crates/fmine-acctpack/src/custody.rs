@@ -14,6 +14,7 @@ use fmine_units::{Currency, ExactQty, Money};
 use std::collections::BTreeMap;
 
 pub mod carry;
+pub mod quarter;
 
 const KG_PER_T: ExactQty = ExactQty::from_integer(1000);
 
