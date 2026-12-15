@@ -19,6 +19,7 @@
 # Usage:
 #   tests/e2e/m0_public.sh --synthetic [--run-dir <dir>]
 #   tests/e2e/m0_public.sh --issuer barrick [--through 2026Q2|2026Q3] [--run-dir <dir>]
+#   Real runs require openpyxl 3.1.5 in FMINE_ORACLE_PYTHON (default python3).
 #   Either mode accepts --binary-sha256 HEX to require a nominated build. Otherwise pin the local bytes.
 set -euo pipefail
 
@@ -111,14 +112,24 @@ CITATION_JSON="$SCRATCH/citation_check.json"
 
 ASSURE_ARGS=(assure public)
 CIT_ARGS=(check citations "$ASSURE_JSON")
+WORKBOOK_CHECK=null
 if [ "$MODE" = "synthetic" ]; then
     ASSURE_ARGS+=(--synthetic)
     NEG_ISSUER="barrick"
 else
+    READER=("${FMINE_ORACLE_PYTHON:-python3}")
+    if [ -z "${FMINE_ORACLE_PYTHON:-}" ] && command -v uv >/dev/null &&
+        ! python3 -IB -c 'import importlib.util, sys; sys.exit(importlib.util.find_spec("openpyxl") is None)'; then
+        READER=(uv run --offline --no-project --no-python-downloads --with openpyxl==3.1.5 python3)
+    fi
+    READER+=(-IB "$E2E_REPO_ROOT/repro/barrick/check_assurance.py")
     ASSURE_ARGS+=(--issuer "$ISSUER")
     if [ -n "$THROUGH" ]; then
         ASSURE_ARGS+=(--through "$THROUGH")
+        READER+=(--through "$THROUGH")
     fi
+    # DESIGN. Fix the expected population before the candidate can omit a key on both sides.
+    POPULATION="$("${READER[@]}" --prepare --extract "$SCRATCH/before.json")"
     CIT_ARGS+=(--issuer "$ISSUER")
     NEG_ISSUER="$ISSUER"
 fi
@@ -154,6 +165,11 @@ e2e_step "check_citations" 0 ok - \
     --stdout-out "$CITATION_JSON" \
     -- "${CIT_ARGS[@]}"
 
+if [ "$MODE" = real ]; then
+    WORKBOOK_CHECK="$("${READER[@]}" "$ASSURE_JSON" --report-sha256 "$RUN1_DIGEST" \
+        --expected-population "$POPULATION" --extract "$SCRATCH/after.json")"
+fi
+
 # Extract run-1 wall-clock timing from the harness step record for `m0_run`.
 RUN1_WALL_MS="$(python3 -I - "$E2E_LOG_FILE" <<'PY'
 import json, pathlib, sys
@@ -173,6 +189,7 @@ M0_RUN_EVENT="$(python3 -I "$SELF_DIR/m0_public_events.py" \
     --assure-json "$ASSURE_JSON" \
     --citation-json "$CITATION_JSON" \
     --wall-clock-ms "$RUN1_WALL_MS" \
+    --workbook-check "$WORKBOOK_CHECK" \
     --expected-lane "$MODE" --expected-issuer "$ISSUER" --expected-through "$THROUGH")"
 
 # DESIGN. Without a cutoff, local filings can change the anchor for the same workbooks.
@@ -376,6 +393,7 @@ out = {
     "identities_logged": len(id_rows),
     "vintage_comparisons_logged": len(cv_rows),
     "uncited_count": m0["uncited_count"],
+    "workbook_check": m0["workbook_check"],
     "rerun_digest": s1["digest"],
     "binary_sha256": m0["binary_sha256"],
     "state_root": m0["state_root"],

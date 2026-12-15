@@ -141,6 +141,7 @@ def main(argv: list[str]) -> int:
     ap.add_argument("--expected-lane", choices=("real", "synthetic"), required=True)
     ap.add_argument("--expected-issuer", default="")
     ap.add_argument("--expected-through", default="")
+    ap.add_argument("--workbook-check", type=json.loads, default=None)
     ns = ap.parse_args(argv)
 
     run_dir = Path(ns.run_dir)
@@ -508,6 +509,17 @@ def main(argv: list[str]) -> int:
         if ns.expected_issuer != "barrick":
             raise AssertionError("the M0 real lane requires the Barrick registry")
         check_barrick(payload, wb_ver, ns.expected_through, aisc_counts)
+        check = ns.workbook_check
+        if (not isinstance(check, dict) or check.get("checked") != "registered_workbook_comparison"
+                or check["through"] != payload["through"] or check["report_sha256"] != first["digest"]
+                or check["workbooks"] != files_logged
+                or check["aisc_targets"] != sum(aisc_counts.values())
+                or check["mine_stats_identities"] != sum(ms_counts.values())
+                or check["mine_stats_comparisons"] != sum(cv_counts["mine_stats"].values())
+                or check["numeric_cells"] != cited_int(payload["extraction"]["numeric_cells"])):
+            raise AssertionError("independent workbook read does not match the logged population")
+    elif ns.workbook_check is not None:
+        raise AssertionError("a synthetic run cannot carry a registered workbook comparison")
     run_record = {
         "event": "m0_run",
         "binary_sha256": first["binary_sha256"],
@@ -524,6 +536,7 @@ def main(argv: list[str]) -> int:
         },
         "uncited_count": uncited_count,
         "workbook_verification": wb_ver,
+        "workbook_check": ns.workbook_check,
         "state_root": state_root,
         "anchor": anchor,
         "certificate": certificate,

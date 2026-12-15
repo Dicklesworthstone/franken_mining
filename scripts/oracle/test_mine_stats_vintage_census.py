@@ -21,9 +21,13 @@ from mine_stats_vintage_census import (
     RECOVERY,
     STRIP,
     WASTE,
+    aisc_key,
+    aisc_period,
+    aisc_reprints,
     aisc_result,
     aisc_targets,
     assurance_payload,
+    check_aisc_keys,
     check_arithmetic,
     check_census,
     check_claims,
@@ -589,6 +593,89 @@ class VisibleIdentitiesTest(unittest.TestCase):
                 self.rows.append({"at": at, "family": family, "state": "i", "cited": {"operands": operands}})
                 for operand in operands:
                     self.claims[operand["at"]] = {"subject": subject}
+
+    def test_aisc_keys_detect_same_total_swaps_and_deleted_claims(self):
+        keys = {}
+        aisc_targets(self.prefix, self.sheet, {}, "2026Q3", {}, {}, keys=keys)
+        left, right = self.prefix + "B19", self.prefix + "C19"
+        claim = {"subject": "Carlin", "vintage": "2026Q3", "period": "2026Q3",
+                 "line": "cost of sales per ounce", "occurrence": 0, "unit": "usd_per_oz",
+                 "scope": {"kind": "site"}, "ownership_basis": {"kind": "unprinted"},
+                 "printed_basis": {"kind": "unprinted"}, "basis_evidence": None, "status_evidence": None,
+                 "value": {"kind": "number"}, "evidence": "issuer_assertion", "knowledge": "known"}
+        pair = {left: claim, right: dict(claim, subject="Kibali")}
+        expected = {at: keys[at] for at in pair}
+        check_aisc_keys(expected, pair)
+        with self.assertRaisesRegex(ValueError, "subject.*B19"):
+            check_aisc_keys(expected, {left: pair[right], right: pair[left]})
+        with self.assertRaisesRegex(ValueError, "missing.*C19"):
+            check_aisc_keys(expected, {left: claim})
+        for field, changed in (("unit", "usd_m"), ("period", "2026Q2"), ("line", "total cash costs"),
+                               ("status_evidence", "E818"), ("evidence", "measured"), ("knowledge", "unknown"),
+                               ("scope", {"kind": "region"}), ("occurrence", False),
+                               ("ownership_basis", {"kind": "attributable", "share": "9/20"}),
+                               ("printed_basis", {"kind": "consolidated100"}), ("basis_evidence", "E457")):
+            with self.subTest(field=field), self.assertRaisesRegex(ValueError, field + ".*B19"):
+                check_aisc_keys(expected, {left: {**claim, field: changed}, right: pair[right]})
+
+    def test_reprinted_share_requires_observation_and_publication_labels(self):
+        profile = {"share": [{"subject": "Carlin", "num": 123, "den": 200, "evidence": "E457"}]}
+        prefix = "Barrick_Q3_2026_AISC.xlsx:YTD Q2 2025!"
+        labels = {(q, "Carlin"): f"{q}:QTD!A5" for q in ("2025Q1", "2025Q2", "2026Q3")}
+
+        def derive(hits):
+            return aisc_key(prefix, "COS/oz", "Carlin", "2026Q3", "A32", profile, hits)
+
+        key = derive(labels)
+        self.assertEqual(key["period"], "2025H1")
+        self.assertEqual(key["ownership_basis"], {"kind": "attributable", "share": "123/200", "source": "registry"})
+        self.assertEqual(key["basis_evidence"], f"E457 at {prefix}A32. Confirmed by "
+                         "2025Q1:QTD!A5, 2025Q2:QTD!A5, 2026Q3:QTD!A5")
+        for missing in labels:
+            unresolved = derive({k: v for k, v in labels.items() if k != missing})
+            self.assertEqual(unresolved["ownership_basis"], {"kind": "unprinted"})
+            self.assertIsNone(unresolved["basis_evidence"])
+        for name, period in (("2024", "2024FY"), ("YTD Dec 31 2023", "2023FY"),
+                             ("YTD Sept 30 2023", "20239M"), ("YTD Q3 2026", "20269M")):
+            self.assertEqual(aisc_period(name), period)
+        with self.assertRaisesRegex(ValueError, "unknown AISC"):
+            aisc_period("Q9 2026")
+        with self.assertRaisesRegex(ValueError, "future AISC"):
+            aisc_key(prefix, "TCC", "Carlin", "2025Q1", None, profile, labels)
+
+    def test_first_release_follows_moved_columns_and_excludes_withheld_zeros(self):
+        keys, claims, sources, refs = {}, {}, {}, []
+        for q, col in enumerate("BEH", 1):
+            file, vintage = f"book{q}.xlsx", f"2025Q{q}"
+            prefix = f"{file}:Q1 2025!"
+            at = prefix + col + "19"
+            keys[at] = aisc_key(prefix, "COS/oz", "Carlin", vintage, None, {}, {})
+            sources[file] = str(q) * 64, vintage
+            claims[at] = dict(keys[at], claim_id=col, value={"kind": "number", "displayed": "0"})
+            refs.append(dict(at=at, claim_id=col, release=vintage, sha256=sources[file][0]))
+        first, middle, last = refs
+        entries = [dict(subject="Carlin", period="2025Q1", metric="cost of sales per ounce",
+                        state="i", exclusion=None, first=[first], current=[ref],
+                        comparison=dict(reason=None, state="unchanged", token_glyph_changed=False))
+                   for ref in (last, middle)]
+
+        def compare(rows):
+            return aisc_reprints(keys, claims, sources, {"entries": rows})
+
+        self.assertEqual(len(compare(entries)), 2)
+        for wrong in (entries[:1], [dict(entries[0], first=[middle]), entries[1]],
+                      [entries[0], entries[0]], [dict(entries[0], state="iv"), entries[1]]):
+            with self.assertRaisesRegex(ValueError, "reprint|duplicate receipt"):
+                compare(wrong)
+        claims[last["at"]]["value"]["displayed"] = "1"
+        with self.assertRaisesRegex(ValueError, "changed AISC rate"):
+            compare(entries)
+        for claim in claims.values():
+            claim["value"] = {"kind": "nil", "token": "0", "reason": "withheld"}
+        with self.assertRaisesRegex(ValueError, "classification"):
+            compare(entries)
+        withheld = [dict(e, state=None, exclusion="non_numeric_comparison") for e in entries]
+        self.assertEqual([result[0] for result in compare(withheld).values()], [None, None])
 
     def test_exact_population_and_primary_citation(self):
         check_targets(self.rows, self.targets, self.claims)

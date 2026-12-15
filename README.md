@@ -147,6 +147,22 @@ eventual closing difference. Confirmed flags, false alarms, misses and quarters 
 threshold are shown separately. The comparison measures the rule against a settlement
 replay. It cannot establish a loss, savings or the effectiveness of an intervention.
 
+### Can a reviewer trace a cost per ounce back to the original filing?
+
+**FACT (public workbooks, E860).** A reviewer can check a saved Barrick report offline and inspect
+one cost line without rerunning the Rust program. With the [registered originals and Python reader](repro/barrick/README.md#check-a-saved-report),
+run this from the repository root against a report saved with `--through 2026Q3 --json`.
+
+```sh
+python3 -IB repro/barrick/check_assurance.py assurance.json --through 2026Q3 \
+  --cell 'Barrick_Q3_2026_AISC.xlsx:Q3 2026!L19'
+```
+
+The Kibali result shows why applying the ownership share again would be wrong. The operating
+adjustment at L9 is zero. The adjustment at L16 comes after total cash costs. The reader checks
+the rate against the reported numerator and ounces sold, then shows the source cells, workbook
+hash and other appearances of the same figure. Historical differences remain in the original record.
+
 ### Delivery status
 
 **FACT.** M0 public assurance remains open. The separate ultimate-pit gate records an exact match on

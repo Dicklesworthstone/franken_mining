@@ -77,6 +77,38 @@ FMINE_BIN="$trial/fmine" "$trial/scripts/register_vintage.sh" --run 2026Q3 "$inc
 The `trial_comparison` event confirms the frozen comparisons. Inspect table refusals separately. Partial
 agreement requires a cell-by-cell comparison. A rehearsal cannot establish a prospective Q4 outcome.
 
+## Check a saved report
+
+**DESIGN (bd-yyoi).** From the repository root, use Python 3.11+ with openpyxl 3.1.5 and the
+registered workbooks. A reviewer needs the saved JSON and the original workbooks through its cutoff.
+The comparison runs offline. To prepare an example, save the report in a new private directory.
+
+```sh
+review="$(mktemp -d "${TMPDIR:-/tmp}/fmine-review.XXXXXXXX")"
+fmine assure public --issuer barrick --through 2026Q3 --json > "$review/assurance.json"
+python3 -IB repro/barrick/check_assurance.py "$review/assurance.json" --through 2026Q3 \
+  --cell 'Barrick_Q3_2026_AISC.xlsx:Q3 2026!L19'
+```
+
+Use the same `--through` on each command. Omit it on both for an expanded report. Omit `--cell`
+to check the workbook population without printing a selected value. The JSON result on stdout
+identifies the exact report by SHA-256. Diagnostics go to stderr. A mismatch exits nonzero.
+With a cached copy of openpyxl, the Python command can be prefixed with
+`uv run --offline --no-project --no-python-downloads --with openpyxl==3.1.5`.
+
+**FACT.** The comparison checks the source census, Mine Stats claims, identities and reprints.
+It checks each visible AISC table's cash-cost and sustaining-cost totals and the three per-ounce
+rates against the workbook rows, including their units, ownership evidence, operands and states.
+For those five lines each reprint must cite the earliest registered observation. Withheld zeros
+stay outside the numeric comparisons. A changed basis, publication status or amount on those
+lines requires review. Other AISC lines, appended filings, signatures and the overall M0 verdict
+are outside this comparison. See [E860](../../planning/mor/MOR_CASE.md) for the Kibali example.
+
+**DESIGN.** On real runs `tests/e2e/m0_public.sh` reads the originals before running the executable,
+then repeats that read and requires the same population digest before opening the measured report.
+Set `FMINE_ORACLE_PYTHON` to an interpreter with openpyxl, or use the default Python or offline uv
+cache. The synthetic command does not use the workbook reader. Keep extracts and reports out of git.
+
 ## Run it
 
 You need git, bash, awk, curl, `sha256sum` or `shasum`, Python 3.11 or newer, and Rust through rustup.
