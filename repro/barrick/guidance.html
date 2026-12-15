@@ -1,0 +1,266 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Guidance review · FrankenMining</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#142f32;--teal:#10625b;--soft:#e8f2ee;--line:#ccd9d4;--gray:#496263;--ochre:#8f4516}
+body{margin:0;font:15px/1.52 system-ui,sans-serif;background:#f6f7f4;color:var(--ink);font-variant-numeric:tabular-nums}
+main,header>div{max-width:1160px;margin:auto;padding:24px clamp(16px,4vw,48px)}
+header{background:#113335;color:#fff;border-bottom:4px solid #c88949}
+.bar,nav{display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap}
+header b{letter-spacing:.025em}
+header p{color:#d1e3dd}
+h1,h2,p{margin:0}
+h1,h2{font-family:Georgia,serif;font-weight:500;line-height:1.13;letter-spacing:-.024em}
+h1{font-size:clamp(32px,5vw,50px);margin:20px 0 9px}
+h2{font-size:clamp(24px,3vw,31px);margin-bottom:9px}
+small,label,summary{font-weight:650}
+small{font-size:12px;letter-spacing:.085em;text-transform:uppercase;color:var(--teal)}
+header small{color:#ffce8e}
+button,input{background:white;color:var(--ink);font:inherit;padding:9px 14px;border-radius:6px;border:1px solid #91aaa5}
+button,summary{cursor:pointer}
+button{white-space:nowrap;flex:none}
+button:hover{background:var(--soft)}
+:focus-visible{outline:3px solid #c58542;outline-offset:3px}
+nav{justify-content:flex-start;gap:10px 24px;padding:0 0 18px}
+a,summary{color:var(--teal);text-underline-offset:3px}
+section,details{background:white;border:1px solid var(--line);padding:clamp(15px,2.2vw,26px);border-radius:9px;margin-bottom:15px;overflow-wrap:anywhere}
+.numbers,.scenario{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px}
+.numbers{border-block:1px solid var(--line);padding:20px 0;margin:18px 0}
+.numbers strong{display:block;font-size:clamp(20px,2.2vw,28px);margin:6px 0;line-height:1.25;letter-spacing:-.02em}
+.muted,td span,footer{color:var(--gray);font-size:14px}
+.note{border-left:3px solid #bd7c39;background:#fdf5e7;padding:12px 15px;margin:12px 0}
+.scenario{grid-template-columns:1fr 1.4fr;align-items:center;background:var(--soft);padding:16px;margin-top:14px;border-radius:6px}
+.fields{display:flex;gap:6px;margin-top:6px}
+input{width:100%;min-width:0}
+output{display:block;font-size:16px;font-weight:600}
+output.invalid{color:var(--ochre)}
+table{width:100%;border-spacing:0;text-align:left;margin:14px 0;font-size:14px}
+th{background:#edf3f0;font-weight:600}
+th,td{padding:11px 9px;vertical-align:top;border-bottom:1px solid var(--line)}
+td span,code{display:block;font-size:12px;margin-top:4px}
+td:first-child{font-weight:600}
+.match{background:var(--soft)}
+details p,footer p{margin-top:9px}
+details div{padding:9px 0;border-bottom:1px solid var(--line)}
+summary{font-size:16px}
+code{font:12px/1.5 ui-monospace,monospace;overflow-wrap:anywhere}
+@media screen and (max-width:790px){
+  .numbers,.scenario{grid-template-columns:1fr}
+  .numbers strong{font-size:24px}
+  table,tbody,tr,td{display:block}
+  thead{position:absolute;clip-path:inset(50%);height:1px;width:1px;overflow:hidden}
+  tr{padding:10px 0;border-top:1px solid var(--line)}
+  td{padding:5px 8px;border:0}
+  td:before{content:attr(data-column);display:block;color:var(--gray);font-weight:500;font-size:12px}
+}
+@media print{
+  body,header{color:#142f32;background:white;font-size:10pt}
+  header p, header small,.muted,footer{color:#294445;font-size:9pt}
+  header>div,main,section,details{padding:7px 0}
+  section,details{border:0}
+  h1{font-size:24pt;margin-top:10px}
+  h2{font-size:17pt;break-after:avoid}
+  nav,button,.fields{display:none}
+  table,td span,code{font-size:8pt}
+  th,td{padding:6px 4px}
+  .numbers{margin:10px 0;padding:10px 0}
+  .numbers strong{font-size:14pt}
+  .scenario{padding:6px}
+  output{font-size:10pt}
+  tr,.numbers,.scenario,details div{break-inside:avoid}
+  #evidence{break-before:page}
+}
+</style>
+<header><div>
+  <div class="bar"><b>FrankenMining</b><small>Public filings · Guidance review</small><button id="print">Print review</button></div>
+  <h1 id="heading"></h1><p id="scope"></p>
+</div></header>
+<main>
+  <noscript>Enable JavaScript to view this offline report.</noscript>
+  <nav><a href="#need">Remaining requirements</a><a href="#path">Quarterly changes</a>
+    <a href="#windows">Past quarters</a><a href="#annual">Original outcomes</a><a href="#evidence">Sources</a></nav>
+  <section id="need">
+    <h2 id="question"></h2><p id="target"></p><div class="numbers"></div>
+    <p id="gap" hidden></p><p id="sales"></p><p id="negative" class="note" hidden></p>
+    <p id="threshold" hidden></p>
+    <div class="scenario">
+      <div><label for="volume" id="label"></label>
+        <div class="fields"><input id="volume" inputmode="decimal" autocomplete="off" maxlength="20" placeholder="Enter sales volume">
+          <button id="reset">Reset</button></div>
+      </div>
+      <div><output for="volume" id="limit" aria-live="polite"></output>
+        <p class="muted">This scenario changes only the cost ceiling. The original comparison below stays fixed.</p></div>
+    </div>
+  </section>
+  <section id="path"><h2>What changed this year?</h2>
+    <p>Earlier rows use the dates of the corresponding Mine Stats releases. Each row uses the guidance available at its cutoff.</p></section>
+  <section id="windows"><h2>Has the site done both together?</h2></section>
+  <section id="annual"><h2>Earlier guidance and original outcomes</h2>
+    <p>First registered range for each prior year and basis, compared with that year’s original annual workbook. Later reprints cannot fill a missing result.</p></section>
+  <details id="evidence"><summary>Evidence, assumptions and report fingerprints</summary></details>
+  <footer>Public, retrospective arithmetic. No calibrated probability, forecast, physical limit, disclosure approval or authority to act.
+    FrankenMining has no affiliation with Barrick.</footer>
+</main>
+<script type="application/json" id="data"><!--DATA--></script>
+<script>
+"use strict";
+const $=s=>document.querySelector(s);
+const report=JSON.parse($("#data").textContent), c=report.current, cost=report.cost;
+const unit="USD/"+c.unit, sales=c.sales==="koz"?"koz":"million lb", prod=c.production;
+const remaining=["","Q2–Q4","Q3–Q4","Q4"][Number(c.through.at(-1))];
+function el(p,tag,value,cls){
+  const node=document.createElement(tag);
+  if(value!=null) node.textContent=value;
+  if(cls) node.className=cls;
+  p.append(node);return node;
+}
+function table(id,columns){
+  const table=el($(id),"table"), tr=el(el(table,"thead"),"tr"), body=el(table,"tbody");
+  for(const name of columns) el(tr,"th",name).scope="col";
+  return (cells,match=false)=>{
+    const row=el(body,"tr",null,match?"match":"");
+    cells.forEach((v,i)=>{
+      const [value,note]=Array.isArray(v)?v:[v], td=el(row,"td",value);
+      td.dataset.column=columns[i];
+      if(note) el(td,"span",note);
+    });
+  };
+}
+// DESIGN. Keep rational endpoints exact through multiplication and division.
+// Convert only the final display, toward the exterior of each closed range.
+function rat(s){const [n,d=1n]=String(s).split("/");return [BigInt(n),BigInt(d)];}
+function format(value,upper=false){
+  const [n,d]=rat(value), k=n*1000n;
+  let ticks=k/d;
+  if(k%d!==0n && (upper?k>0n:k<0n)) ticks+=upper?1n:-1n;
+  const abs=ticks<0n?-ticks:ticks, part=String(abs%1000n).padStart(3,"0").replace(/0+$/,"");
+  return (ticks<0n?"−":"")+(abs/1000n).toLocaleString("en-US")+(part?"."+part:"");
+}
+function span(x){
+  const [lo,hi]=Array.isArray(x)?x:[x.lo,x.hi], a=format(lo), b=format(hi,true);
+  return a===b?a:a+" to "+b;
+}
+function metric(label,value,note){
+  const node=el($(".numbers"),"div");
+  el(node,"small",label);el(node,"strong",value);el(node,"p",note,"muted");
+}
+function period(id){return id.split("..").filter((x,i,a)=>!i||a[0]!==x).join(" – ");}
+function share(value){
+  if(!value) return "100% basis";
+  const [n,d]=rat(value);
+  return span([n*100n+"/"+d,n*100n+"/"+d])+"% attributable";
+}
+const basis=share(c.basis.share);
+document.title=$("#heading").textContent=c.site+" · "+c.through+" · "+cost;
+$("#scope").textContent="Barrick · "+basis+" · As of "+c.cutoff+" · Guidance published "+c.published;
+$("#question").textContent="What must "+remaining+" deliver?";
+$("#target").textContent="Full-year guidance calls for "+span(c.goal)+" "+prod+" of production and "+cost+" of "+span(c.target)+" "+unit+" sold.";
+metric("Production · "+prod,span(c.required),"Produced to date · "+c.printed.ytd_production+" "+prod);
+metric(cost+" · "+unit+" sold",span(c.required_rate),"Year to date · "+c.printed["ytd_"+cost.toLowerCase()]+" "+unit);
+metric(cost+" spend · USD million",span(c.spend),"Sales to date · "+span(c.sold)+" "+sales);
+if(c.gap){
+  $("#gap").hidden=false;
+  $("#gap").textContent="The minimum required production is at least "+format(c.gap.minimum)+" "+prod+
+    " above the highest comparable period in the supplied history ("+period(c.gap.period)+", "+span(c.gap.production)+" "+prod+").";
+}
+$("#sales").textContent="The calculation assumes "+span(c.scenario)+" "+sales+" sold in "+remaining+", repeating the prior year’s remaining sales. Production and sales are separate.";
+if(rat(c.spend[0])[0]<0n){
+  $("#negative").hidden=false;
+  $("#negative").textContent="Negative spend would require net credits. Ask the controller to reconcile sales, inventory movements and credits before relying on that part of the range.";
+}
+if(c.zero_spend){
+  const threshold=$("#threshold");
+  threshold.hidden=false;
+  el(threshold,"b","Zero remaining spend at the annual ceiling · "+span(c.zero_spend)+" "+sales+" sold. ");
+  threshold.append("Below this range, even the most favorable rounding requires net credits. Above it, the ceiling allows positive spend.");
+}
+$("#label").textContent="Try different "+remaining+" sales ("+sales+")";
+function update(){
+  const input=$("#volume"), result=$("#limit"), raw=input.value.trim();
+  const valid=/^[0-9]{1,12}(?:\.[0-9]{1,6})?$/.test(raw) && /[1-9]/.test(raw);
+  result.classList.toggle("invalid",!!raw&&!valid);input.setAttribute("aria-invalid",String(!!raw&&!valid));
+  const top="At the "+format(c.target[1],true)+" "+unit+" annual ceiling";
+  if(!raw){result.textContent=top+", the assumed sales leave "+span(c.cap)+" USD million of remaining spend.";return;}
+  if(!valid){result.textContent="Enter positive sales with up to 12 whole digits and 6 decimal places.";return;}
+  const [whole,fraction=""]=raw.split("."), s=BigInt(whole+fraction), t=10n**BigInt(fraction.length);
+  const [a,b]=rat(c.target[1]), limits=[], amounts=[];
+  for(const value of c.offsets){
+    const [n,d]=rat(value), total=a*s*d+n*t*b;
+    limits.push(total+"/"+(b*d*s));amounts.push(total+"/"+(b*d*t*BigInt(c.scale)));
+  }
+  const note=rat(amounts[1])[0]<0n?" Net credits required.":rat(amounts[0])[0]<0n?" Rounding affects whether credits are needed.":"";
+  result.textContent=top+" and "+raw+" "+sales+" sold, the remaining allowance is "+span(amounts)+
+    " USD million, equivalent to "+span(limits)+" "+unit+"."+note;
+}
+$("#volume").oninput=update;$("#reset").onclick=()=>{$("#volume").value="";update();$("#volume").focus();};update();
+const path=table("#path",["Cutoff","Annual target · "+prod,"Produced · "+prod,"Still needed · "+prod,"Annual "+cost+" · "+unit,"Required "+cost+" · "+unit]);
+for(const r of report.timeline){
+  if(r.missing) path([r.through,r.missing]);
+  else path([[r.through,r.cutoff],span(r.goal),[r.printed.ytd_production,"Bounds "+span(r.produced)],span(r.required),span(r.target),span(r.required_rate)]);
+}
+el($("#path"),"p","Ranges allow for printed rounding. Each remaining rate uses that quarter’s prior-year sales scenario. A rate uses total costs divided by total sales.","muted");
+const windows=$("#windows"), count=report.history.length, matches=report.history.filter(h=>h.match).length;
+const verdict={
+  within_supplied_history_under_sales_scenario:"At least one sequence fits production, cost and sales together.",
+  outside_supplied_history_under_sales_scenario:"No supplied sequence fits production, cost and sales together.",
+  necessary_arithmetic_condition_only:"Only the remaining requirements can be calculated.",
+  indeterminate:"The evidence leaves the joint comparison unresolved."
+};
+el(windows,"p",c.tier+" · "+verdict[c.verdict],"note");
+el(windows,"p",matches+(matches===1?" joint match":" joint matches")+" across "+count+" tested sequences of the same duration. "+
+  report.exclusions.length+" excluded. Sequences can overlap. The same season is marked for context only.");
+if(count){
+  const row=table("#windows",["Prior period","Production · "+prod,"Sales · "+sales,cost+" · "+unit,"Joint result"]);
+  for(const w of report.history){
+    const misses=[w.volume_ok===false?"production":"",w.cost_ok===false?"cost or sales":""].filter(Boolean);
+    const why=w.match?"Match":w.unknown.length||!misses.length?"Unresolved":"Outside · "+misses.join(" and ");
+    const note=w.match?"Full year would reach "+span([w.match[0],w.match[0]])+" "+prod+" at "+
+      span([w.match[1],w.match[1]])+" "+unit:w.unknown.join(" ");
+    row([[period(w.period),w.seasonal?"Same season":""],
+      span(w.production),span(w.sales),span(w.rate),[why,note]],!!w.match);
+  }
+}
+el(windows,"p","Individual ranges can overlap even when no single combination works. Historical comparisons cannot establish physical capacity.","muted");
+const tech=report.technical;
+el(windows,"p",tech.tier+" · Production only · "+(tech.reason?tech.reason.code+" · "+tech.reason.what:
+  tech.status.replaceAll("_"," ")+" · "+span(tech.maximum_production.interval)+" "+prod+" · "+tech.interpretation),"note");
+if(report.exclusions.length){
+  const omitted=el(windows,"details");el(omitted,"summary","Excluded sequences ("+report.exclusions.length+")");
+  for(const e of report.exclusions) el(omitted,"p",e.id+" · "+e.code+" · "+e.reason);
+}
+const results=table("#annual",["Year","Measure","First range","First annual result","Comparison"]);
+for(const r of report.prior){
+  const production=r.metric.startsWith("production_");
+  const result=r.side?(r.uncertain?"Rounding crosses a bound":r.boundary?"On a boundary":r.side):r.status.replaceAll("_"," ");
+  const owner=r.basis.split(";")[0];
+  results([r.year,[production?"Production · "+prod:cost+" · "+unit,owner.startsWith("attributable:")?share(owner.slice(13)):owner],
+    [r.guidance,r.issued],r.actual??"Unavailable",result]);
+}
+if(!report.prior.length) el($("#annual"),"p","No earlier registered annual ranges in these units at this cutoff.");
+const evidence=$("#evidence");
+el(evidence,"p",report.assumption);
+el(evidence,"p",report.availability+". Each bound is rounded outward to at most three decimal places. Original sales units are preserved in the sources.");
+el(evidence,"p","The allowance equals the annual cost ceiling times remaining sales, plus the difference between the ceiling and year-to-date rate times sales to date. Gold uses thousand ounces (koz), copper production uses thousand tonnes (kt) and copper sales use million pounds.");
+for(const text of report.warnings) el(evidence,"p",text);
+for(const row of report.timeline) if(row.digest) el(evidence,"code",row.through+" · "+row.cutoff+" · "+row.digest);
+el(evidence,"code","Track record · "+c.cutoff+" · "+report.track_digest);
+function source(label,at,sha,printed){
+  const line=el(evidence,"div");el(line,"b",label);
+  if(printed) el(line,"span"," · "+printed[0]+" "+printed[1].replace("usd_per_","USD/").replace("million_lb","million lb"));
+  el(line,"code",at);el(line,"code","SHA-256 "+sha);
+}
+for(const [at,sha,uses,printed] of report.sources) source(uses.join(" · "),at,sha,printed);
+for(const r of report.prior){
+  source(r.year+" · "+r.metric+" · issued "+r.issued,r.source,r.sha);
+  if(r.at) source(r.year+" · "+r.metric+" · first annual release",r.at,r.hash);
+}
+$("#print").onclick=()=>window.print();
+let opened=[];
+window.onbeforeprint=()=>{opened=[...document.querySelectorAll("details:not([open])")];for(const d of opened)d.open=true;};
+window.onafterprint=()=>{for(const d of opened)d.open=false;};
+</script>
+</html>

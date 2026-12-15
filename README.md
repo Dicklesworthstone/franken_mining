@@ -169,6 +169,23 @@ basis for each. Select **Totals to reconcile** to see how often a discrepancy ap
 went into the sum and the residual. Print a selected finding to take its evidence into a review meeting.
 The page records differences without deciding which figure to use.
 
+### What would a mine still have to deliver to meet guidance?
+
+**FACT (E587).** North Mara reported 68 thousand attributable ounces at midyear against
+FY2026 guidance of 200–230 thousand. With the [original Barrick releases](repro/barrick/README.md#review-a-sites-guidance-at-a-quarterly-cutoff)
+and `fmine` on PATH, compare the next release with what the earlier one required.
+
+```sh
+python3 -IB repro/barrick/guidance_review.py --site north-mara --metric aisc \
+  --through 2026Q3 --as-of 2026-11-09 --out north-mara.html
+```
+
+**INFERENCE (Q3 Mine Stats, YTD!C18, D18 and G18, MD&A p. 10).** At the upper annual cost
+target, try selling 55 and then 56 thousand ounces in Q4. The first volume requires net credits.
+The second allows positive spending. The review keeps the production requirement separate, shows
+which historical quarters satisfy both conditions and cites the source cells.
+This calculation gives the controller a specific sales assumption to check. It cannot predict a miss.
+
 ### Delivery status
 
 **FACT.** M0 public assurance remains open. The separate ultimate-pit gate records an exact match on

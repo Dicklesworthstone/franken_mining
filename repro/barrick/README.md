@@ -203,6 +203,46 @@ the original registry is still its exact prefix. Keep all transcription files ou
 Look for the page citations under `workbook_comparisons.rows[].basis_citations`. The original Claim keys
 remain unprinted. Historical `--through` runs deliberately skip local PDF evidence.
 
+### Review a site's guidance at a quarterly cutoff
+
+**DESIGN (bd-230t.5).** From the repository root use the registered Mine Stats workbooks and
+original guidance PDFs for the selected site. The checked-in transcription register names those
+documents. Keep the originals in the private corpus. Run with `fmine` on PATH, or specify its
+path with `--fmine`. An optional `--workspace` selects a separate registry and corpus.
+
+```sh
+python3 -IB repro/barrick/guidance_review.py --site north-mara --metric aisc \
+  --through 2026Q2 --as-of 2026-08-10 --out north-mara-h1.html
+python3 -IB repro/barrick/guidance_review.py --site lumwana --metric c1 \
+  --through 2026Q3 --as-of 2026-11-09 --out lumwana-q3.html
+```
+
+Open the new local file with JavaScript enabled. The reader runs `guidance completion` and
+`track-record --as-of` at the same cutoff. Earlier quarters use their own registered release dates.
+If the selected guidance postdates the quarter’s results, the review stops and gives the
+release date to use. This keeps later revisions out of the earlier decision.
+The annual table keeps the earliest registered guidance in matching units and only original
+annual outcomes. An absent original remains missing even if a later comparative prints a number.
+The default workbook set lacks the original FY2023 release. The next section shows how to add it.
+
+**DESIGN.** The cost ceiling uses the upper annual rate H, year-to-date sold volume Y,
+year-to-date unit cost R and a positive remaining sales volume S. The remaining cost allowance
+is H × S + (H − R) × Y. Use the same Y in both terms. For gold, divide the result by 1,000 to
+convert thousand USD to million USD. For copper, million pounds times USD per pound already
+gives million USD. When the full year-to-date rate range exceeds a positive H, the sales volume
+at zero remaining spend is (R − H) × Y / H. The reader compares both spending endpoints with
+the native calculation before writing the page. Entering a volume never changes the historical
+matches or the earlier guidance. Print to include the active assumption and source hashes.
+
+The available metrics are gold AISC or TCC and copper AISC or C1. Only a checked joint result
+counts as a match. Missing sequences, seasonal context and production-only technical evidence
+are shown separately. These retrospective comparisons establish neither historical registry
+completeness nor a probability of meeting guidance.
+
+With Bun, the web dependencies, Chrome and Poppler installed, run
+`bun web/tests/guidance-review.ts "$scratch/new-reviews"` with a fresh destination. It invokes
+the public commands, checks the release boundary, then opens and prints the reports offline.
+
 ### Replaying operating guidance against the original FY2023 outcomes
 
 DESIGN (bd-bi9f.13). Keep the M0 registry at 20 workbooks. The 2024 annual workbook gives a later
