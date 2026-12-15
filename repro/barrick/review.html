@@ -23,7 +23,7 @@ h2{font-size:clamp(26px,3vw,35px);letter-spacing:-.02em;margin:12px 0 4px}
 h3{font-size:16px;margin:18px 0 7px}
 small,.muted,footer{color:var(--muted)}
 .metrics,.filters,.layout,.pair{display:grid;gap:14px;grid-template-columns:repeat(2,minmax(0,1fr))}
-.metrics{grid-template-columns:repeat(4,1fr);padding-bottom:18px;border-bottom:1px solid var(--rule)}
+.metrics{grid-template-columns:repeat(5,1fr);padding-bottom:18px;border-bottom:1px solid var(--rule)}
 .metrics button{background:transparent;border:1px solid transparent;text-align:left;line-height:1.4;padding:4px 7px}
 .metrics button:hover,.metrics button[aria-pressed=true]{background:var(--pale);border-color:var(--rule)}
 .metrics strong{display:block;font-size:25px;font-weight:600}
@@ -73,6 +73,14 @@ summary{font-weight:600;padding:12px 0;color:var(--teal)}
 .evidence code{display:block}
 .operand{border-top:1px solid #e6ece8;padding:8px 0}
 .operand b{font-weight:600}
+.linked .note{margin:14px 0}
+.equation{display:grid;grid-template-columns:5em 1fr auto;gap:4px 12px;font-size:14px}
+.equation code{grid-column:1/-1;color:var(--muted)}
+.equation strong{color:var(--teal)}
+.equation .failed{color:var(--rust)}
+.option{margin-top:10px;border:1px solid var(--rule);border-radius:6px;padding:12px}
+.option .bounds{margin-bottom:0}
+.option code{display:block}
 footer{margin-top:20px;font-size:13px;overflow-wrap:anywhere}
 @media(max-width:760px){
   .layout{grid-template-columns:1fr;gap:12px}
@@ -82,6 +90,9 @@ footer{margin-top:20px;font-size:13px;overflow-wrap:anywhere}
   .filters button{min-height:43px;padding:6px 10px}
   .metrics button{padding:0}
   .metrics strong{font-size:21px}
+  .metrics button:last-child{grid-column:1/-1}
+  .equation{grid-template-columns:1fr auto}
+  .equation span{grid-column:1/-1;grid-row:2}
   #index{max-height:195px}
   #index button{padding:10px 15px}
   .reading{padding:12px}
@@ -97,7 +108,7 @@ footer{margin-top:20px;font-size:13px;overflow-wrap:anywhere}
   .filters,#searchHelp,aside,button,.metrics{display:none}
   .layout{display:block}
   article{border:0}
-  .reading,.operand,.evidence>div,.cost{break-inside:avoid}
+  .reading,.operand,.evidence>div,.cost,.option{break-inside:avoid}
   code{font-size:9pt}
 }
 </style>
@@ -131,12 +142,12 @@ footer{margin-top:20px;font-size:13px;overflow-wrap:anywhere}
 <script>
 "use strict";
 const $ = selector => document.querySelector(selector);
-const {summary:s, latest, sources, cases, region} = JSON.parse($("#workbooks").textContent);
+const {summary:s, latest, sources, cases, region, components, selected_component} = JSON.parse($("#workbooks").textContent);
 const names = {
   value:"Amount changed", iii:"Total differs from sum", token:"Symbol changed",
   registered_basis_correction:"Ownership conflict", region_map:"Regional boundary",
   iv:"Cost basis unresolved", ii:"Reconstructed rate", v:"Missing input",
-  glyph:"Symbol variant", display_refused:"Display unavailable"
+  glyph:"Symbol variant", display_refused:"Display unavailable", linked:"Linked discrepancies"
 };
 const notes = {
   value:"The same period appears with a different amount. Compare the two cited cells and ask what changed before using the later figure.",
@@ -159,8 +170,10 @@ const units = {usd_m:"USD million", usd_per_oz:"USD/oz", usd_per_t:"USD/t", g_pe
 const query = $("#query"), category = $("#category"), site = $("#site"), list = $("#index"), detail = $("#detail");
 const number = n => n.toLocaleString("en-US");
 const title = text => text.charAt(0).toUpperCase() + text.slice(1);
-const metric = c => metrics[c.line] || title(c.line.replace(/^site::?/,"").replaceAll(":", " · "));
-const period = c => c.period.slice(0,4) + " " + c.period.slice(4);
+const metric = c => c.category==="linked" ?
+  c.line+" · "+c.observations[0].vintage.slice(0,4)+" filings · "+(c.joint_only?"Joint only":"Individual checks fail") :
+  metrics[c.line] || title(c.line.replace(/^site::?/,"").replaceAll(":", " · "));
+const period = c => (c.period.slice(0,4) + " " + c.period.slice(4)).trim();
 const end = c => c.period.slice(0,4) + ({H1:"Q2","9M":"Q3",FY:"Q4"}[c.period.slice(4)]||c.period.slice(4));
 const unit = o => units[o.unit] || o.unit;
 function el(parent,tag,text,cls){
@@ -170,11 +183,13 @@ function el(parent,tag,text,cls){
   parent.append(child);
   return child;
 }
+function sharePercent(b){
+  const [n,d=1] = b.share.split("/");
+  return number(100*n/d) + "%";
+}
 function basis(b){
   if(b.kind==="consolidated100") return "100% basis";
-  if(!b.share) return "Share unprinted";
-  const [n,d=1] = b.share.split("/");
-  return number(100*n/d) + "% attributable";
+  return b.share?sharePercent(b)+" attributable":"Share unprinted";
 }
 function displayed(o){
   if(o.kind==="missing") return "Blank";
@@ -199,12 +214,18 @@ stat("value","Changed amounts");
 stat("token","Changed symbols");
 stat("iii","Totals to reconcile");
 stat("iv","Unresolved cost rates");
+stat("linked","Linked discrepancies");
 for(const key of groups) if(total(key)) category.add(new Option(names[key]+" ("+total(key)+")",key));
 for(const name of [...new Set(cases.map(c=>c.subject))].sort()) site.add(new Option(name,name));
 const info = $("#method .evidence");
 el(info,"p",number(s.aisc_targets)+" printed cost calculations include "+number(s.aisc_targets-s.aisc_first_registered)+
   " repeat appearances. Of "+number(s.aisc_comparisons)+" cost line comparisons, "+number(s.aisc_non_numeric_comparisons)+
-  " are nonnumeric. Findings cover changes in Mine Stats and exceptions in the cost tables. Unchanged pairs and unpublished calculations are omitted from this list.");
+  " are nonnumeric. Findings include Mine Stats changes and exceptions in the cost tables.");
+const linked = cases.filter(c=>c.category==="linked");
+const distinct = new Set(linked.map(c=>c.same_calculation[0])).size;
+el(info,"p",number(components)+" groups of Mine Stats cells were tested across ownership, period totals and site sheets. "+
+  linked.length+" cannot satisfy all their equations at once, covering "+distinct+" distinct calculations. "+
+  linked.filter(c=>c.joint_only).length+" groups pass every individual check. Current and comparative columns are tested separately.");
 const tally=s.one_cell_cos;
 el(info,"p","The separate cost-of-sales check covered "+tally.columns+" columns. "+tally.pass+" matched, "+
   tally.fail+" fell outside rounding and "+tally.refused+" could not use a single cost figure. Regional checks use member rates when the ownership adjustment requires it.");
@@ -242,6 +263,73 @@ function explainRate(o,vintages){
   }
   el(section,"p","These ranges test assumptions and do not establish a correction.","muted");
 }
+function showLinked(c,files){
+  const section=el(detail,"section",null,"linked");
+  const cells=new Map(c.observations.map(o=>[o.ref,o]));
+  for(const o of cells.values()) files.add(o.at.split(":")[0]);
+  const failed=c.checks.filter(x=>x.state==="iii");
+  const n=c.alternatives[0].length;
+  if(c.same_calculation.length>1){
+    const years=c.same_calculation.map(ref=>ref.slice(0,4));
+    el(section,"p","The "+years.join(" and ")+" filings repeat the same calculation. Count it once.","basis");
+  }
+  const labels={ownership:"Ownership",quarter_sum:"Quarter and cumulative totals",site_sheet:"Summary and site sheet"};
+  const note=el(section,"div",null,"note");
+  if(c.joint_only){
+    el(note,"b","All "+c.checks.length+" checks fit separately.");
+    el(note,"p","No single set of unrounded figures satisfies them together.");
+  }else{
+    el(note,"b",failed.length+" of "+c.checks.length+" checks fail individually.");
+    for(const [family,label] of Object.entries(labels)){
+      const periods=[...new Set(failed.filter(x=>x.family===family).map(period))];
+      if(periods.length) el(note,"p",label+" · "+periods.join(", "));
+    }
+  }
+  el(section,"h3","Which figures would be worth checking?");
+  el(section,"p","Each figure allows half a unit in its last printed digit. To satisfy every equation, at least "+
+    n+(n===1?" printed interval must":" printed intervals must")+" be set aside. Each option shows the ranges that would then fit.","basis");
+  c.alternatives.forEach((option,i)=>{
+    const block=el(section,"div",null,"option");
+    el(block,"b",c.alternatives.length===1?"Smallest set of cells to check":"Option "+(i+1)+" of "+c.alternatives.length);
+    const grid=el(block,"div",null,"bounds");
+    for(const choice of option){
+      const o=cells.get(choice.ref), box=el(grid,"div");
+      el(box,"small",period(o)+" · "+basis(o.basis));
+      el(box,"p","Printed "+o.shown+" "+unit(o));
+      const exact=choice.exact.join(", ");
+      el(box,"strong",(choice.bounds?range(choice.bounds):"["+exact+"]")+" "+unit(o));
+      el(box,"code","Exact ["+exact+"]");
+      el(box,"code",choice.ref);
+    }
+  });
+  el(section,"p","Ask for the unrounded source values and confirm the reporting basis. These ranges do not identify an erroneous cell. "+
+    "Bounds are rounded outward for display. Values within a set must still satisfy the equations together.","basis");
+  for(const [family,label] of Object.entries(labels)){
+    const checks=c.checks.filter(x=>x.family===family);
+    if(!checks.length) continue;
+    const group=family==="ownership"?section:el(section,"details");
+    el(group,group===section?"h3":"summary",label+" · "+unit(c)+" · "+checks.filter(x=>x.state==="iii").length+" failed");
+    for(const check of checks){
+      const [a,b,t]=check.cells.map(ref=>cells.get(ref));
+      const row=el(group,"div",null,"operand equation");
+      el(row,"b",period(check));
+      const expr=family==="ownership"?a.shown+" × "+sharePercent(b.basis)+" vs "+b.shown :
+        (family==="quarter_sum"?a.shown+" + "+b.shown+" vs "+t.shown:a.shown+" vs "+b.shown)+" · "+basis(a.basis);
+      el(row,"span",expr);
+      el(row,"strong",check.state==="iii"?"Fails":"Fits",check.state==="iii"?"failed":"");
+      el(row,"code",check.cells.join(" · "));
+      if(family==="ownership" && b.basis.source==="registry")
+        el(row,"code","Printed "+basis(b.printed)+" · applied "+basis(b.basis)+" · "+b.basis_evidence);
+    }
+  }
+  const evidence=el(section,"details");
+  el(evidence,"summary","Original cells and bases · "+cells.size);
+  for(const o of cells.values()){
+    const row=el(evidence,"div",null,"operand");
+    el(row,"b",period(o)+" · "+o.shown+" "+unit(o)+" · "+basis(o.basis));
+    el(row,"code",o.at);
+  }
+}
 function show(index){
   detail.replaceChildren();
   if(index<0){
@@ -254,7 +342,13 @@ function show(index){
   el(top,"button","Print finding").onclick=()=>window.print();
   el(detail,"h2",c.subject+" · "+period(c));
   el(detail,"p",metric(c),"muted");
-  const readings = el(detail,"div",null,"pair"), files = new Set();
+  const files = new Set();
+  if(c.category==="linked"){
+    showLinked(c,files);
+    showSources(files);
+    return;
+  }
+  const readings = el(detail,"div",null,"pair");
   function cite(parent,at){
     files.add(at.split(":")[0]); el(parent,"code",at.replace(":",":\n"));
   }
@@ -337,6 +431,9 @@ function show(index){
       cite(row,v.at);
     }
   }
+  showSources(files);
+}
+function showSources(files){
   const source = el(detail,"details");
   el(source,"summary","Source workbooks · SHA-256");
   const grid=el(source,"div",null,"evidence");
@@ -346,15 +443,16 @@ function show(index){
 }
 function filter(){
   for(const button of $(".metrics").children) button.setAttribute("aria-pressed",String(button.value===category.value));
-  const words=query.value.trim().toLowerCase().split(/\s+/);
+  const words=query.value.trim().toLowerCase().replace(/\b(\d{4})\s+(q[1-4]|h1|9m|fy)\b/g,"$1$2").split(/\s+/);
   list.replaceChildren();
   cases.forEach((c,i)=>{
     if((category.value && c.category!==category.value)||(site.value && c.subject!==site.value)) return;
     const haystack=[c.subject,c.period,metric(c),c.line,names[c.category],...c.observations.flatMap(o=>
-      [o.at,o.shown,o.vintage,...(o.inputs||[]).map(v=>v.at),
+      [o.at,o.shown,o.vintage,o.period,o.line,...(o.inputs||[]).map(v=>v.at),
         ...(o.cost_check?.rounded_once?.others||[]).flatMap(v=>[v.cost_at,v.rate_at])])].join(" ").toLowerCase();
     if(!words.every(w=>{
-      if(/^\d{4}(q[1-4]|h1|9m|fy)$/.test(w)) return c.period.toLowerCase()===w;
+      if(/^\d{4}(q[1-4]|h1|9m|fy)$/.test(w))
+        return c.period.toLowerCase()===w || c.observations.some(o=>o.period?.toLowerCase()===w);
       if(w.startsWith("vintage:")) return c.observations.some(o=>o.vintage.toLowerCase().startsWith(w.slice(8)));
       return haystack.includes(w);
     })) return;
@@ -373,5 +471,12 @@ let opened=[];
 window.onbeforeprint=()=>{opened=[...document.querySelectorAll("details:not([open])")];for(const d of opened)d.open=true;};
 window.onafterprint=()=>{for(const d of opened)d.open=false;};
 filter();
+if(selected_component){
+  const initial=cases.findIndex(c=>c.component===selected_component);
+  if(initial>=0){
+    show(initial);
+    list.scrollTop=list.children[initial].getBoundingClientRect().top-list.getBoundingClientRect().top;
+  }
+}
 </script>
 </html>

@@ -12,7 +12,7 @@ from pathlib import Path
 
 import barrick_guidance as guidance
 import hemlo_ownership as hemlo
-from mine_stats_census import Op
+from mine_stats_census import Op, analyse
 from mine_stats_extract3 import detail_metal
 from mine_stats_vintage_census import (
     ORE,
@@ -43,6 +43,7 @@ from mine_stats_vintage_census import (
     identity_history,
     independent_cells,
     locator,
+    mine_conflicts,
     rate_difference,
     receipt_pairs,
     regional_note,
@@ -1072,6 +1073,48 @@ class AiscArithmeticTest(unittest.TestCase):
 
 
 class MineStatsLedgerTest(unittest.TestCase):
+    def test_reprinted_joint_failure_keeps_both_choices_and_separate_sources(self):
+        # DESIGN. A share of 50% and a site print impose disjoint halves of the same rounding box.
+        files = {"2024Q1": "first", "2025Q1": "later"}
+        claims, items = {}, []
+        for vintage, file in files.items():
+            ops = []
+            for col, value, line in (("A", 5, "share"), ("B", 10, "project"), ("C", 6, "site")):
+                addr = "Sheet!" + col + ("1" if file == "first" else "2")
+                op = Op(vintage + ":" + addr, "num", Fraction(value), Fraction(1, 2), str(value))
+                ops.append(op)
+                basis = (dict(kind="consolidated100") if col == "B" else
+                         dict(kind="attributable", source="printed", share="1/2"))
+                claims[file + ":" + addr] = dict(
+                    value=dict(kind="number", displayed=str(value)), line=line, unit="koz", vintage=vintage,
+                    period="2024Q1", subject="Mine", scope=dict(kind="site"), occurrence=0, sha256=file,
+                    ownership_basis=basis, printed_basis=basis, basis_evidence=None)
+            a, b, s = ops
+            common = dict(anchor=a.loc, state="i", period="2024Q1", group="current" if file == "first" else "prior",
+                          field="prod", certificate=None)
+            items.extend([dict(common, family="ownership", cells=[b.loc, a.loc], _ops=[b, a], _s=Fraction(1, 2)),
+                          dict(common, family="site_sheet", cells=[a.loc, s.loc], _ops=[a, s])])
+        _, failures = analyse(items, with_values=True)
+        first, later = mine_conflicts(failures, items, files, claims)
+        self.assertTrue(first["joint_only"])
+        self.assertEqual(first["same_calculation"], ["2024Q1:Sheet!A1", "2025Q1:Sheet!A2"])
+        self.assertEqual(first["same_calculation"], later["same_calculation"])
+        self.assertTrue(all(o["sha256"] == "later" for o in later["observations"]))
+        self.assertEqual(first["alternatives"], [
+            [dict(ref="2024Q1:Sheet!B1", exact=["11", "11"], bounds=["11.000", "11.000"])],
+            [dict(ref="2024Q1:Sheet!C1", exact=["19/4", "21/4"], bounds=["4.750", "5.250"])]])
+        key = "later:Sheet!A2"
+        for change in (dict(occurrence=1), dict(scope=dict(kind="region")), dict(line="other")):
+            changed = {**claims, key: {**claims[key], **change}}
+            self.assertTrue(all(len(c["same_calculation"]) == 1 for c in mine_conflicts(failures, items, files, changed)))
+        for change in (dict(period="2025Q1"), dict(unit="kt"), dict(vintage="2024Q1"),
+                       dict(value=dict(kind="number", displayed="5.0")), dict(subject="Other"),
+                       dict(ownership_basis=dict(kind="attributable", share="3/4"))):
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                mine_conflicts(failures, items, files, {**claims, key: {**claims[key], **change}})
+        with self.assertRaises(KeyError):
+            mine_conflicts(failures, items, files, {k: v for k, v in claims.items() if k != key})
+
     def test_joint_failure_needs_both_minimum_corrections_and_their_exact_bounds(self):
         # A = B/2 permits A up to 5.25, A = S needs at least 5.5. Each alone fits A = 5 ± 0.5.
         a, b, s = [Op(k, "num", Fraction(v), Fraction(1, 2)) for k, v in (("A", 5), ("B", 10), ("S", 6))]

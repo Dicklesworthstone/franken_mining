@@ -316,6 +316,75 @@ def check_mine_components(ledger, identities):
                 or actual["corrections"] != corrections):
             raise ValueError(f"incorrect joint evidence for {expected['component']}")
     print(f"mine_stats_components={len(components)} infeasible={len(failures)} joint_only={joint_only}")
+    return failures
+
+
+def mine_conflicts(failures, identities, files, claims):
+    """DESIGN (bd-504e). Keep the independent solver's alternatives intact, including joint-only failures."""
+    groups = defaultdict(list)
+    for row in identities:
+        if row.get("component") and row["family"] in ("ownership", "quarter_sum", "site_sheet"):
+            groups[row["component"]].append(row)
+    cases, equivalent = [], defaultdict(list)
+    for failure in failures:
+        members = groups[failure["component"]]
+        readings, checks = {}, []
+        for row in sorted(members, key=mine.sort_key):
+            for op in row["_ops"]:
+                vintage, addr = op.loc.split(":", 1)
+                at = files[vintage] + ":" + addr
+                claim = claims[at]
+                value = claim["value"]
+                if (claim["vintage"] != vintage or value["kind"] != "number"
+                        or value["displayed"] != op.text
+                        or site_box(op.text, claim["unit"]) != (op.value - op.half, op.value + op.half)):
+                    raise ValueError(f"joint check disagrees with the cited display at {at}")
+                readings[op.loc] = dict(ref=op.loc, at=at, vintage=vintage, shown=op.text,
+                                        period=claim["period"], unit=claim["unit"], line=claim["line"],
+                                        basis=claim["ownership_basis"], printed=claim["printed_basis"],
+                                        basis_evidence=claim["basis_evidence"], sha256=claim["sha256"])
+            if row["family"] == "ownership":
+                basis = readings[row["anchor"]]["basis"]
+                if basis["kind"] != "attributable" or Fraction(basis["share"]) != row["_s"]:
+                    raise ValueError(f"joint check disagrees with the ownership basis at {row['anchor']}")
+            checks.append(dict(family=row["family"], state=row["state"], cells=row["cells"],
+                               period=row["period"].replace(" ", "")))
+        scope = {(claims[o["at"]]["subject"], o["period"][:4], o["unit"]) for o in readings.values()}
+        if len(scope) != 1 or sorted(readings) != failure["cells"]:
+            raise ValueError(f"inconsistent source set for {failure['component']}")
+        subject, year, unit = scope.pop()
+        alternatives = []
+        for cells, implied in zip(failure["corrections"], failure["implied"], strict=True):
+            option = []
+            for ref in cells:
+                lo, hi = implied[ref]
+                # An unbounded endpoint carries no finite decimal approximation.
+                bounds = None if "unbounded" in (lo, hi) else outward(Fraction(lo), Fraction(hi))
+                option.append(dict(ref=ref, exact=[lo, hi], bounds=bounds))
+            alternatives.append(option)
+        # Compare the checked equations, including the order of their operands. Two identical
+        # displays in different roles are not interchangeable. Never equate ambiguous cell keys.
+        keys = {}
+        for ref, reading in readings.items():
+            claim = claims[reading["at"]]
+            fields = [claim[k] for k in ("subject", "period", "line", "occurrence", "unit", "scope",
+                                         "ownership_basis", "printed_basis", "basis_evidence")]
+            keys[ref] = json.dumps([*fields, reading["shown"]], sort_keys=True)
+        if len(set(keys.values())) == len(keys):
+            signature = tuple(sorted((x["family"], x["period"], x["state"], tuple(keys[r] for r in x["cells"]))
+                                     for x in checks))
+            equivalent[signature].append(failure["component"])
+        lines = {o["line"] for o in readings.values()}
+        line = ("Gold production" if "summary:au_prod_100_koz" in lines else
+                "Copper production" if "summary:cu_prod_100_kt" in lines else "Mine Stats")
+        cases.append(dict(category="linked", subject=subject, period=year, line=line,
+                          component=failure["component"], joint_only=failure["joint_only"], unit=unit,
+                          observations=[readings[k] for k in failure["cells"]], checks=checks,
+                          alternatives=alternatives))
+    matches = {ref: sorted(group) for group in equivalent.values() for ref in group if len(group) > 1}
+    for case in cases:
+        case["same_calculation"] = matches.get(case["component"], [case["component"]])
+    return cases
 
 
 def check_mine_exceptions(ledger, identities):
@@ -1813,7 +1882,7 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
         result["aisc_first_registered"] = len(histories)
     print(f"visible_aisc_tables={tables} identity_targets={len(targets)}")
     check_mine_identities(payload["mine_stats_ledger"], identities, files)
-    check_mine_components(payload["mine_stats_ledger"], identities)
+    failures = check_mine_components(payload["mine_stats_ledger"], identities)
     check_mine_exceptions(payload["mine_stats_ledger"], identities)
     actual = receipt_pairs(ledger, sources, claims)
     missing = expected.keys() - actual.keys()
@@ -1848,15 +1917,37 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
         print(f"{name}={count}")
     print(f"token_changes={sum(reason == 'token' for _, _, reason, _ in expected.values())}")
     print(f"glyph_changes={sum(glyph for _, _, _, glyph in expected.values())}")
+    if review and not registered:
+        raise ValueError("an offline review requires registered originals")
+    if review or (registered and cell in cells):
+        linked = mine_conflicts(failures, identities, files, claims)
     if review:
-        if not registered:
-            raise ValueError("an offline review requires registered originals")
         cases = review_cases(claims, expected, histories, instances, by_cell, cost_checks)
+        cases.extend(linked)
         result["review"] = dict(cases=cases, latest=through, region=region,
+                                components=payload["mine_stats_ledger"]["components"],
                                 sources={r["file"]: r["sha256"] for r in payload["sources"]})
     if cell is not None:
+        if registered and cell in cells:
+            # A member of a failed system need not fail an individual test or be in a minimum set.
+            ref = claims[cell]["vintage"] + ":" + cell.split(":", 1)[1]
+            related = []
+            for row in identities:
+                if ref not in row["cells"]:
+                    continue
+                anchor_quarter, address = row["anchor"].split(":", 1)
+                file = files[anchor_quarter]
+                related.append(dict(family=row["family"], state=row["state"], reason=row["reason"],
+                                    anchor=file + ":" + address, sha256=sources[file][0]))
+            conflict = next((c for c in linked if any(o["at"] == cell for o in c["observations"])), None)
+            result["target"] = dict(cells[cell][0], at=cell, value=claims[cell]["value"],
+                                    evidence=claims[cell]["evidence"], knowledge=claims[cell]["knowledge"],
+                                    identities=related, linked_conflict=conflict)
+            if review and conflict:
+                result["review"]["selected_component"] = conflict["component"]
+            return result
         if cell not in keys:
-            raise ValueError(f"no visible AISC line at {cell}")
+            raise ValueError(f"no registered Mine Stats or visible AISC line at {cell}")
         item = next((i for i in payload["instances"] if i["at"] == cell), None)
         first = next((a for a, b in reprints if b == cell), cell)
         appearances = [first] + [b for a, b in reprints if a == first]

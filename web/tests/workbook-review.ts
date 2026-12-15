@@ -31,7 +31,70 @@ try {
       return printed.stdout.toString().replace(/\s+/g, "");
     };
     const count = await index.count();
-    assert.equal(count, q3 ? 138 : 120);
+    const report = JSON.parse(await page.locator("#workbooks").textContent() ?? "{}");
+    if (report.selected_component) {
+      const active = report.cases.find((c: { component?: string }) => c.component === report.selected_component);
+      assert.ok(active);
+      assert.equal(await page.locator('#index button[aria-current="true"]').count(), 1);
+      assert.ok((await detail.innerText()).includes(active.subject));
+      assert.ok((await detail.textContent() ?? "").includes(active.observations[0].at));
+    }
+    const linked = q3 ? 29 : 27;
+    assert.equal(count, (q3 ? 138 : 120) + linked);
+    assert.match(await page.locator("#method").textContent() ?? "", q3 ?
+      /2,289 groups.*24 distinct calculations/ : /2,091 groups.*22 distinct calculations/);
+    await page.click(".metrics button[value=linked]");
+    assert.equal(await index.count(), linked);
+    await page.fill("#query", "Phoenix 2026Q2 QTD!B8");
+    await index.click();
+    const phoenix = await detail.innerText();
+    for (const text of ["36 × 61.5% vs 23", "44 × 61.5% vs 26", "80 × 61.5% vs 49",
+      "36.585–38.212 koz", "41.463–43.090 koz", "1700/41", "5300/123"]) assert.ok(phoenix.includes(text), text);
+    assert.equal(await detail.locator(".equation .failed").count(), 2);
+    assert.equal(await detail.locator(".equation").count(), q3 ? 14 : 8);
+    const minePrint = await printSelection();
+    for (const text of ["QTD!B8", "YTD!C8", "Minestats1!H31", "Barrick_Q2_2026_Mine_Stats.xlsx",
+      "cf0d3f4fea9c96f967c138d0aca549f4ff4f4a233bd2c5946c4035bf96c3df8e"]) assert.ok(minePrint.includes(text), text);
+    assert.equal(minePrint.includes("Barrick_Q3_2026_Mine_Stats.xlsx"), q3);
+    assert.equal(await detail.locator("details[open]").count(), 0);
+    // E113–E114. At s = 123/200, Q3 adds a Carlin floor of 835.5 - 274.5 - 172.5/s
+    // and Turquoise Ridge bounds of 251.5/s - 131.5 and 409.5 - 80.5/s.
+    for (const [term, ref, early, later, failures] of [
+      ["Carlin 2026Q1", "2026Q1:QTD!B5", "[11500/41, 282]", "[11501/41, 282]", 2],
+      ["Turquoise Ridge 2026 H1", "2026Q2:YTD!B7", "[34100/123, 34300/123]", "[68251/246, 68537/246]", q3 ? 3 : 2],
+    ] as const) {
+      await page.fill("#query", term);
+      await index.click();
+      const option = await detail.locator(".option").innerText();
+      assert.ok(option.includes(ref) && option.includes(q3 ? later : early), option);
+      assert.equal(await detail.locator(".equation .failed").count(), failures);
+    }
+    await page.fill("#query", "Turquoise Ridge 2026 9M");
+    assert.equal(await index.count(), q3 ? 1 : 0);
+    if (q3) {
+      assert.match(await detail.innerText(), /Quarter and cumulative totals · 2026 H1, 2026 9M/);
+      assert.match(await detail.textContent() ?? "", /281 \+ 131 vs 409/);
+    }
+    await page.fill("#query", "Nevada 2024Q4");
+    assert.equal(await index.count(), 2);
+    for (const [year, ref] of [[2024, "QTD!B10"], [2025, "QTD!I9"]] as const) {
+      await page.fill("#query", "Nevada 2024Q4 vintage:" + year);
+      await index.click();
+      assert.match(await detail.innerText(), /2024 and 2025 filings repeat.*[\s\S]*All 20 checks fit separately/);
+      assert.equal(await detail.locator(".option").count(), 4);
+      assert.equal(await detail.locator(".option strong").count(), 8);
+      assert.match(await detail.innerText(), /625\.727–626\.289 koz/);
+      assert.ok((await detail.innerText()).includes(ref));
+    }
+    await page.fill("#query", "Porgera 2024Q2 vintage:2024");
+    await index.click();
+    assert.match(await detail.innerText(), /47\.5% attributable · applied 24\.5% attributable · W1-DR-01/);
+    await page.fill("#query", "Jabal Sayid 2026Q2");
+    await index.click();
+    assert.match(await detail.innerText(), /11\.000–13\.000 kt/);
+    assert.doesNotMatch(await detail.innerText(), /koz/);
+    await page.click("#reset");
+    assert.equal(await index.count(), count);
     // E474. Both releases must remain accessible, even with the same observation period.
     await page.fill("#query", "Total Gold 2024Q1 AISC");
     assert.equal(await index.count(), 1);

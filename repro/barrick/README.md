@@ -150,8 +150,39 @@ hashes. Keep that output separately if you want to check the page bytes later. A
 - Filter for **Ownership conflict** to compare the printed and registered Porgera shares. **Regional
   boundary** shows the E461 filing note. Neither comparison generates a numeric change.
 - **Print finding** includes the selected evidence, workbook hashes and coverage limits. The review
-  covers Mine Stats changes and cost-table exceptions. It omits unchanged pairs and unpublished
-  calculations. It supplies no independent human confirmation or external-use clearance.
+  covers Mine Stats changes, groups of incompatible Mine Stats figures and cost-table exceptions.
+  It supplies no independent human confirmation or external-use clearance.
+
+#### Trace a production discrepancy across quarters
+
+**DESIGN (bd-504e).** Select **Linked discrepancies** or open the group containing a particular cell.
+Use the same cutoff as the saved assurance report. The page keeps every finding available.
+
+```sh
+python3 -IB repro/barrick/check_assurance.py "$review/assurance.json" --through 2026Q3 \
+  --cell 'Barrick_Q2_2026_Mine_Stats.xlsx:QTD!B8' --review "$review/phoenix.html"
+```
+
+The JSON target lists each identity using the cell. When a group of ownership, cumulative and
+site-sheet checks fails, `linked_conflict` includes the source workbooks, hashes, individual checks
+and every smallest set of printed bounds that could be set aside to make the equations fit. Each
+range is conditional on keeping the other bounds and all equations. A null group conveys no verdict
+on other checks, including regional subtotals.
+
+- **INFERENCE.** Search **Phoenix 2026Q2**. Compare the Q1 and Q2 Mine Stats workbooks at
+  `QTD!B8:C8` with `YTD!B8:C8` in the Q2 workbook. Both quarterly ownership checks fail under
+  whole-koz rounding at the printed share. The half-year ownership check fits. Ask for unrounded
+  project and attributable output by quarter and the sequence of ownership and rounding operations.
+- **INFERENCE (E113–E114).** Compare **Carlin 2026Q1** and **Turquoise Ridge 2026H1** in reviews
+  through Q2 and through Q3. The Q3 workbook adds quarterly and nine-month constraints. For
+  Turquoise Ridge, the lower bound on the Q2 workbook's `YTD!B7` rises because Q3 `YTD!C7` sets a
+  floor on nine-month attributable production and Q3 `QTD!B7` limits third-quarter project output.
+  Use the earlier review to see what could have been inferred at the time.
+- **INFERENCE.** Search **Nevada 2024Q4**. Every individual check fits, yet the combined equations
+  cannot all hold. Compare the original 2024 columns with the 2025 comparatives. A repeated
+  calculation keeps both sets of citations. Matching requires the same periods, roles, displayed
+  inputs, units, scope and bases even when the cells move. The arithmetic cannot decide which
+  reported figure to change or establish the legal ownership terms.
 
 From the repository root, with the web dependencies, Chrome and Poppler installed, exercise a Q2 or
 Q3 export offline with `bun web/tests/workbook-review.ts "$review/review.html"`. The test reads the
