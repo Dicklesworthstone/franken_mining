@@ -9,7 +9,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { chromium, type Page } from "playwright-core";
-import { pairs } from "./review";
+import { originals } from "./originals";
 
 const base = new URL(process.argv[2] ?? "http://localhost:8787").origin;
 const userAgent = "OpenAI File Downloader, XaiImageApiFetch/1.0";
@@ -27,35 +27,6 @@ const watch = (page: Page) => {
   return page;
 };
 const overflow = (page: Page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
-
-// Optional, local-only check of the originals outside the public build.
-async function originals(page: Page) {
-  assert(["localhost", "127.0.0.1"].includes(new URL(page.url()).hostname) || page.url().startsWith("file:"));
-  const raw = resolve(import.meta.dir, "../../corpus_of_input_docs/downloaded");
-  for (const [i, { book, filing }] of pairs().entries()) {
-    const row = page.locator(".pairs details").nth(i);
-    const input = row.locator("input");
-    const xlsx = resolve(raw, "mine_stats", book.file);
-    const htm = resolve(raw, "partners", filing.file);
-    await row.locator("summary").click();
-    await input.setInputFiles([htm, xlsx]);
-    await row.locator("output").filter({ hasText: /Both hashes verified.* = 0 koz/ }).waitFor({ timeout: 5000 });
-    if (i === 0) {
-      await input.setInputFiles([xlsx]);
-      await row.locator("output").filter({ hasText: "two original files" }).waitFor({ timeout: 5000 });
-      const bytes = readFileSync(xlsx);
-      bytes[0] = bytes[0]! ^ 1;
-      await input.setInputFiles([
-        { name: book.file, mimeType: "application/octet-stream", buffer: bytes },
-        { name: filing.file, mimeType: "text/html", buffer: readFileSync(htm) },
-      ]);
-      await row.locator("output").filter({ hasText: "SHA-256 differs" }).waitFor({ timeout: 5000 });
-      await input.setInputFiles([xlsx, xlsx]);
-      await row.locator("output").filter({ hasText: "File size differs" }).waitFor({ timeout: 5000 });
-    }
-    await row.locator("summary").click();
-  }
-}
 
 try {
   const page = watch(await browser.newPage({ userAgent, baseURL: base, viewport: { width: 1440, height: 900 } }));

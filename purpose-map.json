@@ -1,0 +1,95 @@
+{
+  "purpose": "Mine teams and reviewers can reproduce reported numbers, trace decisions to the evidence available at the time, and challenge them independently.",
+  "sources": ["README.md and docs/cli/WORKED_EXAMPLES.md", "Plan §§21.6, 30, 33 and registries/verbs.toml", "2026-12-15 workflow review, scope unconfirmed"],
+  "flows": [
+    {
+      "id": "F1", "priority": "critical", "name": "Reproduce a published Barrick number and replay its citations",
+      "door": "fmine assure public --issuer barrick, then assure replay",
+      "real_inputs": "Registered Mine Stats and AISC workbooks and independent cell census",
+      "effects": "Read cited values and ownership basis back from the report. Refuse a changed source.",
+      "tests": [{"id": "xtask::cli_public_contract::tests::test_cli_assure_public_barrick_real_files", "not_real": ["The corpus contract exercises the library interface. Run tests/e2e/m0_public.sh on the nominated executable as well."]}],
+      "gap": "Need the complete workbook run and two independent faults on one versioned binary."
+    },
+    {
+      "id": "F2", "priority": "critical", "name": "Compare Kibali production in the two partners’ original filings offline",
+      "door": "Open the downloaded mine-review.html and choose the two originals for each period",
+      "real_inputs": "Seven pairs of Barrick workbooks and AngloGold Ashanti filings, including the shifted row",
+      "effects": "Read the difference at matched interests and see a refusal replace a prior success for changed bytes.",
+      "tests": [
+        {"id": "src/review.test.ts::seven same-period filing pairs exclude the annual report and keep the Q3 row move", "not_real": ["Only the registry and generated markup are inspected."]},
+        {
+          "id": "tests/offline.test.ts::offline Kibali review checks seven original pairs and rejects substitutions",
+          "read_on": "2026-12-15",
+          "proof": {"breaks": ["kibali-row", "kibali-digest"], "caught": ["kibali-row", "kibali-digest"], "report": "web/tests/offline.sabotage.json"}
+        }
+      ],
+      "gap": "Public comparisons at published precision only. The offline file gate does not test the network download."
+    },
+    {
+      "id": "F3", "priority": "critical", "name": "Reconcile monthly metal and carry settlement changes into closing stock",
+      "door": "fmine plant met-import with an isolated CAS",
+      "real_inputs": "Monthly balances, sampler logs, assay certificates, settlement statements and consecutive stock closes",
+      "effects": "Read the unresolved metal, late results, invoice delta and inventory value from a replayed report.",
+      "tests": [{"id": "xtask::plant_met_import::shipment_settlements_reconcile_each_source_row_on_exact_dry_copper", "not_real": ["In-process CLI with synthetic source records."]}],
+      "gap": "Known-answer histories alone cannot establish performance at a mine."
+    },
+    {
+      "id": "F4", "priority": "critical", "name": "Register a forecast before resolution and score it against the later release",
+      "door": "fmine forecast journal and xtask forecast-record-score",
+      "real_inputs": "Frozen rules, timestamped cohort and original release with matched site and period",
+      "effects": "Read the immutable registration and score. Reject hindsight and report missing outcomes.",
+      "tests": [{"id": "fmine-cli::forecast_journal::binary_v2_registration_and_freeze_survive_restart_with_exact_upper_times", "not_real": ["Local test binary with synthetic forecasts and a clock bound."]}],
+      "gap": "The pending original outcomes cannot be replaced by hypothetical scores."
+    },
+    {
+      "id": "F5", "priority": "important", "name": "Check a hypothetical outcome against the published forecast offline",
+      "door": "Change the site and outcome in the downloaded review and print it",
+      "real_inputs": "Frozen Q1 2027 forecast intervals, site selections and hypothetical production in koz",
+      "effects": "See interval membership and the exact score for the selected site. Invalid input clears both screen and print.",
+      "tests": [
+        {"id": "src/review.test.ts::interval scores keep zeros, both boundaries and six decimal places", "not_real": ["Calls score directly without the downloaded review."]},
+        {
+          "id": "tests/offline.test.ts::offline forecast follows the selected mine and clears invalid print results",
+          "read_on": "2026-12-15",
+          "proof": {"breaks": ["forecast-bound", "forecast-print"], "caught": ["forecast-bound", "forecast-print"], "report": "web/tests/offline.sabotage.json"}
+        }
+      ],
+      "gap": "Hypothetical scores do not resolve the registered cohort."
+    },
+    {
+      "id": "F6", "priority": "important", "name": "Decide whether to investigate a reference assay",
+      "door": "fmine drill qaqc", "real_inputs": "Certified reference values, assay results and declared uncertainty bases",
+      "effects": "Read each observation, bias and conflicting assessments in the operator report.",
+      "tests": [{"id": "fmine-cli::drill_qaqc::native_command_keeps_all_observations_sd_bases_and_bias_beside_canmet", "not_real": ["Cargo test binary only."]}],
+      "gap": "Need two fault detections against the distributed command."
+    },
+    {
+      "id": "F7", "priority": "important", "name": "Compare feasible production schedules under precedence and capacity limits",
+      "door": "fmine plan schedule", "real_inputs": "Block precedences, period limits, costs and production assumptions",
+      "effects": "Check reported blocks and period totals against constraints and an independent objective.",
+      "tests": [{"id": "fmine-cli::plan_schedule_bz::cli_plan_schedule_solver_bz_emits_convergence_trace_and_verifiable_plancert", "not_real": ["Calls the scheduler in process."]}],
+      "gap": "Need a release run with perturbed feasibility and objective."
+    },
+    {
+      "id": "F8", "priority": "critical", "name": "Record and recall the basis for a capital decision",
+      "door": "fmine decide investment, decide journal and recall", "real_inputs": "Production alternatives, shared price scenarios and dated investment assumptions",
+      "effects": "Recover the original economics and evidence after later changes without authorizing execution.",
+      "tests": [{"id": "xtask::decision_journal::capital_choice_replays_exact_card_in_a_deep_workspace", "not_real": ["Replay of a test card only."]}],
+      "gap": "No verified two-break round trip from investment through recall."
+    },
+    {
+      "id": "F9", "priority": "critical", "name": "Verify an exported evidence package away from the service",
+      "door": "fmine-verify", "real_inputs": "Exported certificate, ledger segment and referenced content",
+      "effects": "Read verification results and reject altered contents and a missing dependency.",
+      "tests": [{"id": "fmine-verify::tamper_exit_8::test_fmine_verify_cert_roundtrip_and_tamper_exits_8", "not_real": ["Cargo test verifier and certificate fixture."]}],
+      "gap": "Need independent runs on delivered producer and verifier builds."
+    },
+    {
+      "id": "F10", "priority": "critical", "name": "Read only the evidence the caller is entitled to see",
+      "door": "fmine-mcp and fmined", "real_inputs": "Two identities with different grants and the same evidence request",
+      "effects": "Check permitted evidence, refusal for restricted evidence and the absence of restricted values in responses.",
+      "tests": [{"id": "fmine-verify::bd_onu6_readonly_agent_slice::onu6_e2e::test_bd_onu6_pilot_readonly_agent_slice_end_to_end", "not_real": ["The local readonly slice alone does not exercise two deployed principals."]}],
+      "gap": "Need shipped services with separate principals and confirmed fault detection."
+    }
+  ]
+}

@@ -131,6 +131,11 @@ class OperatingGuidanceTest(unittest.TestCase):
             first = row["first_published"]
             self.assertTrue(first["explicit_proxy"])
             self.assertEqual(len(first["required_quarters"]), 10)
+            self.assertIsNotNone(
+                first["paired_report"],
+                f"North Mara FY2024 needs a replay built with --include-prices. "
+                f"Reason {first.get('unsplit_reason')}, missing {first.get('missing')}",
+            )
             scores = first["paired_report"]["scores"]
             self.assertEqual(scores["gate"]["witness_quarters"], ["2024Q1", "2026Q1"])
             left, right = scores["gate"]["bounds"]
