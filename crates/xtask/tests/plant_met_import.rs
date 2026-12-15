@@ -814,6 +814,7 @@ fn robot_docs_and_verb_catalog_advertise_plant_met_import() {
     assert!(out.contains("\"plant_met_import\":{"));
     assert!(out.contains("NET_INVOICE_USD"));
     assert!(out.contains("--concentrate-stock"));
+    assert!(out.contains("--next-stock <toml> <settled-csv>"));
 }
 
 #[test]
@@ -1246,8 +1247,19 @@ mod custody {
 
     const BOOK: &str = include_str!("../../../tests/plant/concentrate_close.toml");
     const SETTLED: &str = include_str!("../../../tests/plant/shipment_settled.csv");
+    const MARCH: &str = include_str!("../../../tests/plant/concentrate_march.toml");
+    const LOT: &str = include_str!("../../../tests/plant/shipment_march.csv");
 
     fn run(book: &str, settled: &str, markdown: bool) -> (u8, String) {
+        series(book, settled, &[], markdown)
+    }
+
+    fn series(
+        book: &str,
+        settled: &str,
+        following: &[(&str, &str)],
+        markdown: bool,
+    ) -> (u8, String) {
         let tmp = TempDir::new("custody");
         let cas = tmp.path().join("cas");
         let input = tmp.write("store.toml", book);
@@ -1266,6 +1278,23 @@ mod custody {
             "--concentrate-stock",
             input.to_str().unwrap(),
         ];
+        let later = following
+            .iter()
+            .enumerate()
+            .map(|(i, (book, csv))| {
+                (
+                    tmp.write(&format!("stock-{i}.toml"), book),
+                    tmp.write(&format!("settled-{i}.csv"), csv),
+                )
+            })
+            .collect::<Vec<_>>();
+        for (path, csv) in &later {
+            args.extend([
+                "--next-stock",
+                path.to_str().unwrap(),
+                csv.to_str().unwrap(),
+            ]);
+        }
         if markdown {
             args.extend(["--format", "markdown"]);
         } else {
@@ -1426,7 +1455,10 @@ contained_kg = "11000"
     }
 
     fn refused(book: &str, settled: &str, code: &str) {
-        let (exit, out) = run(book, settled, false);
+        check_refusal(run(book, settled, false), code);
+    }
+
+    fn check_refusal((exit, out): (u8, String), code: &str) {
         assert_ne!(exit, 0, "expected {code}");
         let json = parse(out.as_bytes()).unwrap();
         assert_eq!(json.get("payload"), Some(&Json::Null));
@@ -1435,6 +1467,249 @@ contained_kg = "11000"
             format!("FMINE-REF-{code}"),
             "{out}"
         );
+    }
+
+    #[test]
+    fn late_settlement_changes_next_issue_and_carry_without_rewriting_either_close() {
+        let later = [(MARCH, LOT)];
+        let (exit, out) = series(BOOK, SETTLED, &later, false);
+        assert_eq!(exit, 0, "{out}");
+        let json = parse(out.as_bytes()).unwrap();
+        let data = json.get("payload").unwrap();
+        let feb = data.get("concentrate_stock").unwrap();
+        let alone = payload(BOOK, SETTLED);
+        let single = alone.get("concentrate_stock").unwrap();
+        assert!(single.get("settlement_sensitivity").is_none());
+        for key in [
+            "physical_claim",
+            "cost_claim",
+            "closing",
+            "issues",
+            "count_minus_expected",
+        ] {
+            assert_eq!(feb.get(key), single.get(key), "{key}");
+        }
+        assert_eq!(
+            data.get("shipment_restatement"),
+            alone.get("shipment_restatement")
+        );
+        assert_eq!(
+            data.get("shipment_settlements")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .len(),
+            2
+        );
+        let replay = feb.get("settlement_sensitivity").unwrap();
+        // 980 dry t consumed at $1300/t before the second receipt.
+        assert_eq!(field(replay, "issued_cost_usd"), "1274000");
+        assert_eq!(field(replay, "issued_delta_usd"), "-26000");
+        mass(replay, "closing", "1220", "146");
+        assert_eq!(field(replay, "closing_cost_usd"), "1406000");
+        assert_eq!(field(replay, "closing_delta_usd"), "26000");
+        let periods = data.get("following_periods").unwrap().as_array().unwrap();
+        assert_eq!(periods.len(), 1);
+        let mar = periods[0].get("concentrate_stock").unwrap();
+        assert_eq!(
+            field(mar, "shipment_sha256"),
+            sha256(LOT.as_bytes()).to_hex()
+        );
+        assert_eq!(
+            field(mar, "worksheet_sha256"),
+            sha256(MARCH.as_bytes()).to_hex()
+        );
+        assert_eq!(field(mar, "status"), "review");
+        assert!(field(mar, "next_check").contains("prior dispatch"));
+        mass(mar, "opening", "1200", "151");
+        assert_eq!(field(mar, "opening_cost_usd"), "1380000");
+        assert_eq!(field(mar, "issued_cost_usd"), "701500");
+        let close = mar.get("closing").unwrap();
+        mass(close, "book", "1590", "181");
+        assert_eq!(field(close, "book_cost_usd"), "1678500");
+        mass(mar, "count_minus_expected", "20", "-5");
+        let replay = mar.get("settlement_sensitivity").unwrap();
+        mass(replay, "opening", "1220", "146");
+        assert_eq!(field(replay, "opening_cost_usd"), "1406000");
+        assert_eq!(field(replay, "opening_delta_usd"), "26000");
+        mass(replay, "issued", "610", "61");
+        // March issued half the replayed opening dry tonnes before the receipt.
+        assert_eq!(field(replay, "issued_cost_usd"), "703000");
+        assert_eq!(field(replay, "issued_delta_usd"), "1500");
+        mass(replay, "closing", "1610", "176");
+        assert_eq!(field(replay, "closing_cost_usd"), "1703000");
+        assert_eq!(field(replay, "closing_delta_usd"), "24500");
+        mass(replay, "count_minus_replay", "0", "0");
+        let before = replay
+            .get("before_prior_settlement")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(before.len(), 1);
+        assert_eq!(field(&before[0], "issue"), "Lot-M");
+        assert_eq!(field(&before[0], "prior_lot"), "Lot-A");
+        assert_eq!(
+            before[0].get("available_ns").unwrap().u64(),
+            Some(1742256000000000000)
+        );
+        let result = series(BOOK, SETTLED, &later, true);
+        assert_eq!(result.0, 0, "{}", result.1);
+        assert_eq!(result, series(BOOK, SETTLED, &later, true));
+        assert!(result.1.contains("1,703,000 | 24,500"));
+        assert!(
+            result
+                .1
+                .contains("before the changed settlement for **Lot-A**")
+        );
+        assert!(result.1.contains("2025-03-18"));
+    }
+
+    #[test]
+    fn matching_the_book_does_not_erase_a_contrary_replay() {
+        let counted = MARCH
+            .replace("1610\"", "1590\"")
+            .replace("176000\"", "181000\"");
+        let (exit, out) = series(BOOK, SETTLED, &[(&counted, LOT)], false);
+        assert_eq!(exit, 0, "{out}");
+        let json = parse(out.as_bytes()).unwrap();
+        let mar = json
+            .get("payload")
+            .unwrap()
+            .get("following_periods")
+            .unwrap()
+            .as_array()
+            .unwrap()[0]
+            .get("concentrate_stock")
+            .unwrap();
+        assert_eq!(field(mar, "status"), "review");
+        assert!(field(mar, "next_check").contains("count agrees with the book"));
+        mass(mar, "count_minus_expected", "0", "0");
+        let replay = mar.get("settlement_sensitivity").unwrap();
+        mass(replay, "count_minus_replay", "-20", "5");
+        assert_eq!(field(replay, "closing_cost_usd"), "1703000");
+    }
+
+    #[test]
+    fn three_closes_keep_the_fractional_pool_and_respect_availability_at_dispatch() {
+        // DESIGN. January books the same movements as February at $1,800/t.
+        // Its settlement arrives exactly at February dispatch.
+        let jan_lot = SETTLED
+            .replace("Lot-A", "Lot-J")
+            .replace("1739491200", "1736812800")
+            .replace("1739577600", "1736899200")
+            .replace("1742256000", "1739491200");
+        let jan = BOOK
+            .replace("2025-02", "2025-01")
+            .replace("Count-0228", "Count-0131")
+            .replace("Lot-A", "Lot-J")
+            .replace("1738368000", "1735689600")
+            .replace("1740787200", "1738368000")
+            .replace("1739145600", "1736467200")
+            .replace("1739491200", "1736812800")
+            .replace("1740700800", "1738022400")
+            .replace("1742342400", "1739664000")
+            .replace("150\"", "165\"")
+            .replace("300000\"", "449000\"")
+            .replace("1680000\"", "2480000\"")
+            .replace("146000\"", "295000\"")
+            .replace(
+                &sha256(SETTLED.as_bytes()).to_hex(),
+                &sha256(jan_lot.as_bytes()).to_hex(),
+            );
+        let (exit, out) = series(&jan, &jan_lot, &[(BOOK, SETTLED), (MARCH, LOT)], false);
+        assert_eq!(exit, 0, "{out}");
+        let json = parse(out.as_bytes()).unwrap();
+        let later = json
+            .get("payload")
+            .unwrap()
+            .get("following_periods")
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(later.len(), 2);
+        let replay = |i: usize| {
+            later[i]
+                .get("concentrate_stock")
+                .unwrap()
+                .get("settlement_sensitivity")
+                .unwrap()
+        };
+        assert!(
+            replay(0)
+                .get("before_prior_settlement")
+                .unwrap()
+                .as_array()
+                .unwrap()
+                .is_empty()
+        );
+        // (1,716,000 + 400,000) × 640/1620 + 600,000. March consumes 610/1240.
+        assert_eq!(field(replay(0), "closing_cost_usd"), "116312000/81");
+        assert_eq!(field(replay(1), "opening_cost_usd"), "116312000/81");
+        assert_eq!(field(replay(1), "issued_cost_usd"), "57218000/81");
+        mass(replay(1), "closing", "1630", "171");
+    }
+
+    #[test]
+    fn roll_forward_refuses_broken_links_and_unsupported_intermediate_balances() {
+        for tail in [
+            &["--next-stock", "m.toml", "m.csv"][..],
+            &["--concentrate-stock", "f.toml", "--next-stock", "m.toml"],
+            &[
+                "--concentrate-stock",
+                "f.toml",
+                "--next-stock",
+                "m.toml",
+                "--strip-personal",
+            ],
+        ] {
+            let mut args = vec![
+                "plant",
+                "met-import",
+                "--cas",
+                "cas",
+                "--balance",
+                "b.csv",
+                "--shipment",
+                "s.csv",
+            ];
+            args.extend(tail);
+            assert_eq!(run_cli(&args).0, 2);
+        }
+        let run_next = |march: &str, csv: &str| series(BOOK, SETTLED, &[(march, csv)], false);
+        for (from, to, code) in [
+            ("North Basin", "South Basin", "102"),
+            ("Filter shed", "Another shed", "102"),
+            ("Count-0331", "Count-0228", "102"),
+            ("1200\"", "1220\"", "101"),
+            ("135\"", "136\"", "101"),
+            ("151000\"", "146000\"", "101"),
+            ("1380000\"", "1380000.0001\"", "101"),
+            ("64480692", "74480692", "505"),
+            ("1743811200000000000", "1743551999999999999", "110"),
+        ] {
+            assert!(MARCH.contains(from));
+            check_refusal(run_next(&MARCH.replace(from, to), LOT), code);
+        }
+        check_refusal(run_next(BOOK, SETTLED), "102");
+        check_refusal(
+            series(BOOK, SETTLED, &[(MARCH, LOT), (MARCH, LOT)], false),
+            "102",
+        );
+        let late = BOOK.replace("1742342400000000000", "1743811200000000001");
+        check_refusal(series(&late, SETTLED, &[(MARCH, LOT)], false), "110");
+        for (from, to, code) in [
+            ("Lot-M", "Lot-A", "102"),
+            ("625,2.4,610", "625,2.4,609", "101"),
+            ("625,2.4,610", "1300,0,1300", "109"),
+            ("10,10,,10", "25,25,,25", "109"),
+        ] {
+            let lot = LOT.replace(from, to);
+            let worksheet = MARCH.replace(from, to).replace(
+                &sha256(LOT.as_bytes()).to_hex(),
+                &sha256(lot.as_bytes()).to_hex(),
+            );
+            check_refusal(run_next(&worksheet, &lot), code);
+        }
     }
 
     #[test]

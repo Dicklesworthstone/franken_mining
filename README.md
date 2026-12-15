@@ -100,6 +100,36 @@ The issued cost stays at $1,300,000, using the $1,300 per dry tonne in the book 
 The later receipt cannot change that cost. The $2,500 invoice difference and the four tonnes
 of copper under review inside the plant remain separate questions.
 
+### Why does March still have a stock difference?
+
+**FACT (synthetic example).** [March’s dispatch](tests/plant/shipment_march.csv) agrees with its
+settlement down to the tonne. The [March count](tests/plant/concentrate_march.toml) still shows
+20 more dry tonnes and 5 fewer tonnes of copper than the book. Lot M left on March 1. Lot A’s
+final weight and assay became available on March 18.
+
+```sh
+fmine plant met-import --cas runs/roll-check \
+  --balance tests/plant/composite_balance.csv \
+  --sampler tests/plant/composite_sampler.csv \
+  --assay tests/plant/composite_assay.csv \
+  --shipment tests/plant/shipment_settled.csv \
+  --concentrate-stock tests/plant/concentrate_close.toml \
+  --next-stock tests/plant/concentrate_march.toml tests/plant/shipment_march.csv --format markdown
+```
+
+**INFERENCE.** Replaying final quantities at dispatch explains both counts. The $26,000
+left in February stock splits between the cost of March’s shipment and the remaining stock.
+
+| Moving-average cost | Book | Replay | Replay less book |
+|---|---:|---:|---:|
+| February closing stock | $1,380,000 | $1,406,000 | +$26,000 |
+| March dispatch | $701,500 | $703,000 | +$1,500 |
+| March closing stock | $1,678,500 | $1,703,000 | +$24,500 |
+
+Check February’s adjustment history before investigating March handling losses. The replay
+uses later evidence, leaves the original books intact and makes no claim about profit.
+Repeat `--next-stock` with each subsequent worksheet and settled shipment CSV.
+
 ### Delivery status
 
 **FACT.** M0 public assurance remains open. The separate ultimate-pit gate records an exact match on

@@ -71,6 +71,13 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   Missing links or invalid support refuse the request. Any signed difference prompts review,
   including offsetting differences. Costs stay on book quantities. This assumes a common site
   and complete input population. It authenticates neither custody nor the count.
+  Repeat `--next-stock <toml> <settled-csv>` in period order using the same balance CSV and
+  contiguous, exactly matching books. Each pair adds one `following_periods` entry with its own
+  `concentrate_stock` and `shipment_restatement`. Provisional matching covers the first CSV only.
+  The shipment list and counts include every settled CSV. Each linked period includes a separate
+  `settlement_sensitivity` with replay minus book costs, count minus replay quantities and
+  dispatches preceding final evidence for earlier adjustments. A broken link refuses the whole
+  comparison. See `tests/plant/concentrate_march.toml` and `tests/plant/shipment_march.csv`.
 
 - DESIGN (bd-bud6, NS-10). To check stockpile evidence, append one `[[stockpile]]` followed by
   `[[reading]]` rows to the stock worksheet or to a production v2 worksheet with

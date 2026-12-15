@@ -13,6 +13,8 @@ use fmine_plant::import::{MetBalanceMonth, Species, StreamRole, evaluate_month_p
 use fmine_units::{Currency, ExactQty, Money};
 use std::collections::BTreeMap;
 
+pub mod carry;
+
 const KG_PER_T: ExactQty = ExactQty::from_integer(1000);
 
 /// A separate dry inventory determination at the end of the period. The review

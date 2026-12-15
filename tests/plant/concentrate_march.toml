@@ -1,0 +1,47 @@
+# DESIGN. Synthetic March continuation. The first shipment precedes February settlement.
+schema = "fmine.stock-value.v1"
+site = "North Basin synthetic"
+element = "Cu"
+currency = "USD"
+ownership = "project_total"
+start_ns = 1740787200000000000
+end_ns = 1743465600000000000
+
+[[opening]]
+id = "Filter shed"
+class = "concentrate"
+dry_t = "1200"
+water_t = "135"
+contained_kg = "151000"
+opening_usd = "1380000"
+
+[[movement]]
+id = "Lot-M"
+route = "issue"
+from = "Filter shed"
+to = "Smelter"
+at_ns = 1740787200000000000
+dry_t = "610"
+water_t = "15"
+contained_kg = "61000"
+
+[[movement]]
+id = "Receipt-03"
+route = "receipt"
+from = "plant:2025-03"
+to = "Filter shed"
+at_ns = 1743379200000000000
+dry_t = "1000"
+water_t = "125"
+contained_kg = "91000"
+receipt_usd = "1000000"
+
+[[custody]]
+period = "2025-03"
+balance_sha256 = "8c77d4a92f4d7c0d12e9e40c36b4d5a7f0ab819fe16d8840d7396dded3ae8840"
+shipment_sha256 = "64480692cbdbb41d6f717cc952babb655558ac804a0d7d47eb63af47c4ba7757"
+count_id = "Count-0331"
+count_at_ns = 1743465600000000000
+count_dry_t = "1610"
+count_cu_kg = "176000"
+review_ns = 1743811200000000000

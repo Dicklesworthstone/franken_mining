@@ -30,7 +30,7 @@ use super::{actions, quoted};
 use crate::{Envelope, journal_arguments, worksheet_input};
 
 pub const VERB: &str = "plant met-import";
-pub const USAGE: &str = "plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv> [--provisional-shipment <csv>] [--concentrate-stock <toml>]] [--feed-tag <csv>] [--strip-personal]";
+pub const USAGE: &str = "plant met-import --cas <dir> --balance <csv> [--sampler <csv>] [--assay <csv>] [--shipment <csv> [--provisional-shipment <csv>] [--concentrate-stock <toml> [--next-stock <toml> <settled-csv>]...]] [--feed-tag <csv>] [--strip-personal]";
 pub const ROBOT_DOCS_JSON: &str = fmine_plant::import::ROBOT_DOCS_JSON;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -42,6 +42,7 @@ pub struct Args {
     pub shipment: Option<PathBuf>,
     pub provisional_shipment: Option<PathBuf>,
     pub concentrate_stock: Option<PathBuf>,
+    pub next_stock: Vec<(PathBuf, PathBuf)>,
     pub feed_tag: Option<PathBuf>,
     pub strip_personal: bool,
 }
@@ -55,7 +56,34 @@ fn take_opt(opts: &mut BTreeMap<String, String>, key: &str) -> Result<Option<Pat
 }
 
 pub(super) fn parse(args: &[String]) -> Result<Args, String> {
-    let (mut opts, words) = journal_arguments(args, &["--strip-personal"])?;
+    // Keep each later worksheet adjacent to its own settlement export.
+    let mut next_stock = Vec::new();
+    let mut single = Vec::new();
+    let mut tokens = args.iter();
+    while let Some(token) = tokens.next() {
+        if token == "--next-stock" {
+            let mut path = || {
+                tokens
+                    .next()
+                    .filter(|p| !p.trim().is_empty() && !p.starts_with("--"))
+                    .map(PathBuf::from)
+                    .ok_or(USAGE)
+            };
+            next_stock.push((path()?, path()?));
+        } else {
+            single.push(token.clone());
+            if token.starts_with("--") && token != "--strip-personal" {
+                single.push(
+                    tokens
+                        .next()
+                        .filter(|v| !v.starts_with("--"))
+                        .ok_or(USAGE)?
+                        .clone(),
+                );
+            }
+        }
+    }
+    let (mut opts, words) = journal_arguments(&single, &["--strip-personal"])?;
     if words != ["plant", "met-import"] {
         return Err(USAGE.into());
     }
@@ -66,7 +94,9 @@ pub(super) fn parse(args: &[String]) -> Result<Args, String> {
     let shipment = take_opt(&mut opts, "--shipment")?;
     let provisional_shipment = take_opt(&mut opts, "--provisional-shipment")?;
     let concentrate_stock = take_opt(&mut opts, "--concentrate-stock")?;
-    if (provisional_shipment.is_some() || concentrate_stock.is_some()) && shipment.is_none() {
+    if (!next_stock.is_empty() && concentrate_stock.is_none())
+        || ((provisional_shipment.is_some() || concentrate_stock.is_some()) && shipment.is_none())
+    {
         return Err(USAGE.into());
     }
     let feed_tag = take_opt(&mut opts, "--feed-tag")?;
@@ -82,6 +112,7 @@ pub(super) fn parse(args: &[String]) -> Result<Args, String> {
         shipment,
         provisional_shipment,
         concentrate_stock,
+        next_stock,
         feed_tag,
         strip_personal,
     })
@@ -589,7 +620,6 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
         if let Some(p) = &args.shipment {
             let f = import_one(&cas, root, p, RecoveryLedFamily::Shipment, policy)?;
             shipments = reconcile_shipments(&f)?;
-            counts[3] = shipments.rows_json.len();
             let prior = args
                 .provisional_shipment
                 .as_deref()
@@ -598,12 +628,38 @@ pub(super) fn execute(args: &Args, root: &Path) -> Envelope {
             let (json, md) = restatement::report(prior.as_ref(), &f)?;
             restatement_json = json;
             shipments.markdown.push_str(&md);
+            let mut chain = (!args.next_stock.is_empty()).then(Default::default);
             if let Some(path) = &args.concentrate_stock {
-                let (json, md) = custody::report(&root.join(path), &months, &files[0], &f)?;
+                let (json, md) =
+                    custody::report(&root.join(path), &months, &files[0], &f, chain.as_mut())?;
                 custody_field = format!(",\"concentrate_stock\":{json}");
                 shipments.markdown.push_str(&md);
             }
             files.push(f);
+            let mut following = Vec::new();
+            for (path, csv) in &args.next_stock {
+                let file = import_one(&cas, root, csv, RecoveryLedFamily::Shipment, policy)?;
+                let later = reconcile_shipments(&file)?;
+                let (invoice, invoice_md) = restatement::report(None, &file)?;
+                let (json, md) =
+                    custody::report(&root.join(path), &months, &files[0], &file, chain.as_mut())?;
+                following.push(format!(
+                    r#"{{"concentrate_stock":{json},"shipment_restatement":{invoice}}}"#
+                ));
+                shipments.rows_json.extend(later.rows_json);
+                shipments.markdown.push_str(&later.markdown);
+                shipments.markdown.push_str(&invoice_md);
+                shipments.markdown.push_str(&md);
+                files.push(file);
+            }
+            if !following.is_empty() {
+                let _ = write!(
+                    custody_field,
+                    ",\"following_periods\":[{}]",
+                    following.join(",")
+                );
+            }
+            counts[3] = shipments.rows_json.len();
         }
         if let Some(p) = &args.feed_tag {
             let f = import_one(&cas, root, p, RecoveryLedFamily::FeedTag, policy)?;

@@ -25,6 +25,15 @@ Differences are external minus book in dry tonnes and tonnes of contained Cu. Th
 residual is count − opening − plant output + settled shipments. A zero residual can coexist
 with offsetting differences. Opening inventory prevents inferring production-batch lineage.
 
+DESIGN (bd-7ehc). `custody::carry::RollForward` links adjacent reviews of the same account and
+site. Each book opens at the exact previous dry, water, Cu and USD close. Review instants cannot
+move backwards. Count and lot IDs cannot recur. In a separate retrospective sensitivity, substitute
+settled dry mass and Cu at issue, hold water and receipts fixed and carry the exact moving-average
+pool across periods. Reject physically impossible intermediate stock. The opening cost difference
+equals the sum of issued and closing differences. Each issue before a changed prior settlement
+names the latest outstanding availability. The count never feeds the pool. This comparison gives
+neither a journal entry nor an estimate of what a dispatcher knew.
+
 DESIGN (bd-7ehc). `composites::Evidence` compares a monthly statement with its declared
 full-period composite assays on the same project dry tonnes. The cut is the latest availability
 of the three required statement rows. Only unique, visible, same-stream and same-window samples

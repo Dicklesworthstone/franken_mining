@@ -10,13 +10,18 @@ use crate::{
     worksheet_input::{markdown_cell as md, read},
 };
 use fmine_acctpack::{
-    custody::{Check, Count, Mass, review},
+    custody::{
+        Check, Count, Mass,
+        carry::{RollForward, Sensitivity},
+        review,
+    },
     stockpile::Fields,
 };
 use fmine_core::Digest32;
 use std::fmt::Write as _;
 
 const LIMIT: &str = "Retrospective comparison on declared whole lots, 100% project basis. Costs follow booked dry tonnes in posting order. No cost is assigned to a discrepancy. A common store does not identify which production batch supplied a shipment.";
+const REPLAY_LIMIT: &str = "Retrospective sensitivity only. Replay final dry tonnes and Cu at dispatch, keeping receipts, water and receipt costs fixed. Carry the replay balance forward without posting it. Counts remain independent. Final weights and assays may have arrived after dispatch.";
 
 fn mass(m: Mass) -> String {
     format!(
@@ -53,11 +58,70 @@ fn line(out: &mut String, label: &str, check: &Check) -> String {
     )
 }
 
+fn sensitivity(out: &mut String, s: &Sensitivity) -> String {
+    let _ = writeln!(
+        out,
+        "\n### If final weights and assays had applied at dispatch\n\n{REPLAY_LIMIT}\n\n| Replay | Dry t | Cu t | Cost USD | Change from book USD |\n|---|---:|---:|---:|---:|\n| Opening | {} | {} | {} | {} |\n| Issued | {} | {} | {} | {} |\n| Closing | {} | {} | {} | {} |\n\nCount minus replay close **{} dry t and {} t Cu**.",
+        display(s.opening.dry_t),
+        display(s.opening.cu_t),
+        display(s.opening_usd),
+        display(s.opening_delta_usd),
+        display(s.issued.dry_t),
+        display(s.issued.cu_t),
+        display(s.issued_usd),
+        display(s.issued_delta_usd),
+        display(s.closing.dry_t),
+        display(s.closing.cu_t),
+        display(s.closing_usd),
+        display(s.closing_delta_usd),
+        display(s.count_minus_replay.dry_t),
+        display(s.count_minus_replay.cu_t)
+    );
+    let mut timing = Vec::new();
+    for t in &s.before_prior_settlement {
+        let _ = writeln!(
+            out,
+            "\n**{}** shipped on {}, before the changed settlement for **{}** became available on {}.",
+            md(&t.issue),
+            stock_value::utc_time(t.issued_ns),
+            md(&t.prior_lot),
+            stock_value::utc_time(t.available_ns)
+        );
+        timing.push(format!(
+            r#"{{"issue":{},"issued_ns":{},"prior_lot":{},"available_ns":{}}}"#,
+            quoted(&t.issue),
+            t.issued_ns,
+            quoted(&t.prior_lot),
+            t.available_ns
+        ));
+    }
+    format!(
+        concat!(
+            r#","settlement_sensitivity":{{"opening":{},"opening_cost_usd":"{}","opening_delta_usd":"{}","issued":{},"issued_cost_usd":"{}","#,
+            r#""issued_delta_usd":"{}","closing":{},"closing_cost_usd":"{}","closing_delta_usd":"{}","#,
+            r#""count_minus_replay":{},"before_prior_settlement":[{}],"limits":{}}}"#
+        ),
+        mass(s.opening),
+        fmt_exact(s.opening_usd),
+        fmt_exact(s.opening_delta_usd),
+        mass(s.issued),
+        fmt_exact(s.issued_usd),
+        fmt_exact(s.issued_delta_usd),
+        mass(s.closing),
+        fmt_exact(s.closing_usd),
+        fmt_exact(s.closing_delta_usd),
+        mass(s.count_minus_replay),
+        timing.join(","),
+        quoted(REPLAY_LIMIT)
+    )
+}
+
 pub(super) fn report(
     path: &Path,
     months: &[MetBalanceMonth],
     balance: &RecoveryLedImportFile,
     settled: &RecoveryLedImportFile,
+    chain: Option<&mut RollForward>,
 ) -> Result<(String, String), Refusal> {
     let (text, mut anchor) = read(path, "concentrate stock worksheet", 1024 * 1024)?;
     let sha = Digest32(anchor.artifact_sha256).to_hex();
@@ -93,7 +157,17 @@ pub(super) fn report(
             )
         })?;
     let rows = restatement::observations(settled)?;
-    let r = review(&book.stock, &book.terms, month, &rows, &count)?;
+    let (r, replay) = if let Some(chain) = chain {
+        let (advanced, review, replay) =
+            std::mem::take(chain).append(&book.stock, &book.terms, month, &rows, &count)?;
+        *chain = advanced;
+        (review, Some(replay))
+    } else {
+        (
+            review(&book.stock, &book.terms, month, &rows, &count)?,
+            None,
+        )
+    };
     let stock = &r.physical.value;
     let account = stock.accounts.keys().next().ok_or_else(|| {
         Refusal::new(RefusalCode::NotObservable202, "missing concentrate account")
@@ -108,10 +182,29 @@ pub(super) fn report(
             "review",
             "Check each flagged issue against the final weight and assay. Verify whether settlement adjustments belong in the stock book.",
         )
+    } else if r.closing.differs()
+        && replay.as_ref().is_some_and(|s| {
+            s.count_minus_replay.dry_t.num() == 0 && s.count_minus_replay.cu_t.num() == 0
+        })
+    {
+        (
+            "review",
+            "The count agrees with the settlement replay. Check prior dispatch adjustments carried into the opening balance.",
+        )
     } else if r.closing.differs() {
         (
             "review",
             "Check the closing count and look for missing or misdated movements.",
+        )
+    } else if replay.as_ref().is_some_and(|s| {
+        s.count_minus_replay.dry_t.num() != 0
+            || s.count_minus_replay.cu_t.num() != 0
+            || s.issued_delta_usd.num() != 0
+            || s.closing_delta_usd.num() != 0
+    }) {
+        (
+            "review",
+            "The count agrees with the book. Check whether earlier settlements should change any inventory quantities or costs.",
         )
     } else {
         (
@@ -151,13 +244,17 @@ pub(super) fn report(
         stock_value::utc_time(count.review_ns),
         sha
     );
+    let extra = replay
+        .as_ref()
+        .map(|s| sensitivity(&mut out, s))
+        .unwrap_or_default();
     let json = format!(
         concat!(
             r#"{{"status":"{}","next_check":{},"site":{},"account":{},"period":{},"ownership":"project_total","#,
             r#""start_ns":{},"end_ns":{},"review_ns":{},"count_id":{},"worksheet_sha256":"{}","#,
             r#""balance_sha256":"{}","shipment_sha256":"{}","physical_claim":"{}","cost_claim":"{}","#,
             r#""opening":{},"opening_cost_usd":"{}","receipts":{},"issues":[{}],"issued_cost_usd":"{}","#,
-            r#""closing":{},"count_minus_expected":{},"limits":{}}}"#
+            r#""closing":{},"count_minus_expected":{},"limits":{}{}}}"#
         ),
         status,
         quoted(action),
@@ -180,7 +277,8 @@ pub(super) fn report(
         fmt_exact(r.issued_usd),
         closing,
         mass(r.residual),
-        quoted(LIMIT)
+        quoted(LIMIT),
+        extra
     );
     Ok((json, out))
 }
