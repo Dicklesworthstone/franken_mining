@@ -263,6 +263,11 @@ for current reuse; an unpinned replay establishes only internal consistency of t
 
 ## 4. Invariants
 ### Reader, journal and OMF invariants
+- DESIGN (bd-xzvb.1). `source::kibali::quarter` checks both publication dates before reading bytes,
+  verifies whole-file pins, and checks the QTD and 6-K period, metric, unit and ownership cells. Only
+  the prefix through the named operating table is parsed. The 2025Q1 adapter recognizes the exact empty
+  page-header spacer in tables 1, 3 and 6. Selected tables are unchanged. Citations bind the entire file.
+  These automated readings supply no human transcription, historical availability proof or issuer endorsement.
 - `IoError`, `HtmlTable`, `extract_html_tables`
 - `HtmlDocument::{from_bytes, artifact_path, bytes, sha256, tables, make_anchor}`;
   `HtmlSourceTable::{table_index, rows, columns, cells, cell, split_accounting_number}`;

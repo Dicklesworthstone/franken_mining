@@ -243,6 +243,26 @@ uv run --with openpyxl==3.1.5 python3 -IB repro/barrick/test_jv_review.py \
   "$scratch/through-q3.json" "$original" --quarters -v
 ```
 
+### Compare Kibali directly in the terminal
+
+**DESIGN (bd-xzvb.1, bd-xzvb.3).** For one quarter from 2025Q1 through 2026Q3, put the original
+Barrick Mine Stats workbook and AngloGold Ashanti operating statistics 6-K at their registered paths.
+From the repository root, run either command with a build containing the quarterly reader.
+
+```sh
+fmine mirror --asset kibali --period 2026Q3 --metric production --as-of 2026-12-15 --format markdown
+fmine mirror --asset kibali --period 2026Q3 --metric sold --as-of 2026-12-15 --json
+```
+
+The production comparison asks whether one project total could round to all three prints. Sales
+use just the two attributable prints. Each issuer reports 45% of the project. The remaining 10%
+belongs to SOKIMO (E560). Each whole-koz print allows half a koz on either side before division by
+its interest. A conflict identifies incompatible assertions without choosing a correct reporter.
+
+The publication cutoff uses the dates and evidence labels in today's registry, including inferred
+workbook dates. These automated checks are JV-sensitive and carry no human review credit. To use
+the separate transcription route, specify both issuers and both documents explicitly.
+
 ### Review a site's guidance at a quarterly cutoff
 
 **DESIGN (bd-230t.5).** From the repository root use the registered Mine Stats workbooks and

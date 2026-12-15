@@ -1,4 +1,4 @@
-//! DESIGN (BD-346): source-bound production, sales and capex mirrors for explicitly selected reporters.
+//! DESIGN (BD-346): source-bound production, sales and capex mirrors for registered reporters.
 //! The agreed perimeter and separately cited equity share are inputs, never inferred from partner names.
 //! Determinism: Exact (canonical source ordering and checked rational rounding/ownership arithmetic).
 
@@ -55,11 +55,7 @@ impl MetricSelection {
     fn kinds(self) -> Vec<MirrorMetric> {
         match self {
             Self::Single(kind) => vec![kind],
-            Self::Capex => vec![
-                MirrorMetric::Capex(CapexScope::Sustaining),
-                MirrorMetric::Capex(CapexScope::Project),
-                MirrorMetric::Capex(CapexScope::Total),
-            ],
+            Self::Capex => CapexScope::ALL.map(MirrorMetric::Capex).into(),
             Self::Cost(_) => Vec::new(),
         }
     }
@@ -99,14 +95,6 @@ fn metric_name(kind: MirrorMetric) -> &'static str {
     }
 }
 
-fn unit(kind: MirrorMetric) -> &'static str {
-    match kind {
-        MirrorMetric::Capex(_) => "USD_m",
-        MirrorMetric::ProductionKoz | MirrorMetric::SoldKoz => "koz",
-        MirrorMetric::CopperProductionKt | MirrorMetric::CopperSoldKt => "kt",
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Selection {
     pub asset: String,
@@ -119,6 +107,7 @@ pub struct Selection {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Command {
     Public(Selection),
+    Kibali(Period, String, MirrorMetric),
     Synthetic,
     SyntheticMetric(MirrorMetric),
     SyntheticCapex,
@@ -167,71 +156,18 @@ fn check_registered_pair_boundary(selection: &Selection) -> Result<Option<Resolv
     let Ok(asset_id) = RegisteredAssetId::parse(&selection.asset) else {
         return Ok(None);
     };
+    let year = selection.period.year;
+    let resolve = |kind| resolve_registered_pair(asset_id, PublicPeriod { year, kind });
     let resolved = match (selection.period.first_month, selection.period.last_month) {
-        (1, 12) => resolve_registered_pair(
-            asset_id,
-            PublicPeriod {
-                year: selection.period.year,
-                kind: PublicPeriodKind::FullYear,
-            },
-        )?,
-        (1, 3) => resolve_registered_pair(
-            asset_id,
-            PublicPeriod {
-                year: selection.period.year,
-                kind: PublicPeriodKind::Quarter(1),
-            },
-        )?,
-        (4, 6) => resolve_registered_pair(
-            asset_id,
-            PublicPeriod {
-                year: selection.period.year,
-                kind: PublicPeriodKind::Quarter(2),
-            },
-        )?,
-        (7, 9) => resolve_registered_pair(
-            asset_id,
-            PublicPeriod {
-                year: selection.period.year,
-                kind: PublicPeriodKind::Quarter(3),
-            },
-        )?,
-        (10, 12) => resolve_registered_pair(
-            asset_id,
-            PublicPeriod {
-                year: selection.period.year,
-                kind: PublicPeriodKind::Quarter(4),
-            },
-        )?,
-        (1, 6) => resolve_registered_pair(
-            asset_id,
-            PublicPeriod {
-                year: selection.period.year,
-                kind: PublicPeriodKind::H1,
-            },
-        )?,
-        (1, 9) => resolve_registered_pair(
-            asset_id,
-            PublicPeriod {
-                year: selection.period.year,
-                kind: PublicPeriodKind::NineMonths,
-            },
-        )?,
+        (1, 12) => resolve(PublicPeriodKind::FullYear)?,
+        (1, 3) | (4, 6) | (7, 9) | (10, 12) => {
+            resolve(PublicPeriodKind::Quarter(selection.period.last_month / 3))?
+        }
+        (1, 6) => resolve(PublicPeriodKind::H1)?,
+        (1, 9) => resolve(PublicPeriodKind::NineMonths)?,
         (7, 12) => {
-            let q3 = resolve_registered_pair(
-                asset_id,
-                PublicPeriod {
-                    year: selection.period.year,
-                    kind: PublicPeriodKind::Quarter(3),
-                },
-            )?;
-            let q4 = resolve_registered_pair(
-                asset_id,
-                PublicPeriod {
-                    year: selection.period.year,
-                    kind: PublicPeriodKind::Quarter(4),
-                },
-            )?;
+            let q3 = resolve(PublicPeriodKind::Quarter(3))?;
+            let q4 = resolve(PublicPeriodKind::Quarter(4))?;
             if q3.operations != q4.operations || q3.reporters != q4.reporters {
                 return Err(fail(
                     RefusalCode::NonIdentifiableAttribution104,
@@ -281,43 +217,42 @@ fn verify_registered_pair_shares(
     resolved: Option<&ResolvedPair>,
     sources: &[Source],
 ) -> Result<()> {
-    let Some(pair) = resolved else {
-        return Ok(());
-    };
     for src in sources {
-        let Some(ownership) = &src.ownership else {
-            continue;
-        };
-        let norm = normalize_issuer_key(&src.issuer);
-        let registered = pair
-            .reporters
-            .iter()
-            .find(|r| normalize_issuer_key(r.issuer) == norm)
-            .ok_or_else(|| {
-                fail(
-                    RefusalCode::NonIdentifiableAttribution104,
-                    format!(
-                        "issuer '{}' is not a registered reporter for {}",
-                        src.issuer,
-                        pair.asset.as_str()
-                    ),
-                )
-            })?;
-        if ownership.value != registered.share {
-            return Err(fail(
-                RefusalCode::NonIdentifiableAttribution104,
-                format!(
-                    "issuer '{}' transcribed share {}/{} disagrees with registered {} share {}/{} ({})",
-                    src.issuer,
-                    ownership.value.num(),
-                    ownership.value.den(),
-                    pair.asset.as_str(),
-                    registered.share.num(),
-                    registered.share.den(),
-                    registered.evidence
-                ),
-            ));
+        if let (Some(pair), Some(ownership)) = (resolved, &src.ownership) {
+            verify_share(pair, &src.issuer, ownership.value)?;
         }
+    }
+    Ok(())
+}
+
+fn verify_share(pair: &ResolvedPair, issuer: &str, share: Rat) -> Result<()> {
+    let norm = normalize_issuer_key(issuer);
+    let Some(registered) = pair
+        .reporters
+        .iter()
+        .find(|r| normalize_issuer_key(r.issuer) == norm)
+    else {
+        return Err(fail(
+            RefusalCode::NonIdentifiableAttribution104,
+            format!(
+                "issuer '{issuer}' is not a registered reporter for {}",
+                pair.asset.as_str()
+            ),
+        ));
+    };
+    if share != registered.share {
+        return Err(fail(
+            RefusalCode::NonIdentifiableAttribution104,
+            format!(
+                "issuer '{issuer}' printed share {}/{} disagrees with registered {} share {}/{} ({})",
+                share.num(),
+                share.den(),
+                pair.asset.as_str(),
+                registered.share.num(),
+                registered.share.den(),
+                registered.evidence
+            ),
+        ));
     }
     Ok(())
 }
@@ -326,7 +261,7 @@ fn date_text(d: CivilDate) -> String {
     format!("{:04}-{:02}-{:02}", d.year, d.month, d.day)
 }
 
-/// Common CLI options are removed by the main router; all remaining selectors are explicit and unique.
+/// With no document selectors, only Kibali quarterly gold can use automated extraction.
 pub fn parse(args: &[String]) -> std::result::Result<Command, String> {
     if args == ["mirror", "--synthetic"] {
         return Ok(Command::Synthetic);
@@ -408,6 +343,15 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, String> {
             );
         }
     };
+    if asset == "kibali"
+        && !values
+            .keys()
+            .any(|k| k.starts_with("--left-") || k.starts_with("--right-"))
+        && let MetricSelection::Single(kind @ (MirrorMetric::ProductionKoz | MirrorMetric::SoldKoz)) =
+            metric
+    {
+        return Ok(Command::Kibali(period, as_of.into(), kind));
+    }
     let reporters = [
         ReporterSelection {
             issuer: required("--left-issuer")?.into(),
@@ -487,21 +431,6 @@ fn bind_rows(
         },
         inputs,
     ))
-}
-
-fn load_side(
-    root: &Path,
-    selected: &Selection,
-    reporter: &ReporterSelection,
-) -> Result<(Source, Vec<Claim<MirrorReading>>)> {
-    let (document, rows) = load_rows(root, selected, reporter)?;
-    bind_rows(
-        selected,
-        &reporter.issuer,
-        document,
-        rows,
-        EvidenceClass::ISSUER,
-    )
 }
 
 fn load_rows(
@@ -603,18 +532,32 @@ fn public(root: &Path, selection: &Selection) -> Result<Card> {
     let mut sources = Vec::new();
     let mut inputs = Vec::new();
     for reporter in &selection.reporters {
-        let (source, rows) = load_side(root, selection, reporter)?;
+        let (document, accepted) = load_rows(root, selection, reporter)?;
+        let (source, rows) = bind_rows(
+            selection,
+            &reporter.issuer,
+            document,
+            accepted,
+            EvidenceClass::ISSUER,
+        )?;
         sources.push(source);
         inputs.extend(rows);
     }
     verify_registered_pair_shares(registered_pair.as_ref(), &sources)?;
     sources.sort_by(|a, b| a.issuer.cmp(&b.issuer));
+    card(selection.clone(), sources, &inputs, false)
+}
+
+fn card(
+    selection: Selection,
+    sources: Vec<Source>,
+    inputs: &[Claim<MirrorReading>],
+    synthetic: bool,
+) -> Result<Card> {
     Ok(Card {
-        selection: selection.clone(),
-        sources,
         report: match selection.metric {
-            MetricSelection::Single(_) => Report::Single(Box::new(mirror::compare(&inputs)?)),
-            MetricSelection::Capex => Report::Capex(Box::new(mirror::compare_capex(&inputs)?)),
+            MetricSelection::Single(_) => Report::Single(Box::new(mirror::compare(inputs)?)),
+            MetricSelection::Capex => Report::Capex(Box::new(mirror::compare_capex(inputs)?)),
             MetricSelection::Cost(_) => {
                 return Err(fail(
                     RefusalCode::BasisMismatch105,
@@ -622,7 +565,9 @@ fn public(root: &Path, selection: &Selection) -> Result<Card> {
                 ));
             }
         },
-        synthetic: false,
+        selection,
+        sources,
+        synthetic,
     })
 }
 
@@ -685,12 +630,12 @@ fn synthetic(metric: MetricSelection) -> Result<Card> {
             } else {
                 ""
             };
-            declarations.push((keys[0].clone(), full, "100%", unit(kind), definition));
+            declarations.push((keys[0].clone(), full, "100%", kind.unit(), definition));
             declarations.push((
                 keys[1].clone(),
                 attr,
                 "attributable",
-                unit(kind),
+                kind.unit(),
                 definition,
             ));
             if declarations.iter().all(|(key, ..)| key != &keys[2]) {
@@ -733,21 +678,134 @@ fn synthetic(metric: MetricSelection) -> Result<Card> {
         sources.push(source);
         inputs.extend(claims);
     }
-    Ok(Card {
-        selection,
-        sources,
-        report: match metric {
-            MetricSelection::Single(_) => Report::Single(Box::new(mirror::compare(&inputs)?)),
-            MetricSelection::Capex => Report::Capex(Box::new(mirror::compare_capex(&inputs)?)),
-            MetricSelection::Cost(_) => {
-                return Err(fail(
-                    RefusalCode::BasisMismatch105,
-                    "costs require source-bound definition readings",
-                ));
-            }
+    card(selection, sources, &inputs, true)
+}
+
+fn kibali(root: &Path, p: Period, cut: &str, kind: MirrorMetric) -> Result<(String, String)> {
+    use fmine_claim::{AdditivityClass, Confidentiality, Representation, SpatialSupport};
+    use fmine_evidence::{EpistemicStatus, KnowledgeState};
+    use fmine_numerics::exact_feas::Convention;
+
+    let release = period(p);
+    if !matches!(kind, MirrorMetric::ProductionKoz | MirrorMetric::SoldKoz) {
+        return Err(fail(
+            RefusalCode::BasisMismatch105,
+            "expected gold production or sales",
+        ));
+    }
+    let barrick = load_issuer_profile(root, "barrick")?;
+    let partner = load_issuer_profile(root, "anglogold_ashanti")?;
+    let prints = fmine_io::source::kibali::quarter(
+        root,
+        &barrick.corpus_dir,
+        &barrick.sources,
+        &partner.html_sources,
+        &release,
+        cut,
+        kind == MirrorMetric::SoldKoz,
+    )?;
+    let pair = resolve_registered_pair(
+        RegisteredAssetId::Kibali,
+        PublicPeriod {
+            year: p.year,
+            kind: PublicPeriodKind::Quarter(p.last_month / 3),
         },
-        synthetic: true,
-    })
+    )?;
+    let arithmetic = || {
+        fail(
+            RefusalCode::NumericalCertificateFailed207,
+            "invalid gold interval or interest",
+        )
+    };
+    let share = Rat::new(9, 20).map_err(|_| arithmetic())?;
+    let half = Rat::new(1, 2).map_err(|_| arithmetic())?;
+    let mut inputs = Vec::new();
+    let mut sources = Vec::new();
+    let mut rows = String::new();
+    for print in prints {
+        verify_share(&pair, print.issuer, share)?;
+        let (ownership, basis) = if print.project_basis {
+            (Ownership::Full, "100%")
+        } else {
+            (Ownership::Attributable { share }, "45% attributable")
+        };
+        let a = &print.source;
+        sources.push(format!(
+            "{{\"issuer\":{},\"source\":{},\"raw_token\":{},\"printed_koz\":{},\"basis\":{},\"published_at\":{},\"published_at_basis\":{}}}",
+            j(print.issuer), source_anchor(a), j(&print.raw_token), print.koz, j(basis), j(&print.published_at), j(&print.published_at_basis)
+        ));
+        let _ = writeln!(
+            rows,
+            "| {} | {} koz | {basis} | {}:{} | {} ({}) | {} |",
+            print.issuer,
+            print.raw_token,
+            clean(&a.artifact_path),
+            a.locator,
+            print.published_at,
+            clean(&print.published_at_basis),
+            Digest32(a.artifact_sha256).to_hex()
+        );
+        let reading = MirrorReading {
+            reporter: print.issuer.into(),
+            source: a.clone(),
+            basis_source: None,
+            perimeter: Perimeter {
+                id: "kibali".into(),
+                operations: pair.operations.iter().map(|s| (*s).into()).collect(),
+                valid_from: pair.period_start,
+                valid_through: pair.period_end,
+            },
+            quantity: mirror::MirrorQuantity {
+                subject: "kibali".into(),
+                period: p,
+                ownership,
+                kind,
+                capex_basis: None,
+                interval: Convention::Closed
+                    .interval(Rat::from_integer(i128::from(print.koz)), half)
+                    .map_err(|_| arithmetic())?,
+            },
+        };
+        let tag = reading.canonical_tag();
+        let mut anchors = print.context;
+        anchors.push(print.source);
+        inputs.push(Claim::new(
+            mirror::READING_METRIC,
+            reading,
+            &tag,
+            Representation::Deterministic,
+            SpatialSupport::PeriodAggregate,
+            AdditivityClass::ExtensiveAdditive,
+            EvidenceClass::ISSUER,
+            EpistemicStatus::KnownKnown,
+            KnowledgeState::Known,
+            Confidentiality::public(),
+            vec![],
+            vec![],
+            anchors,
+        ));
+    }
+    let report = mirror::compare(&inputs)?;
+    let note = "JV-sensitive. Automated reading of public filings using current registry publication dates. No independent transcription or issuer affiliation. SOKIMO's 10% is outside this comparison (E560).";
+    let body = format!(
+        "\"schema\":\"fmine.jv_kibali.v1\",\"asset\":\"kibali\",\"period\":{},\"as_of\":{},\"metric\":{},\"synthetic\":false,\"gate_eligible\":false,\"jv_sensitive\":true,\"reading_mode\":\"automated\",\"scope\":{},\"sources\":[{}],{},\"no_claim\":{}",
+        j(&release),
+        j(cut),
+        j(metric_name(kind)),
+        j(note),
+        sources.join(","),
+        single_report(&report),
+        j(NO_CLAIM)
+    );
+    let digest = blake3_hash(body.as_bytes()).to_hex();
+    let mut md = format!(
+        "# Kibali — {} · {release}\n\n**{}** as of {cut}. Whole koz, closed ±0.5 koz rounding intervals.\n\n{note}\n\n| Reporter | Printed | Interest | Source | Published | SHA-256 |\n|---|---|---|---|---|---|\n{rows}",
+        kind.as_str().replace('_', " "),
+        status(Some(&report.verdict))
+    );
+    single_markdown(&mut md, &report);
+    let _ = writeln!(md, "\n{NO_CLAIM}\n\nPayload digest: {digest}");
+    Ok((format!("{{\"payload_digest\":{},{body}}}", j(&digest)), md))
 }
 
 pub fn execute(command: &Command, root: &Path) -> Envelope {
@@ -760,17 +818,21 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
         "fmine robot-docs",
         "Inspect the registered public mirror command.",
     )];
+    let render = |c: Card| (c.json(), c.markdown());
     let result = match command {
-        Command::Public(s) => public(root, s),
-        Command::Synthetic => synthetic(MetricSelection::Single(MirrorMetric::ProductionKoz)),
-        Command::SyntheticMetric(kind) => synthetic(MetricSelection::Single(*kind)),
-        Command::SyntheticCapex => synthetic(MetricSelection::Capex),
+        Command::Kibali(p, cut, kind) => kibali(root, *p, cut, *kind),
+        Command::Public(s) => public(root, s).map(render),
+        Command::Synthetic => {
+            synthetic(MetricSelection::Single(MirrorMetric::ProductionKoz)).map(render)
+        }
+        Command::SyntheticMetric(kind) => synthetic(MetricSelection::Single(*kind)).map(render),
+        Command::SyntheticCapex => synthetic(MetricSelection::Capex).map(render),
     };
     match result {
-        Ok(card) => {
-            let mut env = Envelope::ok("mirror", card.json(), actions);
+        Ok((json, markdown)) => {
+            let mut env = Envelope::ok("mirror", json, actions);
             env.no_claim = Some(NO_CLAIM);
-            env.rendered_markdown = Some(card.markdown());
+            env.rendered_markdown = Some(markdown);
             env
         }
         Err(refusal) => Envelope::refused("mirror", refusal, actions),
@@ -1163,7 +1225,7 @@ fn single_markdown(out: &mut String, report: &MirrorReport) {
             v.lo.den(),
             v.hi.num(),
             v.hi.den(),
-            unit(quantity.kind)
+            quantity.kind.unit()
         );
         if let Some(basis) = &quantity.capex_basis {
             let _ = writeln!(
@@ -1297,39 +1359,23 @@ mod pair_registry_wiring_tests {
     use super::*;
     use std::path::PathBuf;
 
-    fn sel(
-        asset: &str,
-        period_str: &str,
-        metric: MetricSelection,
-        left: &str,
-        right: &str,
-    ) -> Selection {
-        Selection {
-            asset: asset.into(),
-            period: parse_period(period_str).expect("valid period"),
-            as_of: "2026-12-31".into(),
-            metric,
-            reporters: [
-                ReporterSelection {
-                    issuer: left.into(),
-                    document: "Left.pdf".into(),
-                },
-                ReporterSelection {
-                    issuer: right.into(),
-                    document: "Right.pdf".into(),
-                },
-            ],
-        }
+    fn sel(asset: &str, period: &str, metric: &str, left: &str, right: &str) -> Selection {
+        let args = format!(
+            "mirror --asset {asset} --period {period} --as-of 2026-12-31 --metric {metric} \
+            --left-issuer {left} --left-document Left.pdf --right-issuer {right} --right-document Right.pdf"
+        );
+        let args: Vec<_> = args.split_whitespace().map(String::from).collect();
+        let Command::Public(selected) = parse(&args).expect("valid explicit document pair") else {
+            panic!("explicit reporters must select the transcription route");
+        };
+        selected
     }
 
     #[test]
     fn cli_mirror_enforces_ngm_2026_vend_in_boundary_across_production_and_cost() {
         let dummy_root = PathBuf::from("/nonexistent-workspace-not-touched-before-boundary-check");
         for period_str in ["2026Q3", "20269M", "2026H2", "2026Q4", "2026FY"] {
-            for metric in [
-                MetricSelection::Single(MirrorMetric::ProductionKoz),
-                MetricSelection::Cost(CostMetric::Aisc),
-            ] {
+            for metric in ["production", "aisc"] {
                 let s = sel("ngm", period_str, metric, "barrick", "newmont");
                 let env = execute(&Command::Public(s), &dummy_root);
                 let refusal = env
@@ -1355,13 +1401,7 @@ mod pair_registry_wiring_tests {
                 last_month: 9,
             })
         );
-        let valid_ngm = sel(
-            "ngm",
-            "2025FY",
-            MetricSelection::Single(MirrorMetric::ProductionKoz),
-            "barrick",
-            "newmont",
-        );
+        let valid_ngm = sel("ngm", "2025FY", "production", "barrick", "newmont");
         let resolved = check_registered_pair_boundary(&valid_ngm)
             .expect("registered NGM FY2025 resolves")
             .expect("registered asset returns Some");
@@ -1370,70 +1410,26 @@ mod pair_registry_wiring_tests {
         let wrong_partner = sel(
             "pueblo-viejo",
             "2025FY",
-            MetricSelection::Single(MirrorMetric::ProductionKoz),
+            "production",
             "barrick",
-            "anglogold-ashanti",
+            "anglogold_ashanti",
         );
         let err = check_registered_pair_boundary(&wrong_partner)
             .expect_err("wrong partner for PV must refuse");
         assert_eq!(err.code, "FMINE-REF-104");
 
-        let invented = sel(
-            "example-jv",
-            "2025FY",
-            MetricSelection::Single(MirrorMetric::ProductionKoz),
-            "alpha",
-            "beta",
-        );
+        let invented = sel("example-jv", "2025FY", "production", "alpha", "beta");
         assert!(
             check_registered_pair_boundary(&invented)
                 .expect("invented asset allowed")
                 .is_none()
         );
 
-        let mk_source = |issuer: &str, share: Rat| Source {
-            issuer: issuer.into(),
-            document: DocumentRow {
-                file: "test.pdf".into(),
-                dir: ".".into(),
-                kind: "news_release".into(),
-                url: "https://example.invalid/test.pdf".into(),
-                url_basis: "test".into(),
-                published_at: "2026-02-01".into(),
-                published_at_basis: "cover_date".into(),
-                pages: 1,
-                bytes: 1,
-                sha256: "0".repeat(64),
-            },
-            rows: Vec::new(),
-            ownership: Some(Claim::new(
-                "jv.ownership_share/1",
-                share,
-                "ownership_share",
-                fmine_claim::Representation::Deterministic,
-                fmine_claim::SpatialSupport::PeriodAggregate,
-                fmine_claim::AdditivityClass::NonAdditive,
-                EvidenceClass::ISSUER,
-                fmine_evidence::EpistemicStatus::KnownKnown,
-                fmine_evidence::KnowledgeState::Known,
-                fmine_claim::Confidentiality::public(),
-                Vec::new(),
-                Vec::new(),
-                Vec::new(),
-            )),
-        };
+        verify_share(&resolved, "barrick", Rat::new(615, 1000).expect("61.5%"))
+            .expect("registered Barrick 61.5% NGM share passes");
 
-        verify_registered_pair_shares(
-            Some(&resolved),
-            &[mk_source("barrick", Rat::new(615, 1000).expect("61.5%"))],
-        )
-        .expect("registered Barrick 61.5% NGM share passes");
-
-        let drift_err = verify_registered_pair_shares(
-            Some(&resolved),
-            &[mk_source("barrick", Rat::new(1, 2).expect("50%"))],
-        )
-        .expect_err("drifted Barrick share on registered NGM must refuse");
+        let drift_err = verify_share(&resolved, "barrick", Rat::new(1, 2).expect("50%"))
+            .expect_err("drifted Barrick share on registered NGM must refuse");
         assert_eq!(drift_err.code, "FMINE-REF-104");
         assert!(drift_err.what.contains("disagrees with registered"));
     }

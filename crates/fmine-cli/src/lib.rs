@@ -3789,6 +3789,7 @@ fn execute_command_with_counts(
                 "recall --journal <path> [--revision <build-revision>] [--claim <id>] [--head <hex>] (at least one selector)",
                 "guidance completion --issuer <issuer> --site <site> --through YYYYQn --as-of YYYY-MM-DD [--metric aisc|c1|tcc] [--capacity-document <registered file>]",
                 "guidance completion --synthetic",
+                "mirror --asset kibali --period YYYYQn --as-of YYYY-MM-DD [--metric production|sold]",
                 "mirror --asset <asset> --period <period> --as-of YYYY-MM-DD --left-issuer <issuer> --left-document <file> --right-issuer <issuer> --right-document <file> --metric cash-costs|aisc|cost-of-sales",
                 "track-record --issuer <issuer> [--site <subject>] [--through YYYYQn] [--price-subject <subject>]",
                 "track-record --issuer <issuer> [--site <site>] --as-of YYYY-MM-DD [--price-subject <subject>]",
