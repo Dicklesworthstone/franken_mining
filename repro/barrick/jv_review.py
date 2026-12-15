@@ -126,7 +126,18 @@ def newmont(pin, raw, year):
     # FACT. The 10-K production summary reports Pueblo Viejo below the equity
     # method heading. Its ounces do not belong to the consolidated sales table.
     scope, prod = {2023: (24, 80), 2024: (22, 81), 2025: (23, 74)}[year]
-    tables, text = filing(raw, (scope, 25, prod))
+    tables, text = filing(raw, (13, scope, 25, prod))
+    # FACT. In FY2025 the operating summary continues onto t14 before the notes.
+    summary = tables[13]
+    heading, note_table = (9, 14) if year == 2025 else (8, 13)
+    sale_row, _ = row_for(summary, "Sold (2)")
+    exclusion = "Attributable gold ounces sold excludes ounces related to the Pueblo Viejo mine"
+    before, found, _ = raw.partition(exclusion.encode())
+    require(summary[2][5 if year == 2023 else 1] == str(year)
+            and summary[heading-1][0] == "Attributable gold ounces (thousands):"
+            and summary[sale_row-2][0].startswith("Produced") and sale_row > heading
+            and text.count("(2) " + exclusion) == 1 and found and before.count(b"<table") == note_table,
+            "FMINE-REF-202 · expected the Pueblo Viejo attributable sales exclusion")
     description = tables[scope][1][0]
     require(description.startswith("NGM, Nevada, U.S. (38.5% owned)")
             and all(s in description for s in ("proportionate consolidation", "Carlin", "Cortez",
@@ -153,6 +164,8 @@ def newmont(pin, raw, year):
         (NGM, "sales"): reading(pin, f"t25 r{di} c{sold}", quantities[sold-1], "38.5", owner,
                                scale="t25 note 1 · thousands"),
         (PV, "production"): reading(pin, f"t{prod} r{pi} c2", pv[1], "40", f"t{prod} r{pi} c1 · equity method"),
+        (PV, "sales_note"): {"file": pin["file"], "sha256": pin["sha256"], "published": pin["published_at"],
+                             "at": f"t13 r{sale_row} c1 · note 2 after t{note_table}"},
     }
 
 
@@ -352,9 +365,10 @@ def build(report, cutoff, archive=None, root=ROOT):
                     elif not left:
                         row.update(status="unavailable", reason="FMINE-REF-201 · supply the original " + book["file"])
                     elif not partner:
-                        context = right[asset, "production"]
-                        row.update(status="unavailable", reason="FMINE-REF-201 · no separately identified attributable "
-                                   "ounces sold in the selected Newmont tables", context=context)
+                        require((asset, metric) == (PV, "sales"), "FMINE-REF-201 · missing partner reading")
+                        row.update(status="unavailable", reason="FMINE-REF-201 · Newmont explicitly excludes "
+                                   "Pueblo Viejo from attributable gold ounces sold. A separate sales figure "
+                                   "is needed.", context=right[asset, "sales_note"])
                     else:
                         row.update(compare(sources))
                         if asset == NGM and not old:
@@ -432,7 +446,7 @@ def render(data):
                          f'<code>{timing} {src["published"]} · SHA-256 {src["sha256"]}</code></div>')
         if "context" in row:
             src = row["context"]
-            lines.append(f'<code>Production only · {src["file"]} · {src["at"]} · SHA-256 {src["sha256"]}</code>')
+            lines.append(f'<code>Sales exclusion · {src["file"]} · {src["at"]} · SHA-256 {src["sha256"]}</code>')
         if "exclusion" in row:
             note = row["exclusion"]
             explanation += f' {note["finding"]} Newmont’s treatment is unconfirmed.'

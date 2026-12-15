@@ -66,7 +66,12 @@ class AnnualReview(unittest.TestCase):
                     self.assertRegex(src["at"], r"^(?:YTD![BCD]\d+|t\d+ r\d+ c\d+)$")
                 self.assertNotIn("project", sold)
                 if asset == j.PV:
-                    self.assertEqual(self.index[asset, year, "sales"]["status"], "unavailable")
+                    missing = self.index[asset, year, "sales"]
+                    self.assertEqual(missing["status"], "unavailable")
+                    self.assertIn("explicitly excludes", missing["reason"])
+                    self.assertEqual(missing["context"]["sha256"], prod["partner"]["sha256"])
+                    self.assertEqual(missing["context"]["at"], "t13 r14 c1 · note 2 after t14" if year == 2025
+                                     else "t13 r10 c1 · note 2 after t13")
 
     def test_joint_ranges_independently_by_cross_multiplication(self):
         # Use signed integer numerators at a common ownership denominator of 200.
