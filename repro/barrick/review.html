@@ -263,8 +263,14 @@ function show(index){
     el(box,"small",(i?"Reprint":"First registered")+" · "+o.vintage);
     const amount = el(box,"div",displayed(o),"value");
     if(o.kind==="number") el(amount,"span"," "+unit(o));
-    el(box,"p",basis(o.basis)+(o.basis.source==="registry"?" · registry":""),"basis");
-    if(basis(o.basis)!==basis(o.printed)) el(box,"p",o.printed.kind==="unprinted"?"Share unprinted":"Printed share · "+basis(o.printed),"basis");
+    const factor=o.cost_check?.factor;
+    if(factor && factor!=="1/1" && o.basis.kind==="unprinted"){
+      el(box,"p","Share unprinted in this cost table.","basis");
+      el(box,"p","Rate check · "+basis({share:factor})+" from the cited Mine Stats label.","basis");
+    }else{
+      el(box,"p",basis(o.basis)+(o.basis.source==="registry"?" · registry":""),"basis");
+      if(basis(o.basis)!==basis(o.printed)) el(box,"p",o.printed.kind==="unprinted"?"Share unprinted":"Printed share · "+basis(o.printed),"basis");
+    }
     if(o.footing){
       const f=o.footing;
       el(box,"p","Lines sum to "+f.component_sum+" · residual "+f.residual+" "+unit(o),"basis");

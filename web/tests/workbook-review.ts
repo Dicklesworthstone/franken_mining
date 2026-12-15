@@ -70,6 +70,9 @@ try {
     }
     assert.doesNotMatch(costPrint, /Kibali|vintage:2025Q4/);
     assert.equal(await detail.locator("details[open]").count(), 0);
+    await page.fill("#query", "Carlin 2023Q3");
+    assert.match(await detail.innerText(), /Share unprinted in this cost table[\s\S]*61\.5% attributable from the cited Mine Stats label/);
+    assert.match(await detail.textContent() ?? "", /Carlin \(61\.5%\)[\s\S]*Barrick_Q3_2024_Mine_Stats\.xlsx/);
     await page.fill("#query", "North Mara 2026Q2");
     assert.match(await detail.innerText(), /applying 21\/25[\s\S]*35\.761–36\.082 koz/);
     await page.fill("#query", "Latin America 2024Q1");
