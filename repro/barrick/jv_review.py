@@ -86,6 +86,11 @@ class Rows(HTMLParser):
             self.cell = None
 
 
+def xml_grid(table):
+    return [[clean("".join(c.itertext())) for c in row if c.tag.rsplit("}", 1)[-1] in ("td", "th")]
+            for row in table.findall(".//{*}tr")]
+
+
 def filing(raw, wanted):
     # DESIGN. SEC inline XBRL is XHTML. Compare a namespace-aware parse of the
     # complete filing with HTML tokenization of independently located tables.
@@ -100,8 +105,7 @@ def filing(raw, wanted):
         parser = Rows()
         parser.feed(raw[start:stop].decode("utf-8"))
         parser.close()
-        grid = [[clean("".join(c.itertext())) for c in row if c.tag.rsplit("}", 1)[-1] in ("td", "th")]
-                for row in tables[t - 1].findall(".//{*}tr")]
+        grid = xml_grid(tables[t - 1])
         require(grid == parser.rows, f"FMINE-REF-202 · HTML and XML readings disagree at table {t}")
         result[t] = grid
     return result, clean(" ".join(body.itertext()))
@@ -194,6 +198,53 @@ def newmont(pin, raw, year, q=None):
     }
 
 
+class OperatingTables(Rows):
+    """Locate the original 6-K tables independently of the XML byte ranges."""
+
+    def __init__(self):
+        super().__init__()
+        self.tables = []
+        self.inside = False
+
+    def handle_starttag(self, tag, attrs):
+        if tag == "table":
+            require(not self.inside, "FMINE-REF-202 · nested operating table")
+            self.rows = []
+            self.inside = True
+        elif self.inside:
+            super().handle_starttag(tag, attrs)
+
+    def handle_endtag(self, tag):
+        if tag == "table":
+            require(self.inside and self.cell is None, "FMINE-REF-202 · incomplete operating table")
+            self.tables.append(self.rows)
+            self.inside = False
+        elif self.inside:
+            super().handle_endtag(tag)
+
+
+def kibali_quarter(pin, raw, year, q):
+    # FACT. The 6-K wrappers use HTML void elements. Parse the selected original
+    # table bytes as XML without repairing them or normalizing markup first.
+    parser = OperatingTables()
+    parser.feed(raw.decode("utf-8"))
+    parser.close()
+    tables = re.findall(rb"<table\b.*?</table>", raw, re.DOTALL | re.IGNORECASE)
+    require(not parser.inside and len(tables) == len(parser.tables), "FMINE-REF-202 · 6-K table count")
+    prod = 4 if year == 2025 and q in (2, 3) else 5
+    readings = {}
+    for t, metric, title in ((prod, "production", "gold production"), (prod+3, "sales", "gold sold")):
+        grid = xml_grid(ET.fromstring(tables[t-1]))
+        require(grid == parser.tables[t-1], f"FMINE-REF-202 · 6-K readers disagree at table {t}")
+        require([s.lower() for s in grid[1][:3]] == [title + " (000 ounces)", "", "quarter"],
+                "FMINE-REF-202 · wrong 6-K measure or scale")
+        require([r[1] for r in grid[2:5]] == ["ended", ENDS[q-1][:3], str(year)],
+                "FMINE-REF-202 · wrong 6-K quarter")
+        i, data = row_for(grid, "Kibali - Attributable 45%(1)")
+        readings[KIBALI, metric] = reading(pin, f"t{t} r{i} c3", data[2], "45", f"t{t} r{i} c1 · attributable")
+    return readings
+
+
 def anglogold(pin, raw, year):
     sold = {2023: 67, 2024: 74, 2025: 84}[year]
     tables, _ = filing(raw, (27, sold))
@@ -250,8 +301,6 @@ def barrick(pin, raw, year, cells, q=None):
             book.close()
     result = {}
     for asset, (_, share, _) in PAIRS.items():
-        if q and asset == KIBALI:
-            continue
         label = (asset + " LLC" if asset == NGM else asset) + f" ({share}%)"
         refs = [k for k, v in sheet.items() if re.fullmatch(r"A\d+", k) and re.fullmatch(re.escape(label)+r"\d*", v)]
         require(len(refs) == 1, f"FMINE-REF-104 · expected one {label} in {pin['file']}")
@@ -374,16 +423,25 @@ def build(report, cutoff, archive=None, root=ROOT, *, quarters=False):
             path = archive if old else root / main["corpus_dir"] / book["file"]
             left = barrick(book, registered(path, book), year, cells, q)
         for name, prefix, reader in (("newmont", "nem", newmont), ("anglogold_ashanti", "au", anglogold)):
-            if q and name != "newmont":
-                continue
             reg = partners[name]
-            end = ("0331", "0630", "0930", "1231")[(q or 4)-1]
-            pin = original(reg["html"], f"{prefix}-{year}{end}.htm", year, q or 4)
+            if q and name == "anglogold_ashanti":
+                matches = [d for d in reg["html"] if d["release"] == f"{year}Q{q}"
+                           and d["published_at_basis"].startswith("FACT: SEC 6-K ")]
+                require(len(matches) == 1, "FMINE-REF-201 · expected one operating statistics 6-K")
+                pin = original(reg["html"], matches[0]["file"], year, q)
+            else:
+                end = ("0331", "0630", "0930", "1231")[(q or 4)-1]
+                pin = original(reg["html"], f"{prefix}-{year}{end}.htm", year, q or 4)
+            missing_q4 = q == 4 and name == "newmont"
             eligible = pin["published_at"] <= cutoff
             right = {}
-            if eligible and q != 4:
+            if eligible and not missing_q4:
                 raw = registered(root / reg["corpus_dir"] / pin["file"], pin)
-                right = newmont(pin, raw, year, q) if q else reader(pin, raw, year)
+                if q:
+                    quarter_reader = newmont if name == "newmont" else kibali_quarter
+                    right = quarter_reader(pin, raw, year, q)
+                else:
+                    right = reader(pin, raw, year)
             for asset, (issuer, _, share) in PAIRS.items():
                 if issuer != name:
                     continue
@@ -399,9 +457,9 @@ def build(report, cutoff, archive=None, root=ROOT, *, quarters=False):
                     if partner := right.get((asset, metric)):
                         require(partner["percent"] == share, f"FMINE-REF-104 · unexpected share for {asset}")
                         sources["partner"] = partner
-                    if book["published_at"] > cutoff or (not eligible and q != 4):
+                    if book["published_at"] > cutoff or (not eligible and not missing_q4):
                         row.update(status="unavailable", reason="FMINE-REF-108 · filing after cutoff")
-                    elif q == 4:
+                    elif missing_q4:
                         row.update(status="unavailable", reason="FMINE-REF-201 · no standalone Q4 10-Q. "
                                    "An annual figure cannot substitute for a quarter.")
                     elif asset == NGM and (year, q) == (2026, 3):
@@ -508,7 +566,7 @@ def render(data):
                                 f'<b>{display(row["extra_scope_if_only_cause"])} koz</b> more on a project basis. '
                                 'This range does not measure Long Canyon output.')
             lines.append(f'<code>{note["file"]} · p{note["page"]} · SHA-256 {note["sha256"]}</code>')
-        if i % (4 if quarterly else 6) == 0:
+        if i % 6 == 0:
             summary.append(f'<tr><th colspan="5">{period}</th></tr>')
         if ("barrick", "project") in row.get("disjoint_pairs", ()):
             result += " · Check Barrick rows"
@@ -522,7 +580,8 @@ def render(data):
         counts.append(f'<div><b>{metric.title()} · {len(group)} cases</b><br>{group.count("overlap")} overlap · '
                       f'{group.count("separated")} separated · {group.count("unavailable")} unavailable</div>')
     method = ("Barrick QTD cells are checked against the supplied assurance run. Newmont figures use the "
-              "original three-month columns of each 10-Q. AISC reconciliation tables supply NGM ounces sold."
+              "original three-month columns of each 10-Q. AISC reconciliation tables supply NGM ounces sold. "
+              "Kibali uses the quarter column of AngloGold Ashanti’s operating statistics in each 6-K."
               if quarterly else
               "FY2024–25 Barrick cells are checked against the supplied assurance run. FY2023 uses two workbook\n"
               "readers when the original is supplied. The partner sources are first annual 10-K and 20-F filings only.")
@@ -577,12 +636,12 @@ def main():
     cli.add_argument("--as-of", type=date.fromisoformat, required=True)
     mode = cli.add_mutually_exclusive_group()
     mode.add_argument("--original-2023", type=Path, help="original FY2023 Mine Stats matching 2023Q4.toml")
-    mode.add_argument("--newmont-quarters", action="store_true", help="Newmont 10-Q review from 2025Q1 to 2026Q3")
+    mode.add_argument("--quarters", action="store_true", help="10-Q and 6-K review from 2025Q1 to 2026Q3")
     cli.add_argument("--review", type=Path, help="write a new offline HTML file")
     args = cli.parse_args()
     try:
         data = build(args.report.read_bytes(), args.as_of.isoformat(), args.original_2023,
-                     quarters=args.newmont_quarters)
+                     quarters=args.quarters)
         text = json.dumps(data, default=str, sort_keys=True, separators=(",", ":"), allow_nan=False)
         if args.review:
             page = render(data)

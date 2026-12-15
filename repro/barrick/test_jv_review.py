@@ -188,7 +188,7 @@ class QuarterlyReview(unittest.TestCase):
             "2026Q2": (623, 382, 386, 186, 112, 108, 240, 242, 74),
             "2026Q3": (648, 400, 392, 161, 97, 96, 251, 247, 65),
         }
-        self.assertEqual(len(self.index), 28)
+        self.assertEqual(len(self.index), 42)
         for period, amounts in expected.items():
             a, b, c, d = [self.index[period, asset, metric]["sources"]
                           for asset in (j.NGM, j.PV) for metric in ("production", "sales")]
@@ -199,7 +199,41 @@ class QuarterlyReview(unittest.TestCase):
             self.assertEqual(tuple(int(v["raw"]) if v else None for v in entries), amounts)
         self.assertEqual([self.index[q, j.NGM, "production"]["status"] for q in expected],
                          ["separated", "overlap", "separated", "unavailable", "overlap", "separated", "unavailable"])
-        self.assertTrue(all(r["status"] == "unavailable" for (p, _, _), r in self.index.items() if p == "2025Q4"))
+        self.assertTrue(all(r["status"] == "unavailable" for (p, asset, _), r in self.index.items()
+                            if p == "2025Q4" and asset in (j.NGM, j.PV)))
+
+    def test_kibali_original_quarters_including_december(self):
+        # FACT. QTD!B:D and the first quarter column in each original 6-K, including Q4.
+        expected = {"2025Q1": (141, 63, 67), "2025Q2": (166, 75, 69), "2025Q3": (191, 86, 84),
+                    "2025Q4": (176, 79, 78), "2026Q1": (129, 58, 69), "2026Q2": (168, 76, 71),
+                    "2026Q3": (203, 91, 93)}
+        for period, (full, share, sold) in expected.items():
+            prod = 4 if period in ("2025Q2", "2025Q3") else 5
+            for metric, value, table in (("production", share, prod), ("sales", sold, prod+3)):
+                row = self.index[period, j.KIBALI, metric]
+                self.assertEqual(row["status"], "overlap")
+                src = row["sources"]
+                if metric == "production":
+                    self.assertEqual(src["project"]["raw"], str(full))
+                self.assertEqual(src["barrick"]["raw"], str(value))
+                self.assertEqual(src["partner"]["raw"], str(value))
+                self.assertEqual(src["partner"]["at"], f"t{table} r9 c3")
+                self.assertIn("SEC 6-K", src["partner"]["published_basis"])
+        for day, status in (("2026-02-19", "unavailable"), ("2026-02-20", "overlap")):
+            data = j.build(self.raw, day, quarters=True)
+            q4 = [r for r in data["rows"] if r["asset"] == j.KIBALI and r["quarter"] == "2025Q4"]
+            self.assertEqual([r["status"] for r in q4], [status, status])
+
+    def test_operating_tables_reject_wrong_month_and_parser_disagreement(self):
+        profile = tomllib.loads((j.ROOT/"registries/sources/anglogold_ashanti.toml").read_text())
+        pin = j.original(profile["html"], "agaq3sep2026operatingstati.htm", 2026, 3)
+        raw = j.registered(j.ROOT/profile["corpus_dir"]/pin["file"], pin)
+        with self.assertRaisesRegex(ValueError, "wrong 6-K quarter"):
+            j.kibali_quarter(pin, raw, 2026, 2)
+        altered = raw.replace(b"Kibali", b"Kibali&#128;")
+        self.assertNotEqual(raw, altered)
+        with self.assertRaisesRegex(ValueError, "6-K readers disagree"):
+            j.kibali_quarter(pin, altered, 2026, 3)
 
     def test_no_partner_print_can_fix_internal_separation(self):
         row = self.index["2026Q2", j.NGM, "production"]
