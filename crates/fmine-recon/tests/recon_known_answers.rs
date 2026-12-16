@@ -1449,6 +1449,15 @@ fn test_bd153_observation_rank_nullspace_and_measurement_voi() {
     assert!(voi[0].net_voi_usd.value() > 500_000.0);
     assert!(!voi[1].resolves_identifiability);
     assert_eq!(voi[1].post_rank, 1);
+    assert_eq!(voi[0].identifiable_after, ["b_gc", "b_mill"]);
+    assert!(voi[1].identifiable_after.is_empty());
+    let pair = &rep.confounded_pairs[0];
+    assert_eq!(pair.cheapest_separator(&voi), Some(&voi[0]));
+    assert_eq!(pair.cheapest_separator(&voi[1..]), None);
+    assert_eq!(
+        rep.pair_contrast(pair).as_deref(),
+        Some("+0.7071*b_gc -0.7071*b_mill")
+    );
 
     // 3. Partial identifiability + BD-152 -> BD-153 bridge:
     //    (b0, b1) confounded via b0 - b1, while standalone b2 is directly observed.
@@ -1528,6 +1537,67 @@ fn test_bd153_observation_rank_nullspace_and_measurement_voi() {
             .code,
         RefusalCode::NonIdentifiableAttribution104.as_str()
     );
+}
+
+#[test]
+fn a_sampler_check_against_an_uncertain_reference_can_move_the_confounding() {
+    let mut model = IdentifiabilityRequest {
+        parameter_names: vec!["gc".into(), "mill".into(), "reference".into()],
+        prior_means: vec![Qty::new(0.0); 3],
+        prior_covariance: [0.0025, 0., 0., 0., 0.0025, 0., 0., 0., 0.000025]
+            .map(Qty::new)
+            .to_vec(),
+        observation_design: [1., -1., 0.].map(Qty::new).to_vec(),
+        observed: vec![Qty::new(-0.08)],
+        obs_sds: vec![Qty::new(0.02)],
+        confidence_level: Qty::new(0.9),
+    };
+    let check = |model: &IdentifiabilityRequest, sd| {
+        let rep = analyze_identifiability(model).unwrap();
+        let pair = &rep.confounded_pairs[0];
+        assert_eq!((&*pair.first, &*pair.second), ("gc", "mill"));
+        let mut scores = evaluate_measurement_voi(&MeasurementVoiRequest {
+            baseline: &rep,
+            target_indices: vec![1, 0],
+            unit_error_value_usd: Qty::new(1_000_000.0),
+            candidates: vec![CandidateMeasurement {
+                id: "sample".into(),
+                kind: CandidateMeasurementKind::SamplerAudit,
+                description: "Mill against reference".into(),
+                design_row: [0., 1., -1.].map(Qty::new).to_vec(),
+                obs_sd: Qty::new(sd),
+                cost_usd: Qty::new(1.0),
+            }],
+        })
+        .unwrap();
+        assert!(pair.cheapest_separator(&scores).is_none());
+        scores.pop().unwrap()
+    };
+    // A tight prior on the reference can drive every correlation below 0.80
+    // while the common offset of all three biases remains unobservable.
+    let weak = check(&model, 0.01);
+    assert_eq!(weak.post_rank, 2);
+    assert!(weak.max_abs_corr_after.value() < 0.8);
+    assert!(weak.identifiable_after.is_empty());
+    assert_eq!(weak.variance_reduction_by_target[0].0, "mill");
+    assert_eq!(weak.variance_reduction_by_target.len(), 2);
+
+    // A measured reference restores full rank but is too noisy relative to
+    // the mill check. Mill and reference are now the confounded pair.
+    model.observation_design.extend([0., 0., 1.].map(Qty::new));
+    model.observed.push(Qty::new(0.0));
+    model.obs_sds.push(Qty::new(0.005));
+    let precise = check(&model, 0.001);
+    assert_eq!(precise.post_rank, 3);
+    assert!(precise.max_abs_corr_after.value() > 0.8);
+    assert_eq!(precise.identifiable_after, ["gc"]);
+
+    // A three-way sum cannot be reported as a measured two-way difference.
+    model.observation_design = [1., -1., 1.].map(Qty::new).to_vec();
+    model.observed.truncate(1);
+    model.obs_sds.truncate(1);
+    let mixed = analyze_identifiability(&model).unwrap();
+    assert!(mixed.pair_contrast(&mixed.confounded_pairs[0]).is_none());
 }
 
 #[test]
@@ -1919,7 +1989,7 @@ fn test_fresh_eyes_pass2_bias_identifiability_and_certificate_hardening() {
         confidence_level: Qty::new(0.90),
     })
     .expect("baseline identifiability");
-    let dup_voi_err = evaluate_measurement_voi(&MeasurementVoiRequest {
+    let mut request = MeasurementVoiRequest {
         baseline: &base_id,
         unit_error_value_usd: Qty::new(1_000_000.0),
         target_indices: vec![0, 0],
@@ -1931,11 +2001,32 @@ fn test_fresh_eyes_pass2_bias_identifiability_and_certificate_hardening() {
             obs_sd: Qty::new(0.01),
             cost_usd: Qty::new(10_000.0),
         }],
-    })
-    .expect_err("duplicate target_indices must refuse");
+    };
+    let dup_voi_err =
+        evaluate_measurement_voi(&request).expect_err("duplicate target_indices must refuse");
     assert_eq!(
         dup_voi_err.to_refusal().code,
         RefusalCode::OutsidePhysicalDomain109.as_str()
+    );
+
+    // A finite exposure can overflow when summed across high-variance targets.
+    let wide = analyze_identifiability(&IdentifiabilityRequest {
+        parameter_names: vec!["a".into(), "b".into()],
+        prior_means: vec![Qty::new(0.0); 2],
+        prior_covariance: [4.0, 0.0, 0.0, 4.0].map(Qty::new).to_vec(),
+        observation_design: vec![Qty::new(1.0), Qty::new(-1.0)],
+        observed: vec![Qty::new(0.0)],
+        obs_sds: vec![Qty::new(0.01)],
+        confidence_level: Qty::new(0.90),
+    })
+    .unwrap();
+    request.baseline = &wide;
+    request.target_indices.clear();
+    request.unit_error_value_usd = Qty::new(f64::MAX);
+    let overflow = evaluate_measurement_voi(&request).expect_err("non-finite VOI");
+    assert_eq!(
+        overflow.to_refusal().code,
+        RefusalCode::NumericalCertificateFailed207.as_str()
     );
 
     // 5. ReconciliationCertificate refuses invalid identifiability (rank > parameter_count),

@@ -55,6 +55,7 @@ pub(crate) const ROBOT_DOCS_JSON: &str = concat!(
     r#"{"schemas":["fmine.matched-cohorts.v1","fmine.recon-posterior.v1","fmine.gold-pack.v1"],"#,
     r#""gold_pack":"tests/recon/gold_pack.toml compares three registered contained-gold ratios per quarter. Run from a workspace with registries/ffactors.toml. Exact pack arithmetic only. No posterior or close.","#,
     r#""run_command":"recon run --input <worksheet.toml>","#,
+    r#""measurement_voi":"Posterior [[voi_candidate]] rows require id, kind, description, terms, obs_sd, cost_usd and a worksheet unit_error_value_usd. Each refused pair names the cheapest candidate projected to identify both biases, or null. Campaign VOI covers all targets once. Attribution remains refused.","#,
     r#""close_command":"recon close --input <recon-posterior.toml> --out-dir <dir> (--reviewer-role <role> --against-digest <hex> | --allow-draft) [--code-revision <rev>]","#,
     r#""bias_scenarios":"Optional [[bias_scenario]] rows require id, independent_periods (positive integer as a string), basis (channel_units or percent_of_observed), and shifts (variable:signed_amount terms). Shifts persist simultaneously over independent periods with the declared covariance. Reports prospective test rejection probabilities.","#,
     r#""factor_intervals":"Ratio of same-channel reconciled point estimates with Fieller confidence limits from their joint Gaussian covariance at confidence_level. An unbounded or incompatible factor is withheld in recon run and blocks recon close.","#,
@@ -263,14 +264,6 @@ pub(super) fn req_f64(fields: &[TomlField], key: &str) -> Result<f64, Refusal> {
     }
 }
 
-fn opt_f64(fields: &[TomlField], key: &str, default: f64) -> Result<f64, Refusal> {
-    match get_field(fields, key) {
-        None => Ok(default),
-        Some(TomlValue::Int(n)) => Ok(*n as f64),
-        Some(TomlValue::Str(s)) => parse_f64_token(s, key),
-    }
-}
-
 fn opt_u64(fields: &[TomlField], key: &str, default: u64) -> Result<u64, Refusal> {
     match get_field(fields, key) {
         None => Ok(default),
@@ -474,6 +467,10 @@ struct VoiCandSpec {
     cost_usd: f64,
 }
 
+// RCRT v1 requires a nonempty ID and finite scalar even for the no-action case.
+const NO_CANDIDATES: &str = "none_declared";
+const NO_SEPARATOR: &str = "none_resolving";
+
 struct EvaluatedPosterior {
     site: String,
     period: String,
@@ -495,7 +492,6 @@ struct EvaluatedPosterior {
     bias_fit: Option<HierarchicalBiasResult>,
     identifiability: Option<IdentifiabilityReport>,
     voi_scores: Vec<MeasurementVoiScore>,
-    refused_pairs: Vec<RefusedPairVoiRecord>,
     node_quantities: Vec<CertifiedQuantityInterval>,
     latent_inventories: Vec<CertifiedQuantityInterval>,
     bias_terms: Vec<CertifiedQuantityInterval>,
@@ -505,6 +501,36 @@ struct EvaluatedPosterior {
 }
 
 impl EvaluatedPosterior {
+    // Independent priors can have zero correlation and still carry no observations.
+    // Current attribution never includes the effects of a proposed measurement.
+    fn attribution(&self) -> (&'static str, Vec<&str>) {
+        let Some(report) = &self.identifiability else {
+            return ("no_model", Vec::new());
+        };
+        let withheld: Vec<_> = report
+            .parameters
+            .iter()
+            .filter(|p| !p.identifiable)
+            .map(|p| p.name.as_str())
+            .collect();
+        let status = if report.weighted_design.is_empty() {
+            "prior_only"
+        } else if report.is_fully_identifiable {
+            "fully_identifiable"
+        } else if withheld.len() == report.parameter_count {
+            "unresolved"
+        } else {
+            "partially_identifiable"
+        };
+        (status, withheld)
+    }
+
+    fn selected_measurement(&self, pair: &RefusedPairVoiRecord) -> Option<&MeasurementVoiScore> {
+        self.voi_scores
+            .iter()
+            .find(|s| s.id == pair.separating_measurement)
+    }
+
     fn build_certificate(
         &self,
         attestation: AttestationStatus,
@@ -584,7 +610,9 @@ fn evaluate_posterior(
     }
     let global_alpha = req_f64(&doc.top, "global_alpha")?;
     let measurement_alpha = req_f64(&doc.top, "measurement_alpha")?;
-    let unit_error_value_usd = opt_f64(&doc.top, "unit_error_value_usd", 0.0)?;
+    let unit_error_value_usd = get_field(&doc.top, "unit_error_value_usd")
+        .map(|_| req_f64(&doc.top, "unit_error_value_usd"))
+        .transpose()?;
     let seed_root = opt_u64(&doc.top, "seed_root", 0)?;
     let surprise_alarm_active = parse_bool_field(&doc.top, "surprise_alarm_active", Some(false))?;
     let code_revision = match code_revision_override {
@@ -867,8 +895,12 @@ fn evaluate_posterior(
                     &["id", "kind", "description", "terms", "obs_sd", "cost_usd"],
                     &[],
                 )?;
+                let id = req_str(f, "id")?;
+                if matches!(id.trim(), NO_CANDIDATES | NO_SEPARATOR) {
+                    return Err(input_err(format!("reserved voi_candidate id '{id}'")));
+                }
                 voi_specs.push(VoiCandSpec {
-                    id: req_str(f, "id")?.to_string(),
+                    id: id.to_string(),
                     kind: parse_voi_kind(req_str(f, "kind")?)?,
                     description: req_str(f, "description")?.to_string(),
                     terms: parse_terms(req_str(f, "terms")?, "voi_candidate.terms")?,
@@ -1047,6 +1079,9 @@ fn evaluate_posterior(
 
         let id_rep = analyze_hierarchical_identifiability(&fit).map_err(|e| e.to_refusal())?;
         if !voi_specs.is_empty() {
+            let unit_error_value_usd = unit_error_value_usd.ok_or_else(|| {
+                input_err("unit_error_value_usd is required to value a [[voi_candidate]]")
+            })?;
             let k = id_rep.parameter_count;
             let mut candidates = Vec::with_capacity(voi_specs.len());
             for vc in &voi_specs {
@@ -1078,22 +1113,20 @@ fn evaluate_posterior(
             .map_err(|e| e.to_refusal())?;
         }
 
-        let best_sep = voi_scores.first().map_or_else(
-            || ("none_declared".to_string(), Qty::new(0.0_f64)),
-            |s| (s.id.clone(), s.net_voi_usd),
-        );
-        let contrast = id_rep
-            .identifiable_contrasts
-            .first()
-            .map_or_else(|| "none".to_string(), |c| c.formula.clone());
+        let no_action = if voi_scores.is_empty() {
+            NO_CANDIDATES
+        } else {
+            NO_SEPARATOR
+        };
         for pair in &id_rep.confounded_pairs {
+            let selected = pair.cheapest_separator(&voi_scores);
             refused_pairs.push(RefusedPairVoiRecord {
                 first: pair.first.clone(),
                 second: pair.second.clone(),
                 correlation: pair.correlation,
-                determined_contrast: contrast.clone(),
-                separating_measurement: best_sep.0.clone(),
-                net_voi_usd: best_sep.1,
+                determined_contrast: id_rep.pair_contrast(pair).unwrap_or_else(|| "none".into()),
+                separating_measurement: selected.map_or(no_action, |s| s.id.as_str()).to_owned(),
+                net_voi_usd: selected.map_or(Qty::new(0.0), |s| s.net_voi_usd),
             });
         }
 
@@ -1150,7 +1183,7 @@ fn evaluate_posterior(
                     "parameter_count exceeds u32::MAX",
                 )
             })?,
-            refused_pairs: refused_pairs.clone(),
+            refused_pairs,
         },
         None => IdentifiabilityCertificateSummary {
             observation_rank: 0,
@@ -1185,7 +1218,6 @@ fn evaluate_posterior(
         bias_fit,
         identifiability,
         voi_scores,
-        refused_pairs,
         node_quantities,
         latent_inventories,
         bias_terms,
@@ -1320,23 +1352,85 @@ fn render_markdown(
             "\n## Bias Posteriors & Identifiability (`G-TOUCH-2`)\n\n- Observation operator rank: `{}/{}` (fully identifiable: `{}`)\n",
             id_rep.observation_rank, id_rep.parameter_count, id_rep.is_fully_identifiable
         );
-        if !eval.refused_pairs.is_empty() {
-            md.push_str(
-                "\n| Confounded Pair | Corr | Determined Contrast | Separating Measurement | Net VOI (USD) |\n|---|---:|---|---|---:|\n",
+        let pairs = &eval.cert_identifiability.refused_pairs;
+        let (status, withheld) = eval.attribution();
+        match status {
+            "prior_only" => md.push_str(
+                "No bias observations were supplied. Only the declared priors are available.\n\n",
+            ),
+            "partially_identifiable" => {
+                md.push_str("Only some biases can be identified separately.\n\n")
+            }
+            _ => {}
+        }
+        if !withheld.is_empty() {
+            let _ = writeln!(
+                md,
+                "Separate attribution refused (FMINE-REF-104) for {}.",
+                withheld
+                    .iter()
+                    .map(|name| markdown_cell(name))
+                    .collect::<Vec<_>>()
+                    .join(", ")
             );
-            for rp in &eval.refused_pairs {
+        }
+        if !pairs.is_empty() {
+            md.push_str(
+                "\nEach option below is the cheapest declared measurement projected to identify both biases. Net value covers all targets once per campaign. A nonpositive value gives no modeled benefit after cost. No spend is authorized.\n\n| Confounded pair | Corr | Determined contrast | Lowest-cost separator | Cost (USD) | Net VOI (USD) |\n|---|---:|---|---|---:|---:|\n",
+            );
+            for rp in pairs {
+                let option = match eval.selected_measurement(rp) {
+                    Some(s) => format!(
+                        "{} | {:.2} | {:.2}",
+                        markdown_cell(&s.id),
+                        s.cost_usd.value(),
+                        rp.net_voi_usd.value()
+                    ),
+                    None if rp.separating_measurement == NO_CANDIDATES => {
+                        "No candidates declared | — | —".into()
+                    }
+                    None => "No candidate separates both biases | — | —".into(),
+                };
                 let _ = writeln!(
                     md,
-                    "| {} / {} | {:.3} | {} | {} | {:.2} |",
+                    "| {} / {} | {:.3} | {} | {option} |",
                     markdown_cell(&rp.first),
                     markdown_cell(&rp.second),
                     rp.correlation.value(),
                     markdown_cell(&rp.determined_contrast),
-                    markdown_cell(&rp.separating_measurement),
-                    rp.net_voi_usd.value(),
                 );
             }
         }
+        if !eval.voi_scores.is_empty() {
+            md.push_str("\n### Candidate measurements\n\nEach scenario adds just one measurement to the original observations. The ranking favors full identification, then higher modeled net value. Lower variance alone cannot establish a cause.\n\n| Campaign | Identifiable biases after | Variance reduction by bias | Rank | Max absolute correlation | Cost (USD) | Net VOI (USD) |\n|---|---|---|---:|---:|---:|---:|\n");
+            for s in &eval.voi_scores {
+                let names = if s.identifiable_after.is_empty() {
+                    "—".into()
+                } else {
+                    s.identifiable_after.join(", ")
+                };
+                let reductions = s
+                    .variance_reduction_by_target
+                    .iter()
+                    .map(|(name, r)| format!("{} {:.1}%", markdown_cell(name), 100.0 * r.value()))
+                    .collect::<Vec<_>>()
+                    .join(", ");
+                let _ = writeln!(
+                    md,
+                    "| {} ({}) | {} | {reductions} | {}/{} | {:.3} | {:.2} | {:.2} |",
+                    markdown_cell(&s.id),
+                    markdown_cell(&s.description),
+                    markdown_cell(&names),
+                    s.post_rank,
+                    id_rep.parameter_count,
+                    s.max_abs_corr_after.value(),
+                    s.cost_usd.value(),
+                    s.net_voi_usd.value()
+                );
+            }
+        }
+    } else {
+        md.push_str("\nNo bias model was supplied. Attribution was not evaluated.\n");
     }
 
     let _ = writeln!(
@@ -1421,17 +1515,26 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
         quote(&spec.registry_key),quote(&spec.definition_version),quote(&spec.numerator),quote(&spec.denominator),
         quote(refusal.code),quote(&refusal.what))).collect();
     let refused_json: Vec<String> = eval
+        .cert_identifiability
         .refused_pairs
         .iter()
         .map(|rp| {
+            let selected = eval.selected_measurement(rp);
+            let selection = match selected {
+                Some(_) if rp.net_voi_usd.value() <= 0.0 => "lowest_cost_nonpositive_net",
+                Some(_) => "lowest_cost",
+                None if rp.separating_measurement == NO_CANDIDATES => "no_candidates",
+                None => "no_resolving_candidate",
+            };
             format!(
-                "{{\"first\":{},\"second\":{},\"correlation\":{},\"refusal_code\":\"FMINE-REF-104\",\"determined_contrast\":{},\"separating_measurement\":{},\"net_voi_usd\":{}}}",
+                "{{\"first\":{},\"second\":{},\"correlation\":{},\"refusal_code\":\"FMINE-REF-104\",\"determined_contrast\":{},\"separating_measurement\":{},\"selection\":\"{selection}\",\"cost_usd\":{},\"net_voi_usd\":{}}}",
                 quote(&rp.first),
                 quote(&rp.second),
                 json_f64(rp.correlation.value()),
                 quote(&rp.determined_contrast),
-                quote(&rp.separating_measurement),
-                json_f64(rp.net_voi_usd.value()),
+                selected.map_or_else(|| "null".into(), |s| quote(&s.id)),
+                selected.map_or_else(|| "null".into(), |s| json_f64(s.cost_usd.value())),
+                selected.map_or_else(|| "null".into(), |_| json_f64(rp.net_voi_usd.value())),
             )
         })
         .collect();
@@ -1485,12 +1588,16 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
         .voi_scores
         .iter()
         .map(|s| {
+            let reductions = s.variance_reduction_by_target.iter()
+                .map(|(name, r)| format!("{}:{}", quote(name), json_f64(r.value())))
+                .collect::<Vec<_>>().join(",");
             format!(
-                "{{\"id\":{},\"kind\":{},\"resolves_identifiability\":{},\"post_rank\":{},\"max_abs_corr_after\":{},\"expected_value_usd\":{},\"cost_usd\":{},\"net_voi_usd\":{}}}",
+                "{{\"id\":{},\"kind\":{},\"resolves_identifiability\":{},\"post_rank\":{},\"identifiable_after\":[{}],\"variance_reduction_fraction\":{{{reductions}}},\"max_abs_corr_after\":{},\"expected_value_usd\":{},\"cost_usd\":{},\"net_voi_usd\":{}}}",
                 quote(&s.id),
                 quote(s.kind.as_str()),
                 s.resolves_identifiability,
                 s.post_rank,
+                s.identifiable_after.iter().map(|name| quote(name)).collect::<Vec<_>>().join(","),
                 json_f64(s.max_abs_corr_after.value()),
                 json_f64(s.expected_value_usd.value()),
                 json_f64(s.cost_usd.value()),
@@ -1502,9 +1609,20 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
         .bias_fit
         .as_ref()
         .map_or_else(|| "null".to_string(), |b| quote(&b.update_event.digest_hex));
+    let (status, withheld) = eval.attribution();
+    let code = if withheld.is_empty() {
+        "null"
+    } else {
+        r#""FMINE-REF-104""#
+    };
+    let names = withheld
+        .iter()
+        .map(|name| quote(name))
+        .collect::<Vec<_>>()
+        .join(",");
 
     format!(
-        "\"source\":{source_json},\"site\":{},\"period\":{},\"evidence_cut_id\":{},\"error_model_version\":{},\"ownership_basis\":{},\"confidence_level\":{},\"linear_digest_blake3\":{},\"bias_digest_blake3\":{bias_digest},\"review_target_digest\":{},\"balance\":{{\"chi_square\":{},\"degrees_of_freedom\":{},\"global_p_value\":{},\"global_critical_value\":{},\"max_relative_closure_error\":{},\"disposition\":{},\"flagged_suspects\":[{}]}},\"variables\":[{}],\"detectable_biases\":[{}],\"bias_scenarios\":[{}],\"factor_interval_method\":\"fieller_gaussian_contrast\",\"f_factors\":[{}],\"refused_factors\":[{}],\"identifiability\":{{\"observation_rank\":{},\"parameter_count\":{},\"refused_pairs\":[{}],\"measurement_voi\":[{}]}},\"authority_flags\":{{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
+        "\"source\":{source_json},\"site\":{},\"period\":{},\"evidence_cut_id\":{},\"error_model_version\":{},\"ownership_basis\":{},\"confidence_level\":{},\"linear_digest_blake3\":{},\"bias_digest_blake3\":{bias_digest},\"review_target_digest\":{},\"balance\":{{\"chi_square\":{},\"degrees_of_freedom\":{},\"global_p_value\":{},\"global_critical_value\":{},\"max_relative_closure_error\":{},\"disposition\":{},\"flagged_suspects\":[{}]}},\"variables\":[{}],\"detectable_biases\":[{}],\"bias_scenarios\":[{}],\"factor_interval_method\":\"fieller_gaussian_contrast\",\"f_factors\":[{}],\"refused_factors\":[{}],\"identifiability\":{{\"observation_rank\":{},\"parameter_count\":{},\"attribution_status\":\"{status}\",\"attribution_refusal_code\":{code},\"withheld_parameters\":[{names}],\"refused_pairs\":[{}],\"measurement_voi\":[{}]}},\"authority_flags\":{{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
         quote(&eval.site),
         quote(&eval.period),
         quote(&eval.evidence_cut_id),

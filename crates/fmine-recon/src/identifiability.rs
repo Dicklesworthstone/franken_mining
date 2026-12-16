@@ -23,7 +23,7 @@ const SQRT_TWO_OVER_PI: f64 = 0.797_884_560_802_865_4;
 /// Relative pivot cutoff for numerical rank determination of the weighted observation operator.
 const RANK_REL_TOL: f64 = 1.0e-10;
 
-/// Minimum prior-variance reduction below which a rank-deficient split is flagged prior-dominated.
+/// Largest squared projection on ker(H) treated as numerical zero.
 const NULLSPACE_PROJECTION_TOL: f64 = 1.0e-10;
 
 /// Candidate separating measurement category from plan §20.6.
@@ -163,6 +163,75 @@ impl IdentifiabilityReport {
             .find(|p| p.name == name)
             .is_some_and(|p| p.identifiable)
     }
+
+    /// A determined contrast supported on exactly these two parameters, if one exists.
+    /// DESIGN. A row-space basis can mix unrelated nodes. A pair-only vector must
+    /// be perpendicular to every null direction restricted to those two coordinates.
+    #[must_use]
+    pub fn pair_contrast(&self, pair: &ConfoundedBiasPair) -> Option<String> {
+        let i = self.parameter_names.iter().position(|n| n == &pair.first)?;
+        let j = self
+            .parameter_names
+            .iter()
+            .position(|n| n == &pair.second)?;
+        let mut largest = 0.0;
+        // When both coordinates are observed, their difference is determined.
+        let (mut a, mut b) = (1.0, -1.0);
+        for v in &self.nullspace_directions {
+            let (x, y) = (v.get(i)?.value(), v.get(j)?.value());
+            let norm_sq = x * x + y * y;
+            if norm_sq > largest && norm_sq > NULLSPACE_PROJECTION_TOL {
+                largest = norm_sq;
+                (a, b) = (y, -x);
+            }
+        }
+        let scale = a.signum() / det::sqrt(a * a + b * b);
+        let (a, b) = (a * scale, b * scale);
+        let residual: f64 = self
+            .nullspace_directions
+            .iter()
+            .map(|v| {
+                let dot = a * v[i].value() + b * v[j].value();
+                dot * dot
+            })
+            .sum();
+        if i == j
+            || a.abs().min(b.abs()) <= 1e-6
+            || !residual.is_finite()
+            || residual > NULLSPACE_PROJECTION_TOL
+        {
+            return None;
+        }
+        let mut weights = vec![0.0; self.parameter_names.len()];
+        weights[i] = a;
+        weights[j] = b;
+        Some(format_contrast_formula(&self.parameter_names, &weights))
+    }
+}
+
+impl ConfoundedBiasPair {
+    /// DESIGN. Minimum direct cost among campaigns that identify both partners.
+    /// Break cost ties by higher net VOI across all targets, then stable candidate ID.
+    #[must_use]
+    pub fn cheapest_separator<'a>(
+        &self,
+        scores: &'a [MeasurementVoiScore],
+    ) -> Option<&'a MeasurementVoiScore> {
+        scores
+            .iter()
+            .filter(|s| {
+                s.identifiable_after.contains(&self.first)
+                    && s.identifiable_after.contains(&self.second)
+            })
+            .min_by(|a, b| {
+                a.cost_usd
+                    .value()
+                    .abs()
+                    .total_cmp(&b.cost_usd.value().abs())
+                    .then_with(|| b.net_voi_usd.value().total_cmp(&a.net_voi_usd.value()))
+                    .then_with(|| a.id.cmp(&b.id))
+            })
+    }
 }
 
 /// Candidate separating measurement whose Value of Information is scored under §20.6.
@@ -213,8 +282,13 @@ pub struct MeasurementVoiScore {
     pub max_abs_corr_after: Qty<Correlation>,
     /// `true` iff adding this measurement yields full rank and `max_abs_corr_after <= 0.80`.
     pub resolves_identifiability: bool,
+    /// Parameters clearing both the nullspace and all-partner correlation tests
+    /// after this campaign, in baseline order. Other pairs may remain confounded.
+    pub identifiable_after: Vec<String>,
     /// Mean fractional posterior variance reduction `1 - var_after / var_before` across targets.
     pub mean_variance_reduction_fraction: Qty<Neutral>,
+    /// Fractional reduction of each target's marginal variance, in requested target order.
+    pub variance_reduction_by_target: Vec<(String, Qty<Neutral>)>,
     /// Expected decision value of information in USD (`sum_i sqrt(2/pi) * V * (sd_before - sd_after)`).
     pub expected_value_usd: Qty<Usd>,
     /// Campaign direct cost in USD.
@@ -473,27 +547,54 @@ fn canonical_bits(v: f64) -> u64 {
     }
 }
 
-fn max_abs_offdiag_corr(cov: &[f64], k: usize) -> f64 {
-    let mut best = 0.0_f64;
+fn nullspace_weights(subspaces: &OperatorSubspaces, k: usize) -> Vec<f64> {
+    let mut weights = vec![0.0; k];
+    for v in &subspaces.null_basis {
+        for (i, &vi) in v.iter().enumerate() {
+            weights[i] += vi * vi;
+        }
+    }
+    weights
+}
+
+fn identifiable(null_weight: f64, max_corr: f64) -> bool {
+    null_weight <= NULLSPACE_PROJECTION_TOL && max_corr <= IDENTIFIABILITY_CORRELATION_LIMIT
+}
+
+fn partner_correlations(
+    cov: &[f64],
+    k: usize,
+    mut on_confounded: impl FnMut(usize, usize, f64),
+) -> Result<Vec<f64>, ReconError> {
+    let mut sds = Vec::with_capacity(k);
     for i in 0..k {
         let vi = cov[i * k + i];
-        if vi <= 0.0 {
-            continue;
+        if !vi.is_finite() || vi <= 0.0 {
+            return Err(ReconError::NumericalFailure {
+                detail: format!("invalid posterior variance for bias {i}"),
+            });
         }
-        let si = det::sqrt(vi);
+        sds.push(det::sqrt(vi));
+    }
+    let mut maxima = vec![0.0_f64; k];
+    for (i, &si) in sds.iter().enumerate() {
         for j in (i + 1)..k {
-            let vj = cov[j * k + j];
-            if vj <= 0.0 {
-                continue;
+            let sj = sds[j];
+            let c = (cov[i * k + j] / si.max(sj)) / si.min(sj);
+            if !c.is_finite() {
+                return Err(ReconError::NumericalFailure {
+                    detail: format!("non-finite posterior correlation for biases {i}, {j}"),
+                });
             }
-            let sj = det::sqrt(vj);
-            let c = ((cov[i * k + j] / si.max(sj)) / si.min(sj)).abs().min(1.0);
-            if c.is_finite() && c > best {
-                best = c;
+            let corr = c.clamp(-1.0, 1.0);
+            maxima[i] = maxima[i].max(corr.abs());
+            maxima[j] = maxima[j].max(corr.abs());
+            if corr.abs() > IDENTIFIABILITY_CORRELATION_LIMIT {
+                on_confounded(i, j, corr);
             }
         }
     }
-    best
+    Ok(maxima)
 }
 
 /// Runs full linear-Gaussian identifiability analysis: checks the rank and nullspace of the
@@ -746,49 +847,17 @@ fn build_identifiability_report(
     let subspaces = decompose_operator_subspaces(&weighted_design, n_obs, k);
     let z_crit = det::norm_ppf(0.5 + 0.5 * confidence_level);
 
-    // Per-parameter squared projection onto ker(H).
-    let mut null_weights = vec![0.0_f64; k];
-    for v in &subspaces.null_basis {
-        for (i, &vi) in v.iter().enumerate() {
-            null_weights[i] += vi * vi;
-        }
-    }
-
-    // Pairwise posterior correlations and confounded pairs.
-    let mut max_pair_corr = vec![0.0_f64; k];
+    let null_weights = nullspace_weights(&subspaces, k);
     let mut confounded_pairs = Vec::new();
-    for i in 0..k {
-        let vi = post_cov[i * k + i].max(0.0);
-        let si = det::sqrt(vi);
-        if si <= 0.0 {
-            continue;
-        }
-        for j in (i + 1)..k {
-            let vj = post_cov[j * k + j].max(0.0);
-            let sj = det::sqrt(vj);
-            if sj <= 0.0 {
-                continue;
-            }
-            let corr = ((post_cov[i * k + j] / si.max(sj)) / si.min(sj)).clamp(-1.0, 1.0);
-            let abs_c = corr.abs();
-            if abs_c > max_pair_corr[i] {
-                max_pair_corr[i] = abs_c;
-            }
-            if abs_c > max_pair_corr[j] {
-                max_pair_corr[j] = abs_c;
-            }
-            if abs_c > IDENTIFIABILITY_CORRELATION_LIMIT {
-                let rank_def = null_weights[i] > NULLSPACE_PROJECTION_TOL
-                    && null_weights[j] > NULLSPACE_PROJECTION_TOL;
-                confounded_pairs.push(ConfoundedBiasPair {
-                    first: parameter_names[i].clone(),
-                    second: parameter_names[j].clone(),
-                    correlation: Qty::new(corr),
-                    rank_deficient_split: rank_def,
-                });
-            }
-        }
-    }
+    let max_pair_corr = partner_correlations(&post_cov, k, |i, j, corr| {
+        confounded_pairs.push(ConfoundedBiasPair {
+            first: parameter_names[i].clone(),
+            second: parameter_names[j].clone(),
+            correlation: Qty::new(corr),
+            rank_deficient_split: null_weights[i] > NULLSPACE_PROJECTION_TOL
+                && null_weights[j] > NULLSPACE_PROJECTION_TOL,
+        });
+    })?;
 
     let mut parameters = Vec::with_capacity(k);
     for i in 0..k {
@@ -802,8 +871,7 @@ fn build_identifiability_report(
         } else {
             0.0
         };
-        let identifiable = null_weights[i] <= NULLSPACE_PROJECTION_TOL
-            && max_pair_corr[i] <= IDENTIFIABILITY_CORRELATION_LIMIT;
+        let identifiable = identifiable(null_weights[i], max_pair_corr[i]);
         parameters.push(ParameterIdentifiability {
             name: parameter_names[i].clone(),
             posterior_mean: Qty::new(mu_post[i]),
@@ -882,18 +950,10 @@ pub fn require_full_identifiability(report: &IdentifiabilityReport) -> Result<()
     if report.is_fully_identifiable {
         return Ok(());
     }
-    let contrast_summary = report
-        .identifiable_contrasts
-        .first()
-        .map_or_else(String::new, |c| {
-            format!(
-                "; determined contrast '{}' = {:.5} ± {:.5}",
-                c.formula,
-                c.posterior_mean.value(),
-                c.posterior_sd.value()
-            )
-        });
     if let Some(pair) = report.confounded_pairs.first() {
+        let contrast_summary = report
+            .pair_contrast(pair)
+            .map_or_else(String::new, |c| format!("; determined contrast '{c}'"));
         return Err(ReconError::NonIdentifiable {
             detail: format!(
                 "rank={}/{}, pair ('{}', '{}') has posterior corr={:.3} (|corr| > {:.2}); individual attribution refused{contrast_summary}",
@@ -906,6 +966,17 @@ pub fn require_full_identifiability(report: &IdentifiabilityReport) -> Result<()
             ),
         });
     }
+    let contrast_summary = report
+        .identifiable_contrasts
+        .first()
+        .map_or_else(String::new, |c| {
+            format!(
+                "; determined contrast '{}' = {:.5} ± {:.5}",
+                c.formula,
+                c.posterior_mean.value(),
+                c.posterior_sd.value()
+            )
+        });
     Err(ReconError::NonIdentifiable {
         detail: format!(
             "observation operator rank {} < {} bias parameters (nullspace dim {}); individual attribution refused{contrast_summary}",
@@ -929,9 +1000,10 @@ pub fn require_parameter_identifiable<'a>(
     if !param.identifiable {
         return Err(ReconError::NonIdentifiable {
             detail: format!(
-                "parameter '{}' is not separately identifiable (nullspace_weight={:.3}, max_abs_corr={:.3} > {:.2})",
+                "parameter '{}' is not separately identifiable (nullspace_weight={:.3e}, limit={:.1e}, max_abs_corr={:.5}, limit={:.2})",
                 param.name,
                 param.nullspace_weight.value(),
+                NULLSPACE_PROJECTION_TOL,
                 param.max_abs_pair_correlation.value(),
                 IDENTIFIABILITY_CORRELATION_LIMIT
             ),
@@ -948,6 +1020,8 @@ pub fn evaluate_measurement_voi(
 ) -> Result<Vec<MeasurementVoiScore>, ReconError> {
     let k = request.baseline.parameter_count;
     if k == 0
+        || k > 64
+        || request.baseline.parameter_names.len() != k
         || request.baseline.posterior_precision.len() != k * k
         || request.baseline.posterior_covariance.len() != k * k
         || !request.baseline.weighted_design.len().is_multiple_of(k)
@@ -1008,7 +1082,9 @@ pub fn evaluate_measurement_voi(
         .iter()
         .map(|v| v.value())
         .collect();
-    let base_corr_max = max_abs_offdiag_corr(&base_post_cov, k);
+    let base_corr_max = partner_correlations(&base_post_cov, k, |_, _, _| {})?
+        .into_iter()
+        .fold(0.0_f64, f64::max);
     let base_n_obs = base_weighted_design.len() / k;
     let mut seen_ids = BTreeSet::new();
     let mut scores = Vec::with_capacity(request.candidates.len());
@@ -1080,25 +1156,46 @@ pub fn evaluate_measurement_voi(
             }
             aug_design.push(w);
         }
-        let post_rank = decompose_operator_subspaces(&aug_design, base_n_obs + 1, k).rank;
-        let post_corr_max = max_abs_offdiag_corr(&aug_cov, k);
+        let post = decompose_operator_subspaces(&aug_design, base_n_obs + 1, k);
+        let post_rank = post.rank;
+        let null_weights = nullspace_weights(&post, k);
+        let maxima = partner_correlations(&aug_cov, k, |_, _, _| {})?;
+        let identifiable_after = request
+            .baseline
+            .parameter_names
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| identifiable(null_weights[*i], maxima[*i]))
+            .map(|(_, name)| name.clone())
+            .collect();
+        let post_corr_max = maxima.into_iter().fold(0.0_f64, f64::max);
         let resolves = post_rank == k && post_corr_max <= IDENTIFIABILITY_CORRELATION_LIMIT;
 
         let mut vrf_sum = 0.0_f64;
+        let mut variance_reduction_by_target = Vec::with_capacity(targets.len());
         let mut expected_value_usd = 0.0_f64;
         for &t in &targets {
-            let var_before = base_post_cov[t * k + t].max(0.0);
-            let var_after = aug_cov[t * k + t].max(0.0);
+            // partner_correlations has already checked both diagonals are positive.
+            let var_before = base_post_cov[t * k + t];
+            let var_after = aug_cov[t * k + t];
             let sd_before = det::sqrt(var_before);
             let sd_after = det::sqrt(var_after);
-            if var_before > 0.0 {
-                vrf_sum += (1.0 - var_after / var_before).clamp(0.0, 1.0);
-            }
+            let reduction = (1.0 - var_after / var_before).clamp(0.0, 1.0);
+            vrf_sum += reduction;
+            variance_reduction_by_target.push((
+                request.baseline.parameter_names[t].clone(),
+                Qty::new(reduction),
+            ));
             let sd_reduction = (sd_before - sd_after).max(0.0);
             expected_value_usd += SQRT_TWO_OVER_PI * unit_error_value_usd * sd_reduction;
         }
         let mean_vrf = vrf_sum / (targets.len() as f64);
         let net_voi_usd = expected_value_usd - cand_cost_usd;
+        if !net_voi_usd.is_finite() {
+            return Err(ReconError::NumericalFailure {
+                detail: format!("candidate '{}' non-finite measurement value", cand.id),
+            });
+        }
 
         scores.push(MeasurementVoiScore {
             id: cand.id.clone(),
@@ -1108,7 +1205,9 @@ pub fn evaluate_measurement_voi(
             max_abs_corr_before: Qty::new(base_corr_max),
             max_abs_corr_after: Qty::new(post_corr_max),
             resolves_identifiability: resolves,
+            identifiable_after,
             mean_variance_reduction_fraction: Qty::new(mean_vrf),
+            variance_reduction_by_target,
             expected_value_usd: Qty::new(expected_value_usd),
             cost_usd: cand.cost_usd,
             net_voi_usd: Qty::new(net_voi_usd),

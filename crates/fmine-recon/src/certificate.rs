@@ -150,9 +150,11 @@ pub struct RefusedPairVoiRecord {
     pub correlation: Qty<Correlation>,
     /// Determined linear contrast formula.
     pub determined_contrast: String,
-    /// Recommended separating measurement ID or description.
+    /// Lowest-cost separating campaign ID in posterior worksheets. The CLI reserves
+    /// `none_declared` and `none_resolving` for no action in this nonempty RCRT v1 field.
     pub separating_measurement: String,
-    /// Expected net VOI in USD.
+    /// Modeled net VOI across the campaign's targets, counted once per campaign.
+    /// No action has zero incremental value and no measurement estimate.
     pub net_voi_usd: Qty<Usd>,
 }
 

@@ -33,6 +33,258 @@ fn extract_json_str(json: &str, key: &str) -> Option<String> {
 }
 
 #[test]
+fn missing_bias_observations_never_imply_separate_attribution() {
+    let root = workspace_root();
+    let work = std::env::temp_dir().join(format!("fmine_prior_{}", std::process::id()));
+    fs::create_dir(&work).unwrap();
+    let _guard = TempDirGuard(work.clone());
+    let base = include_str!("../../../tests/recon/posterior_gb24.toml");
+    let (none, _) = base.split_once("[[bias_node]]").unwrap();
+    let (prior, _) = base.split_once("[[bias_obs]]").unwrap();
+    let direct = r#"
+[[bias_obs]]
+label = "gc_check"
+terms = "b_gc:1"
+observed = "0"
+obs_sd = "0.01"
+"#;
+    let partial = format!("{prior}{direct}");
+    let full = format!("{partial}{}", direct.replace("gc", "mill"));
+    for (model, status, names) in [
+        (none, "no_model", ""),
+        (prior, "prior_only", r#""b_gc","b_mill""#),
+        (base, "unresolved", r#""b_gc","b_mill""#),
+        (&partial, "partially_identifiable", r#""b_mill""#),
+        (&full, "fully_identifiable", ""),
+    ] {
+        let path = work.join(format!("{status}.toml"));
+        fs::write(&path, model).unwrap();
+        let render = |format| {
+            let (out, code) = fmine_cli::run(
+                &[
+                    "recon",
+                    "run",
+                    "--input",
+                    path.to_str().unwrap(),
+                    "--format",
+                    format,
+                ]
+                .map(str::to_owned),
+                &root,
+            );
+            assert_eq!(code, 0, "{out}");
+            out
+        };
+        let json = render("json");
+        assert!(
+            json.contains(&format!(r#""attribution_status":"{status}""#)),
+            "{json}"
+        );
+        assert!(json.contains(&format!(r#""withheld_parameters":[{names}]"#)));
+        assert!(json.contains(r#""disposition":"admit""#));
+        let md = render("markdown");
+        assert_eq!(md.contains("FMINE-REF-104"), !names.is_empty(), "{md}");
+        if status == "prior_only" {
+            assert!(json.contains(r#""refused_pairs":[]"#));
+            assert!(json.contains(r#""attribution_refusal_code":"FMINE-REF-104""#));
+            assert!(md.contains("No bias observations were supplied"));
+        }
+    }
+}
+
+#[test]
+fn refused_pairs_choose_only_separating_measurements() {
+    let root = workspace_root();
+    let work = std::env::temp_dir().join(format!("fmine_pair_{}", std::process::id()));
+    fs::create_dir(&work).unwrap();
+    let _guard = TempDirGuard(work.clone());
+    let base = include_str!("../../../tests/recon/posterior_gb24.toml");
+    let preview = |name: &str, worksheet: &str| {
+        let path = work.join(name);
+        fs::write(&path, worksheet).unwrap();
+        fmine_cli::run(
+            &["recon", "run", "--input", path.to_str().unwrap(), "--json"].map(str::to_owned),
+            &root,
+        )
+    };
+    let run = |name: &str, worksheet: &str| {
+        let (out, code) = preview(name, worksheet);
+        assert_eq!(code, 0, "{out}");
+        out
+    };
+    let (model, audit) = base.split_once("[[voi_candidate]]").unwrap();
+    let repeat = r#"
+[[voi_candidate]]
+id = "repeat_gap"
+kind = "check_assay_round_robin"
+description = "Measure the same difference again"
+terms = "b_gc:1,b_mill:-1"
+obs_sd = "0.015"
+cost_usd = "0"
+"#;
+    let refused = run("repeat.toml", &format!("{model}{repeat}"));
+    assert!(
+        refused.contains("\"separating_measurement\":null"),
+        "{refused}"
+    );
+    assert!(refused.contains("\"refusal_code\":\"FMINE-REF-104\""));
+    assert!(refused.contains("\"selection\":\"no_resolving_candidate\""));
+    assert!(refused.contains("\"net_voi_usd\":null"));
+    let no_price = model.replace("unit_error_value_usd = \"20000000\"", "");
+    let absent = run("none.toml", &no_price);
+    assert!(absent.contains("\"selection\":\"no_candidates\""));
+    assert!(absent.contains("\"cost_usd\":null"));
+    let (error, code) = preview(
+        "missing.toml",
+        &format!("{no_price}[[voi_candidate]]{audit}"),
+    );
+    assert_ne!(code, 0);
+    assert!(error.contains("unit_error_value_usd"));
+    for id in ["none_declared", "none_resolving"] {
+        let (error, code) = preview(
+            &format!("{id}.toml"),
+            &base.replace("mill_stopped_belt_audit", id),
+        );
+        assert_ne!(code, 0);
+        assert!(error.contains("reserved voi_candidate"));
+    }
+    let unprofitable = run("zero.toml", &base.replace("\"20000000\"", "\"0\""));
+    assert!(unprofitable.contains("\"selection\":\"lowest_cost_nonpositive_net\""));
+    assert!(unprofitable.contains("\"net_voi_usd\":-50000"));
+    let noisy = run("noisy.toml", &base.replace("\"0.015\"", "\"1.0\""));
+    assert!(noisy.contains("\"post_rank\":2"));
+    assert!(noisy.contains("\"selection\":\"no_resolving_candidate\""));
+
+    // Synthetic alternatives. A less precise audit clears both guards at lower cost.
+    let cheap = r#"
+[[voi_candidate]]
+id = "small_audit"
+kind = "sampler_audit"
+description = "Independent sampler check"
+terms = "b_mill:1"
+obs_sd = "0.03"
+cost_usd = "10000"
+"#;
+    let alternatives = format!("{base}{repeat}{cheap}");
+    let out = run("choice.toml", &alternatives);
+    assert_eq!(
+        extract_json_str(&out, "separating_measurement").as_deref(),
+        Some("small_audit")
+    );
+    assert!(out.contains(r#""measurement_voi":[{"id":"mill_stopped_belt_audit""#));
+    assert!(out.contains(r#""selection":"lowest_cost","cost_usd":10000"#));
+    assert!(out.contains(r#""variance_reduction_fraction":{"b_gc":0.44491585"#));
+    // Cost ties favor higher net value, then stable ID, independent of worksheet order.
+    let equal_cost = run("net.toml", &alternatives.replace("\"50000\"", "\"10000\""));
+    assert_eq!(
+        extract_json_str(&equal_cost, "separating_measurement").as_deref(),
+        Some("mill_stopped_belt_audit")
+    );
+    let twin = cheap.replace("small_audit", "another_audit");
+    for (name, rows) in [
+        ("ab", format!("{twin}{cheap}")),
+        ("ba", format!("{cheap}{twin}")),
+    ] {
+        let tied = run(&format!("{name}.toml"), &format!("{model}{rows}"));
+        assert_eq!(
+            extract_json_str(&tied, "separating_measurement").as_deref(),
+            Some("another_audit")
+        );
+    }
+
+    // Two independent pairs. No single audit identifies the whole model.
+    let (_, bias) = model.split_once("[[bias_node]]").unwrap();
+    let second = format!("[[bias_node]]{bias}{cheap}")
+        .replace("b_gc", "c_gc")
+        .replace("b_mill", "c_mill")
+        .replace("f2_monthly_gap", "second_gap")
+        .replace("small_audit", "second_audit");
+    let combined = format!("{alternatives}{second}");
+    let multi = run("multi.toml", &combined);
+    assert!(!multi.contains("\"resolves_identifiability\":true"));
+    assert!(
+        multi.contains(r#""identifiable_after":["c_gc","c_mill"]"#),
+        "{multi}"
+    );
+    assert_eq!(
+        multi.matches("\"refusal_code\":\"FMINE-REF-104\"").count(),
+        2
+    );
+    let review = extract_json_str(&multi, "review_target_digest").unwrap();
+    let changed = run("repriced.toml", &combined.replace("\"10000\"", "\"60000\""));
+    let changed_digest = extract_json_str(&changed, "review_target_digest").unwrap();
+    assert_ne!(review, changed_digest);
+    let close_dir = work.join("sealed");
+    let close = |input: &str| {
+        fmine_cli::run(
+            &[
+                "recon",
+                "close",
+                "--input",
+                work.join(input).to_str().unwrap(),
+                "--out-dir",
+                close_dir.to_str().unwrap(),
+                "--reviewer-role",
+                "Synthetic reviewer",
+                "--against-digest",
+                &review,
+                "--json",
+            ]
+            .map(str::to_owned),
+            &root,
+        )
+    };
+    let (stale, code) = close("repriced.toml");
+    assert_eq!(code, 8, "{stale}");
+    assert!(stale.contains("FMINE-REF-505") && !close_dir.exists());
+    let (closed, code) = close("multi.toml");
+    assert_eq!(code, 0, "{closed}");
+    let md = fs::read_to_string(close_dir.join("recon_certificate.md")).unwrap();
+    assert!(md.contains(r"b\_gc 44.5%, b\_mill 59.9%"), "{md}");
+    let raw = fs::read(close_dir.join("recon_certificate.rcrt")).unwrap();
+    let cert = ReconciliationCertificate::from_bytes(&raw).unwrap();
+    assert!(!cert.execution_authorized());
+    let pairs = &cert.identifiability.refused_pairs;
+    assert_eq!(pairs.len(), 2);
+    for (prefix, id) in [("b", "small_audit"), ("c", "second_audit")] {
+        let pair = pairs
+            .iter()
+            .find(|p| p.first == format!("{prefix}_gc"))
+            .unwrap();
+        assert_eq!(pair.second, format!("{prefix}_mill"));
+        assert_eq!(pair.separating_measurement, id);
+        let formula = format!("+0.7071*{prefix}_gc -0.7071*{prefix}_mill");
+        assert_eq!(pair.determined_contrast, formula);
+        // INFERENCE. From the GB-24 worksheet, v = 0.05² - 0.05⁴/(2·0.05² + 0.02²),
+        // c = 0.05² - v. Conditioning the mill with noise s = 0.03 gives marginal
+        // variances v - c²/(v+s²) and v - v²/(v+s²). Sum the SD decreases, multiply
+        // by sqrt(2/pi) · $20M and subtract the single $10k cost.
+        assert!((pair.net_voi_usd.value() - 353_375.92).abs() < 0.005);
+        let row = format!(r#""determined_contrast":"{formula}","separating_measurement":"{id}""#);
+        assert!(multi.contains(&row) && closed.contains(&row));
+        let md_formula = format!(r"+0.7071\*{prefix}\_gc -0.7071\*{prefix}\_mill");
+        let md_id = id.replace('_', r"\_");
+        assert!(
+            md.contains(&format!(
+                "| {md_formula} | {md_id} | 10000.00 | 353375.92 |"
+            )),
+            "{md}"
+        );
+    }
+    let (result, code) = run_verify_cli(
+        &[
+            "cert",
+            close_dir.join("recon_certificate.cert").to_str().unwrap(),
+            "--inputs-dir",
+            close_dir.join("inputs").to_str().unwrap(),
+        ]
+        .map(str::to_owned),
+    );
+    assert_eq!(code, 0, "{result}");
+    assert!(result.contains("\"status\":\"verified\""));
+}
+
+#[test]
 fn test_bd162_recon_run_and_attested_close_verified_by_fmine_verify() {
     let root = workspace_root();
     let work = std::env::temp_dir().join(format!("fmine_bd162_e2e_{}", std::process::id()));

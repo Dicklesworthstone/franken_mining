@@ -52,6 +52,44 @@ uses that same ID when it scores the same worksheet and registry. A correction s
 inputs changed in `f2_revision`. The investigation retains the original observations through
 the first alarm, even if the corrected figure falls inside the forecast interval.
 
+### Which measurement would tell grade control and the mill apart?
+
+**FACT (synthetic example).** In this separate [two-bias worksheet](tests/recon/posterior_gb24.toml#L53-L79),
+the only observation is a difference. Either bias could explain it. Repeating that measurement
+can narrow the uncertainty about the difference while leaving its cause unresolved.
+
+```sh
+fmine recon run --input tests/recon/posterior_gb24.toml --format markdown
+```
+
+**DESIGN.** Compare the worksheet’s $50,000 stopped-belt audit with a less precise check by
+appending these synthetic alternatives to a copy and running the same command on the copy.
+
+```toml
+[[voi_candidate]]
+id = "repeat_gap"
+kind = "check_assay_round_robin"
+description = "Measure the same difference again"
+terms = "b_gc:1,b_mill:-1"
+obs_sd = "0.015"
+cost_usd = "0"
+
+[[voi_candidate]]
+id = "small_audit"
+kind = "sampler_audit"
+description = "Independent sampler check"
+terms = "b_mill:1"
+obs_sd = "0.03"
+cost_usd = "10000"
+```
+
+**INFERENCE (synthetic inputs).** The free repeat leaves the model at rank one. The $10,000
+check is the cheapest option projected to distinguish both biases. It reduces the variance
+of grade-control bias by 44.5% and mill bias by 59.9%. The $50,000 audit ranks higher on modeled
+net value under the worksheet’s assumed exposure. The original attribution remains refused
+(`FMINE-REF-104`). These are conditional estimates. A site would need its own costs, precision
+estimates and independent measurements before drawing conclusions.
+
 ### Can the plant reproduce recovery from the lab records available at close?
 
 **FACT (synthetic example).** A controller and a metallurgist can compare three monthly statements

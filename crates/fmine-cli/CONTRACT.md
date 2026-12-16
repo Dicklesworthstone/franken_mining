@@ -268,6 +268,18 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   `recon_certificate.rcrt` + `recon_certificate.cert` (`FMT-CERT-1`) + `inputs/<locator>` verified offline
   by `fmine-verify cert --inputs-dir`.
 
+  DESIGN (bd-7ehc.3). Each posterior `[[voi_candidate]]` needs an explicit worksheet `unit_error_value_usd`
+  (zero is allowed). For each refused pair, `selection` is `lowest_cost` or `lowest_cost_nonpositive_net`
+  when an independent candidate identifies both biases under the declared model. Ties favor higher net
+  value then lexical ID. Net VOI covers all bias targets once per campaign. Keep `FMINE-REF-104` in force.
+  For `no_candidates` or `no_resolving_candidate` the measurement ID, cost and net value are JSON null.
+  The corresponding RCRT v1 IDs `none_declared` and `none_resolving` are reserved for no action with
+  zero incremental value. An absent pair-only contrast is shown as `none`. No spend is authorized.
+
+  DESIGN (bd-7ehc.4). `identifiability.attribution_status` reports `no_model`, `prior_only`, `unresolved`,
+  `partially_identifiable` or `fully_identifiable`. Read `withheld_parameters` and `attribution_refusal_code`
+  even when `refused_pairs` is empty. The balance disposition is independent of bias attribution.
+
 - DESIGN (BD-161, plan §20). `recon hindcast --input <worksheet.toml>` reads the bounded,
   SHA-256-bound `fmine.recon-hindcast.v1` declaration and refits the existing hierarchical Gaussian
   bias model from its original prior at every historical origin. An observation must have completed
