@@ -80,7 +80,9 @@ basis = "Synthetic bounds hold per band. Each proposed composite bounds its enti
 
 fn two_uncovered() -> String {
     // Equal 20 t bands but 20 g and 60 g in the uncovered portion.
-    COVERAGE.replace("smu-d\"\nprimary = \"1\"", "smu-d\"\nprimary = \"2\"")
+    COVERAGE
+        .replace("gold_grade", "silver_grade")
+        .replace("smu-d\"\nprimary = \"1\"", "smu-d\"\nprimary = \"2\"")
 }
 
 fn singles(value: &Json) -> &[Json] {
@@ -92,7 +94,9 @@ fn singles(value: &Json) -> &[Json] {
 #[test]
 fn one_high_grade_band_can_decide_either_way_while_equal_tonnage_cannot() {
     let coverage = two_uncovered();
-    let policy = POLICY.replace("0.85", "0.8");
+    let policy = POLICY
+        .replace("0.85", "0.8")
+        .replace("85 percent", "80 percent");
     let plain = report(&execute(&coverage, &policy));
     assert!(plain.get("band_tests").is_none());
     let env = execute(&coverage, &format!("{policy}{BAND_TESTS}"));
@@ -153,8 +157,17 @@ fn band_tests_respect_corrections_zero_metal_and_existing_refusals() {
             get(card_result(&original), &[side])
         );
     }
-    let zero = COVERAGE.replace("grade_g_per_t = \"3\"", "grade_g_per_t = \"0\"");
-    assert!(singles(&report(&execute(&zero, &policy))).is_empty());
+    let zero = COVERAGE
+        .replace("gold_grade", "silver_grade")
+        .replace("grade_g_per_t = \"3\"", "grade_g_per_t = \"0\"");
+    let no_test = report(&execute(&zero, &policy));
+    assert!(singles(&no_test).is_empty());
+    let plan = get(&no_test, &["band_tests", "value"]);
+    assert_eq!(get(plan, &["minimum_to_meet", "count"]).u64(), Some(0));
+    assert_eq!(
+        get(plan, &["minimum_to_miss", "status"]).as_str(),
+        Some("impossible")
+    );
     let correction = r#"
 [[correction]]
 origin_id = "revision"
@@ -192,6 +205,105 @@ available_ns = 200
         let env = execute(source, &input);
         assert_eq!(env.refusal.expect("invalid scenario").code, code);
         assert!(!env.payload_json.contains("single_bands"));
+    }
+}
+
+fn four_uncovered(grades: [u32; 4], reverse: bool) -> String {
+    let header = COVERAGE.split_once("[[smu]]").expect("SMU rows").0;
+    let mut input = header.replace("gold_grade", "silver_grade");
+    let mut blocks = [1, grades[0], grades[1], grades[2], grades[3]]
+        .into_iter()
+        .enumerate()
+        .collect::<Vec<_>>();
+    if reverse {
+        blocks.reverse();
+    }
+    for (index, grade) in blocks {
+        input.push_str(&format!(
+            "[[smu]]\nid = \"block-{index}\"\nprimary = \"{}\"\ndry_tonnes = \"20\"\ngrade_g_per_t = \"{grade}\"\n\n",
+            index + 1
+        ));
+    }
+    input.push_str(
+        "[[test]]\nid = \"bench\"\norigin_id = \"core-01\"\nprimary = \"1\"\navailable_ns = 150\n",
+    );
+    input
+}
+
+#[test]
+fn minimum_campaigns_match_all_subsets_even_at_a_strict_boundary() {
+    // Independent arithmetic in hundredths of a gram. Tested metal is
+    // 20 g at 90%. For every choice of bands, try both extreme outcomes.
+    for grades in [[2, 3, 4, 5], [1, 1, 1, 1], [0, 2, 5, 1]] {
+        let masses = grades.map(|g| 20 * g);
+        let total = masses.iter().sum::<u32>();
+        let input = four_uncovered(grades, false);
+        for target in [40, 50, 60, 65, 66, 70, 71, 80, 89, 90, 91] {
+            let policy = format!(
+                "{}{BAND_TESTS}",
+                POLICY
+                    .replace("0.85", &format!("{target}/100"))
+                    .replace("85 percent", &format!("{target} percent"))
+            );
+            let env = execute(&input, &policy);
+            let payload = report(&env);
+            let plan = get(&payload, &["band_tests", "value"]);
+            for (side, meet) in [("minimum_to_meet", true), ("minimum_to_miss", false)] {
+                let required = (20 + total) * target;
+                let minimum = (0..16u32)
+                    .filter(|mask| {
+                        let chosen = masses
+                            .iter()
+                            .enumerate()
+                            .filter(|(i, _)| mask & (1 << i) != 0)
+                            .map(|(_, m)| m)
+                            .sum::<u32>();
+                        let rest = total - chosen;
+                        if meet {
+                            1800 + 90 * chosen + 40 * rest >= required
+                        } else {
+                            1800 + 40 * chosen + 90 * rest < required
+                        }
+                    })
+                    .map(u32::count_ones)
+                    .min();
+                let row = get(plan, &[side]);
+                assert_eq!(
+                    get(row, &["count"]).u64(),
+                    minimum.map(u64::from),
+                    "{grades:?} at {target}, {side}"
+                );
+                let status = match minimum {
+                    None => "impossible",
+                    Some(0) => "already_stable",
+                    _ => "attainable",
+                };
+                assert_eq!(get(row, &["status"]).as_str(), Some(status));
+            }
+            if grades == [1, 1, 1, 1] && target == 70 {
+                // At exactly 70 g, two bands can establish a hit, but a miss needs three.
+                let md = env.rendered_markdown.expect("brief");
+                assert!(
+                    md.contains(
+                        "2 bands (P20-P40, P40-P60, 40 contained grams), with lower ≥ 9/10"
+                    ),
+                    "{md}"
+                );
+                assert!(
+                    md.contains("3 bands (P20-P40, P40-P60, P60-P80, 60 contained grams), with upper < 17/30"),
+                    "{md}"
+                );
+            }
+            if grades == [2, 3, 4, 5] && target == 66 {
+                let reversed = report(&execute(&four_uncovered(grades, true), &policy));
+                for (side, cut) in [("minimum_to_meet", "7/9"), ("minimum_to_miss", "1/2")] {
+                    let row = get(plan, &[side]);
+                    assert_eq!(row, get(&reversed, &["band_tests", "value", side]));
+                    assert_eq!(get(row, &["condition", "value"]).as_str(), Some(cut));
+                    assert_eq!(get(row, &["contained_grams"]).as_str(), Some("180/1"));
+                }
+            }
+        }
     }
 }
 

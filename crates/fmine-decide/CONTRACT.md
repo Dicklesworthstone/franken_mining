@@ -490,6 +490,12 @@ metal and a separate transfer assumption. The resulting Claim binds the coverage
 inherits the UU and sources, and remains conditional on the declared bounds. Zero-metal bands have
 no effect. This calculation supplies no likelihood, representativeness finding or authorization.
 
+DESIGN (bd-zpu6.8). Because each selected gram has the same range of possible recovery, the
+largest contained mass for a given number of bands can move either adverse endpoint furthest.
+Check prefixes in descending mass order, breaking ties by band ID. The first attainable prefix
+minimizes the band count for that outcome. A test campaign need not return the required bound.
+The calculation does not minimize cost or infer how many specimens a representative test needs.
+
 DESIGN (`BD-353`, `bd-dvp6`, plan §3 & §23.6, `BS-COD-02`, `E605–E608`): `bounds::scheme::{SchemeSpec,
 SchemeComponent, MetricRef, AdjustmentPolicy, MetricDirection, ThresholdOp, PayoutSchedule, StepTier,
 LinearKnot, AdmittedMetricBranch, SchemeEvalInput, ImagePiece, ImageSet, SchemeDisposition,

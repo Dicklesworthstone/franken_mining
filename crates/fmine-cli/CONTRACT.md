@@ -1014,7 +1014,9 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
   recovery range separately to each band and treating a future test interval as representative of
   its band. The user supplies this assumption. Without the row the command gives only aggregate
   conditions. With it the `band_tests` Claim retains the original decision as parent. The hypothetical
-  tests change neither coverage nor the original verdict. See `xtask/tests/coverage_bounds.rs`.
+  tests change neither coverage nor the original verdict. `minimum_to_meet` and `minimum_to_miss`
+  name one smallest set of bands and the condition on its metal-weighted recovery. Count is zero
+  for `already_stable` and null for `impossible`. See `xtask/tests/coverage_bounds.rs`.
   An optional `[[correction]]` uses the testwork interval and date fields with a unique new
   `origin_id`, a `supersedes` pointing to a covered physical testwork origin or a correction of
   that origin, a positive integer `vintage_rank` and a declared `reviewer_role`. Each step must

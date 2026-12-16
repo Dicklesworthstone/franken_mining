@@ -113,11 +113,24 @@ pub(super) struct BandTests {
     pub coverage_digest: String,
     pub card_digest: String,
     pub singles: Vec<BandChoice>,
+    pub meet: BandMinimum,
+    pub miss: BandMinimum,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) enum BandMinimum {
+    AlreadyStable,
+    Impossible,
+    Selected {
+        ids: Vec<String>,
+        grams: Rat,
+        condition: TestCondition,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq)]
 pub(super) struct BandChoice {
-    pub ids: Vec<String>,
+    pub id: String,
     pub grams: Rat,
     pub share: Rat,
     pub proceed: TestCondition,
@@ -127,19 +140,16 @@ pub(super) struct BandChoice {
 // DESIGN. Apply the original decisive condition a second time, inside U.
 // Unselected metal retains the entire declared range. The tested group
 // must establish a bound on its metal-weighted recovery, not one assay.
-fn band_choice(
-    card: &BoundCard,
-    ids: Vec<String>,
-    grams: Rat,
-    total: Rat,
-) -> CoverageResult<BandChoice> {
-    let share = exact(grams.checked_div(total))?;
+fn band_condition(
+    aggregate: &TestCondition,
+    share: Rat,
+    range: Interval,
+) -> CoverageResult<TestCondition> {
     let weight = Interval {
         lower: share,
         upper: share,
     };
-    let range = card.inputs().value.untested_recovery;
-    let solve = |condition: &TestCondition| match condition {
+    match aggregate {
         TestCondition::RecoveryLowerAtLeast(bound) => {
             super::condition(weight, range.lower, range, *bound, true)
         }
@@ -147,14 +157,51 @@ fn band_choice(
             super::condition(weight, range.upper, range, *bound, false)
         }
         other => Ok(other.clone()),
+    }
+}
+
+// DESIGN (bd-zpu6.8). Each selected gram can move the adverse endpoint by
+// the same amount, U.upper - U.lower. The heaviest k bands therefore give
+// the largest possible change for k tests. A strict miss must cross the
+// threshold even when some other k-band set could reach equality.
+fn minimum_bands(
+    card: &BoundCard,
+    ranked: &[BandChoice],
+    total: Rat,
+    proceed: bool,
+) -> CoverageResult<BandMinimum> {
+    let overall = if proceed {
+        &card.summary().proceed_condition
+    } else {
+        &card.summary().stop_condition
     };
-    Ok(BandChoice {
-        ids,
-        grams,
-        share,
-        proceed: solve(&card.summary().proceed_condition)?,
-        stop: solve(&card.summary().stop_condition)?,
-    })
+    match overall {
+        TestCondition::AlreadyStable => return Ok(BandMinimum::AlreadyStable),
+        TestCondition::Impossible { .. } => return Ok(BandMinimum::Impossible),
+        _ => {}
+    }
+    let mut ids = Vec::new();
+    let mut grams = ZERO;
+    for band in ranked {
+        ids.push(band.id.clone());
+        grams = exact(grams.checked_add(band.grams))?;
+        let condition = band_condition(
+            overall,
+            exact(grams.checked_div(total))?,
+            card.inputs().value.untested_recovery,
+        )?;
+        if !matches!(condition, TestCondition::Impossible { .. }) {
+            return Ok(BandMinimum::Selected {
+                ids,
+                grams,
+                condition,
+            });
+        }
+    }
+    Err(bad(
+        RefusalCode::NumericalCertificateFailed207,
+        "all bands failed to reproduce the aggregate test condition",
+    ))
 }
 
 /// Outcome of evaluating one domain in a multi-domain coverage batch.
@@ -306,21 +353,36 @@ impl TwoStrata {
                 "band test design requires point contained-metal masses for untested bands",
             ));
         }
-        let mut singles = Vec::new();
+        let mut singles: Vec<BandChoice> = Vec::new();
         for (id, mass) in &self.untested_band_metal {
             if mass.upper != ZERO {
-                singles.push(band_choice(
-                    &card,
-                    vec![id.clone()],
-                    mass.upper,
-                    total.upper,
-                )?);
+                let share = exact(mass.upper.checked_div(total.upper))?;
+                let solve = |bound| band_condition(bound, share, self.untested_recovery);
+                let candidate = BandChoice {
+                    id: id.clone(),
+                    grams: mass.upper,
+                    share,
+                    proceed: solve(&card.summary().proceed_condition)?,
+                    stop: solve(&card.summary().stop_condition)?,
+                };
+                // At most 100 bands. Preserve checked rational comparison, including overflow refusal.
+                let mut index = 0;
+                for other in &singles {
+                    let order = exact(candidate.grams.checked_cmp(other.grams))?;
+                    if order.is_gt() || (order.is_eq() && candidate.id < other.id) {
+                        break;
+                    }
+                    index += 1;
+                }
+                singles.insert(index, candidate);
             }
         }
         let tests = BandTests {
             basis: basis.into(),
             coverage_digest: self.coverage_digest.clone(),
             card_digest: card.digest().into(),
+            meet: minimum_bands(&card, &singles, total.upper, true)?,
+            miss: minimum_bands(&card, &singles, total.upper, false)?,
             singles,
         };
         let digest = fmine_core::hash::sha256(tests.json().as_bytes());
@@ -1814,6 +1876,30 @@ mod tests {
                 upper: q(1, 2),
             }
         );
+        let mut spec = DomainDecisionSpec {
+            domain_id: dom,
+            model_key: "interval-mass".into(),
+            question: "Can recovery reach the target?".into(),
+            route: "synthetic".into(),
+            metal: "Au".into(),
+            additivity_basis: "Additive synthetic feed".into(),
+            threshold: q(85, 100),
+            confidentiality: Confidentiality::internal(),
+            uu_term: uu(),
+        };
+        let (aggregate, plan) = strata.evaluate_policy(&spec, None).unwrap();
+        assert!(plan.is_none());
+        assert_eq!(
+            aggregate.summary().untested_metal_fraction,
+            strata.untested_metal_fraction
+        );
+        let error = strata
+            .evaluate_policy(&spec, Some("Per-band transfer"))
+            .unwrap_err();
+        assert_eq!(error.code, RefusalCode::NotObservable202.spec().code);
+        spec.domain_id = DomainId::parse("other").unwrap();
+        let error = strata.evaluate_policy(&spec, None).unwrap_err();
+        assert_eq!(error.code, RefusalCode::BasisMismatch105.spec().code);
     }
 
     #[test]

@@ -135,6 +135,10 @@ the decision in favor of meeting the target. An upper bound strictly below 47/60
 a miss. An interval spanning the cutoff leaves the decision open. These are conditions
 on future evidence. No laboratory result or spending approval is implied.
 
+If several bands are uncovered, the report also shows the fewest bands that could
+settle each side of the decision. It gives one such set and the required bound on that
+group’s metal-weighted recovery. Testing fewer bands need not cost less.
+
 ### Can the plant reproduce recovery from the lab records available at close?
 
 **FACT (synthetic example).** A controller and a metallurgist can compare three monthly statements

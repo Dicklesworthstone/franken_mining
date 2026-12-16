@@ -3,7 +3,7 @@
 
 use std::fmt::Write as _;
 
-use super::coverage::{BandChoice, BandTestPlan, BandTests};
+use super::coverage::{BandChoice, BandMinimum, BandTestPlan, BandTests};
 use super::parcels::{FeedCase, PartialHoldback};
 use crate::card::render::{claim_json, js, rq, short_decimal};
 
@@ -173,12 +173,7 @@ fn condition(value: &TestCondition) -> String {
 
 impl BandChoice {
     fn json(&self) -> String {
-        let ids = self
-            .ids
-            .iter()
-            .map(|id| js(id))
-            .collect::<Vec<_>>()
-            .join(",");
+        let ids = js(&self.id);
         format!(
             r#"{{"bands":[{ids}],"contained_grams":{},"share_of_untested_metal":{},"proceed_condition":{},"stop_condition":{}}}"#,
             rq(self.grams),
@@ -189,21 +184,67 @@ impl BandChoice {
     }
 
     fn row(&self, out: &mut String) {
-        let requirement = |condition: &TestCondition| match condition {
-            TestCondition::RecoveryLowerAtLeast(x) => format!("lower ≥ {}", ratio(*x)),
-            TestCondition::RecoveryUpperBelow(x) => format!("upper < {}", ratio(*x)),
-            TestCondition::AlreadyStable => "Already stable".into(),
-            TestCondition::Impossible { .. } => "Impossible in range".into(),
-        };
         let _ = writeln!(
             out,
             "| {} | {} | {} | {} | {} |",
-            md(&self.ids.join(", ")),
+            md(&self.id),
             ratio(self.grams),
             ratio(self.share),
             requirement(&self.proceed),
             requirement(&self.stop)
         );
+    }
+}
+
+fn requirement(condition: &TestCondition) -> String {
+    match condition {
+        TestCondition::RecoveryLowerAtLeast(x) => format!("lower ≥ {}", ratio(*x)),
+        TestCondition::RecoveryUpperBelow(x) => format!("upper < {}", ratio(*x)),
+        TestCondition::AlreadyStable => "Already stable".into(),
+        TestCondition::Impossible { .. } => "Impossible in range".into(),
+    }
+}
+
+impl BandMinimum {
+    fn json(&self) -> String {
+        match self {
+            Self::AlreadyStable => r#"{"status":"already_stable","count":0}"#.into(),
+            Self::Impossible => r#"{"status":"impossible","count":null}"#.into(),
+            Self::Selected {
+                ids,
+                grams,
+                condition: test,
+            } => format!(
+                r#"{{"status":"attainable","count":{},"bands":[{}],"contained_grams":{},"condition":{}}}"#,
+                ids.len(),
+                ids.iter().map(|id| js(id)).collect::<Vec<_>>().join(","),
+                rq(*grams),
+                condition(test)
+            ),
+        }
+    }
+
+    fn describe(&self) -> String {
+        match self {
+            Self::AlreadyStable => {
+                "No test needed. The current bounds already establish this.".into()
+            }
+            Self::Impossible => {
+                "Impossible within the declared range, even with every band tested.".into()
+            }
+            Self::Selected {
+                ids,
+                grams,
+                condition,
+            } => format!(
+                "{} {} ({}, {} contained grams), with {} on the group’s metal-weighted recovery.",
+                ids.len(),
+                if ids.len() == 1 { "band" } else { "bands" },
+                md(&ids.join(", ")),
+                short_decimal(*grams),
+                requirement(condition)
+            ),
+        }
     }
 }
 
@@ -216,10 +257,12 @@ impl BandTests {
             .collect::<Vec<_>>()
             .join(",");
         format!(
-            r#"{{"basis":{},"coverage_digest":{},"card_digest":{},"single_bands":[{rows}]}}"#,
+            r#"{{"basis":{},"coverage_digest":{},"card_digest":{},"single_bands":[{rows}],"minimum_to_meet":{},"minimum_to_miss":{}}}"#,
             js(&self.basis),
             js(&self.coverage_digest),
-            js(&self.card_digest)
+            js(&self.card_digest),
+            self.meet.json(),
+            self.miss.json()
         )
     }
 }
@@ -241,6 +284,12 @@ impl BandTestPlan {
             out.push_str("No uncovered band contains metal. There is no band test to propose.\n");
             return out;
         }
+        let _ = writeln!(
+            out,
+            "**Fewest bands that could settle each outcome**\n\n- Meet the target — {}\n- Miss the target — {}\n\nThe calculation selects the most contained metal for each band count, breaking ties by band ID. Testing costs and the likelihood of those results are unknown.\n",
+            tests.meet.describe(),
+            tests.miss.describe()
+        );
         out.push_str("Each row asks what a representative test must establish for the indicated metal. The declared untested range applies separately to each band. All other bands retain their full uncertainty. Shares refer to untested metal only. Equality with the target meets it.\n\n");
         out.push_str("| Band | Contained grams | Share | To meet target | To miss target |\n|---|---:|---:|---|---|\n");
         for choice in &tests.singles {
