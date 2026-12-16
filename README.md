@@ -45,6 +45,13 @@ In 2025Q1 the metal balances, but the supplied pack says 98% where the calculati
 The report keeps that discrepancy separate. The example uses one declared stream at 100% project
 ownership. It establishes neither site agreement nor measurement accuracy.
 
+To trace the 83⅓%, replace `--format markdown` with `--json` and follow the first quarter’s
+`f2_claims.root` through its parents. They lead to the mill feed and the delivery calculation
+on [worksheet lines 18–21](tests/recon/gold_pack.toml#L18-L21). The [forecast journal](crates/fmine-cli/CONTRACT.md#L213)
+uses that same ID when it scores the same worksheet and registry. A correction shows which
+inputs changed in `f2_revision`. The investigation retains the original observations through
+the first alarm, even if the corrected figure falls inside the forecast interval.
+
 ### Can the plant reproduce recovery from the lab records available at close?
 
 **FACT (synthetic example).** A controller and a metallurgist can compare three monthly statements
