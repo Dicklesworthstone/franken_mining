@@ -12,13 +12,14 @@ export const sampleWindow = { first: "2024Q1", last: "2025Q4" } as const;
 type CloseWindow = { first: string; last: string };
 const periodPattern = /^[1-9]\d{3}Q[1-4]$/;
 
+function ordinal(period: string) {
+  if (!periodPattern.test(period)) throw Error("Enter expected quarters as YYYYQ1 through YYYYQ4.");
+  return Number(period.slice(0, 4)) * 4 + Number(period[5]) - 1;
+}
+
 // DESIGN. Enumerate the agreed window independently of either export. Otherwise
 // dropping the same first or last quarter from both files looks like a clean join.
 function periods({ first, last }: CloseWindow) {
-  function ordinal(period: string) {
-    if (!periodPattern.test(period)) throw Error("Enter expected quarters as YYYYQ1 through YYYYQ4.");
-    return Number(period.slice(0, 4)) * 4 + Number(period[5]) - 1;
-  }
   const start = ordinal(first);
   const length = ordinal(last) - start + 1;
   if (length < 1 || length > 40) throw Error("Expect 1–40 consecutive quarters, earliest first.");
@@ -97,7 +98,8 @@ export async function compareExports(files: Blob[], original: string, expected: 
     }
   }
   // Preserve the pinned worksheet's definitions, never a template quarter.
-  const lines = original.split("\n\n", 1)[0]!.split("\n");
+  const header = original.split("\n\n", 1)[0]!;
+  const lines = header.split("\n");
   lines.push(`# Balance CSV SHA-256 ${balance.hash}`, `# Reported CSV SHA-256 ${reported.hash}`);
   let previousClose: number | undefined;
   const entries = quarters.map(period => {
@@ -125,12 +127,42 @@ export async function compareExports(files: Blob[], original: string, expected: 
     return { q, line, source, balanceRow: b.line, reportedCells, result };
   });
   const text = lines.join("\n") + "\n";
-  return { entries, text, hash: await fingerprint(new TextEncoder().encode(text).buffer),
+  return { entries, header, text, hash: await fingerprint(new TextEncoder().encode(text).buffer),
     balanceHash: balance.hash, reportedHash: reported.hash };
 }
 
 type Submission = Awaited<ReturnType<typeof compareExports>>;
 const amounts = ["Resource model", "Grade control", "Opening stock", "Closing stock", "Mill feed"];
+
+// DESIGN. Use only a deliberately retained submission. Include exactly the
+// preceding observation as context so recon run checks the opening balance.
+// Never duplicate overlapping quarters or imply that the earlier row was refiled.
+export async function carryGold(prior: Submission, current: Submission) {
+  if (prior.header !== current.header) throw Error("The worksheets use different definitions.");
+  const first = current.entries[0]!;
+  const last = prior.entries.at(-1)!;
+  if (current.entries.at(-1)!.q.period < prior.entries[0]!.q.period)
+    throw Error("The selected window predates the kept files. Keep the earlier close first.");
+  if (ordinal(first.q.period) > ordinal(last.q.period) + 1)
+    throw Error(`Missing quarters between the kept close ${last.q.period} and ${first.q.period}. Supply consecutive exports.`);
+  const previous = prior.entries.find(e => ordinal(e.q.period) === ordinal(first.q.period) - 1);
+  // A revision beginning at or before the first kept row has no earlier anchor.
+  if (!previous) return;
+  const close = `${previous.q.period} close I${previous.balanceRow} · ${previous.q.closing_au_kg} kg`;
+  const open = `${first.q.period} opening H${first.balanceRow} · ${first.q.opening_au_kg} kg`;
+  const difference = first.q.opening_au_kg - previous.q.closing_au_kg;
+  if (difference !== 0)
+    throw Error(`Stock differs by ${Math.abs(difference)} kg. Kept ${close}. Submitted ${open}. Check both balance files.`);
+
+  const section = (label: string, data: Submission, rows: Submission["entries"]) => [
+    `# ${label} worksheet SHA-256 ${data.hash}`,
+    `# Balance CSV SHA-256 ${data.balanceHash}`, `# Reported CSV SHA-256 ${data.reportedHash}`,
+    ...rows.map(e => `# ${e.source}\n${quarterText(e.q)}`),
+  ].join("\n");
+  const text = [current.header, section("Prior close only", prior, [previous]),
+    section("Submitted", current, current.entries)].join("\n\n");
+  return { close, open, text, hash: await fingerprint(new TextEncoder().encode(text).buffer) };
+}
 
 // DESIGN. Only compare admitted Example Ridge submissions. A change in period
 // coverage never resolves an exception. Compare each input even if ratios cancel.

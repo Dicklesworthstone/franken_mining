@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { frozen, goldExample, pairs, review } from "./review";
 import { assessGold, goldFinding, nextGoldQuarter, type GoldQuarter } from "./gold";
-import { compareExports, goldRevision, goldTemplates, sampleWindow } from "./gold-exports";
+import { carryGold, compareExports, goldRevision, goldTemplates, sampleWindow } from "./gold-exports";
 import { decision, holdbacks, micro, pocketResult, quantity, score, shift } from "./reconciliation";
 
 const root = resolve(import.meta.dir, "../..");
@@ -80,6 +80,59 @@ test("the close calendar catches silent truncation, shifts and invalid ranges in
   const decade = Array.from({ length: 40 }, (_, i) =>
     ({ ...rows[3]!, period: `${2024 + Math.floor(i / 4)}Q${1 + i % 4}` }));
   expect((await run(decade.reverse(), "2024Q1", "2033Q4")).entries).toHaveLength(40);
+});
+
+test("a perfect report can break the prior close, and a valid carry retains both sets of evidence", async () => {
+  const { rows, text } = goldExample();
+  const admit = (data: GoldQuarter[], reverse = false) => {
+    const files = Object.values(goldTemplates(data)).map(s => new Blob([s]));
+    const order = data.map(q => q.period).sort();
+    return compareExports(reverse ? files.reverse() : files, text, { first: order[0]!, last: order.at(-1)! });
+  };
+  const baseline = await admit(rows);
+  const once = { ...rows[4]!, period: "2026Q1", opening_au_kg: 280, closing_au_kg: 280, pack_f2_ratio: "1" };
+  const broken = await admit([once]);
+  expect(broken.entries[0]!.result.factors.every(f => f.matches)).toBeTrue();
+  expect(broken.entries[0]!.result.review).toBeFalse();
+  await expect(carryGold(baseline, broken)).rejects.toThrow(
+    "Stock differs by 180 kg. Kept 2025Q4 close I9 · 100 kg. Submitted 2026Q1 opening H2 · 280 kg.");
+  const fixed = { ...once, opening_au_kg: 100 };
+  const submission = await admit([fixed]);
+  const carry = (await carryGold(baseline, submission))!;
+  expect(await carryGold(baseline, await admit([fixed], true))).toEqual(carry);
+  expect(carry.hash).toBe(createHash("sha256").update(carry.text).digest("hex"));
+  for (const item of [baseline, submission]) {
+    for (const digest of [item.hash, item.balanceHash, item.reportedHash]) expect(carry.text).toContain(digest);
+    expect(carry.text).toContain(item.entries.at(-1)!.source);
+  }
+  const replay = Bun.TOML.parse(carry.text) as { quarter: GoldQuarter[] };
+  expect(replay.quarter).toEqual([baseline.entries.at(-1)!.q, submission.entries[0]!.q]);
+  expect(submission.entries).toHaveLength(1);
+  expect(submission.entries[0]!.result.residual).toBe(180);
+  expect(submission.entries[0]!.result.factors.map(f => f.matches)).toEqual([true, false, false]);
+  const later = await admit([{ ...once, period: "2026Q2" }]);
+  expect((await carryGold(submission, later))!.close).toContain("2026Q1 close I2 · 280 kg");
+  await expect(carryGold(baseline, later)).rejects.toThrow("between the kept close 2025Q4 and 2026Q2");
+  await expect(carryGold(later, baseline)).rejects.toThrow("predates");
+  await expect(carryGold(baseline, { ...submission, header: "different" })).rejects.toThrow("definitions");
+
+  // A rolling window checks the prior row left behind, never the end of the kept file.
+  const rolling = await admit([fixed, rows[7]!]);
+  const overlap = (await carryGold(baseline, rolling))!;
+  expect(overlap.close).toBe("2025Q3 close I8 · 150 kg");
+  expect(overlap.open).toBe("2025Q4 opening H3 · 150 kg");
+  expect((Bun.TOML.parse(overlap.text) as typeof replay).quarter.map(q => q.period))
+    .toEqual(["2025Q3", "2025Q4", "2026Q1"]);
+  const shifted = await admit([fixed, { ...rows[7]!, opening_au_kg: 100 }]);
+  await expect(carryGold(baseline, shifted)).rejects.toThrow("2025Q4 opening H3 · 100 kg");
+  expect(await carryGold(baseline, await admit([{ ...rows[0]!, opening_au_kg: 90 }]))).toBeUndefined();
+
+  const empty = await admit([{ ...rows[7]!, closing_au_kg: 0 }]);
+  await expect(carryGold(empty, submission)).rejects.toThrow("I2 · 0 kg");
+  const decade = Array.from({ length: 40 }, (_, i) => ({ ...rows[3]!, opening_au_kg: 0, closing_au_kg: 0,
+    period: `${2026 + Math.floor(i / 4)}Q${1 + i % 4}` }));
+  const longest = (await carryGold(empty, await admit(decade)))!;
+  expect((Bun.TOML.parse(longest.text) as typeof replay).quarter).toHaveLength(41);
 });
 
 test("revision checks follow each original and revised cell even when the reported ratios still match", async () => {
