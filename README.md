@@ -27,6 +27,24 @@ can assess forecasts against later outcomes. Each example below runs on checked-
 [blend planning](docs/cli/WORKED_EXAMPLES.md#bound-a-recovery-decision-with-untested-ore), and
 [forecast assessment](docs/cli/WORKED_EXAMPLES.md#assess-a-frozen-forecast-cohort).
 
+### Can a mine-to-mill result of 100% hide a 180 kg discrepancy?
+
+**FACT (synthetic example).** Run this [eight-quarter gold pack](tests/recon/gold_pack.toml)
+from the repository root.
+
+```sh
+fmine recon run --input tests/recon/gold_pack.toml --format markdown
+```
+
+In 2024Q1, grade control calls for 1,200 kg of gold against a 1,000 kg resource model.
+Stock rises from 100 to 220 kg, leaving 1,080 kg expected at the mill. The mill records 900 kg.
+The two ratios, 120% and 83⅓%, multiply to exactly 100%. The report flags the offset and shows
+the 180 kg shortfall. Check the stock surveys and mill measurements before assigning a cause.
+
+In 2025Q1 the metal balances, but the supplied pack says 98% where the calculation gives 100%.
+The report keeps that discrepancy separate. The example uses one declared stream at 100% project
+ownership. It establishes neither site agreement nor measurement accuracy.
+
 ### Can the plant reproduce recovery from the lab records available at close?
 
 **FACT (synthetic example).** A controller and a metallurgist can compare three monthly statements

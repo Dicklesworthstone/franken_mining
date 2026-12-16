@@ -52,13 +52,14 @@ pub(crate) const CLOSE_VERB: &str = "recon close";
 pub(crate) const CLOSE_USAGE: &str = "recon close --input <recon-posterior.toml> --out-dir <dir> (--reviewer-role <role> --against-digest <hex> | --allow-draft) [--code-revision <rev>]";
 pub(crate) const POSTERIOR_NO_CLAIM: &str = "Posterior reconciliation conditioned on declared measurement error models and balance topology. reserve_disclosure_claim=false, execution_authorized=false, geotechnical_signoff=false, regulatory_compliance_claim=false (INV-002). FrankenMining never signs human attestations.";
 pub(crate) const ROBOT_DOCS_JSON: &str = concat!(
-    r#"{"schemas":["fmine.matched-cohorts.v1","fmine.recon-posterior.v1"],"#,
+    r#"{"schemas":["fmine.matched-cohorts.v1","fmine.recon-posterior.v1","fmine.gold-pack.v1"],"#,
+    r#""gold_pack":"tests/recon/gold_pack.toml compares three registered contained-gold ratios per quarter. Run from a workspace with registries/ffactors.toml. Exact pack arithmetic only. No posterior or close.","#,
     r#""run_command":"recon run --input <worksheet.toml>","#,
     r#""close_command":"recon close --input <recon-posterior.toml> --out-dir <dir> (--reviewer-role <role> --against-digest <hex> | --allow-draft) [--code-revision <rev>]","#,
     r#""bias_scenarios":"Optional [[bias_scenario]] rows require id, independent_periods (positive integer as a string), basis (channel_units or percent_of_observed), and shifts (variable:signed_amount terms). Shifts persist simultaneously over independent periods with the declared covariance. Reports prospective test rejection probabilities.","#,
     r#""factor_intervals":"Ratio of same-channel reconciled point estimates with Fieller confidence limits from their joint Gaussian covariance at confidence_level. An unbounded or incompatible factor is withheld in recon run and blocks recon close.","#,
     r#""posterior_guards":["G-TOUCH-1 extensive-only (FMINE-REF-103)","G-TOUCH-2 identifiability attribution refusal (FMINE-REF-104)","G-TOUCH-4 F-factor definition_version & interval (FMINE-REF-107)","INV-005 gross-error commit gate (FMINE-REF-101)","INV-002 all four authority flags false"],"#,
-    r#""attestation":"recon run emits review_target_digest (BLAKE3) without writing files; recon close verifies --against-digest matches review_target_digest unless --allow-draft is passed, then writes recon_certificate.rcrt, recon_certificate.cert (FMT-CERT-1), and inputs/<locator> verifiable by fmine-verify cert --inputs-dir","#,
+    r#""attestation":"Only a posterior worksheet emits review_target_digest (BLAKE3). recon close verifies --against-digest matches review_target_digest unless --allow-draft is passed, then writes recon_certificate.rcrt, recon_certificate.cert (FMT-CERT-1), and inputs/<locator> verifiable by fmine-verify cert --inputs-dir","#,
     r#""example":"tests/recon/posterior_gb24.toml"}"#,
 );
 

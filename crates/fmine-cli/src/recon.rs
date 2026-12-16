@@ -4,6 +4,7 @@
 //! reconciliation and certificate sealing.
 
 pub mod hindcast;
+mod pack;
 pub mod posterior;
 
 use std::collections::BTreeSet;
@@ -14,7 +15,7 @@ use fmine_evidence::{Refusal, RefusalCode};
 use fmine_flow::compensation::{
     CompensationClass, WithinFactorInput, detect_within_factor_compensation,
 };
-use fmine_registry::toml_subset::{TomlField, TomlValue, parse_subset};
+use fmine_registry::toml_subset::{TomlDoc, TomlField, TomlValue, parse_subset};
 use fmine_units::{ExactQty, UnitsError};
 
 use crate::worksheet_input::markdown_cell;
@@ -189,8 +190,7 @@ fn classify(input: &WithinFactorInput) -> Result<&'static str, Refusal> {
     }
 }
 
-fn screen(text: &str, anchor: &SourceAnchor) -> Result<Envelope, Refusal> {
-    let doc = parse_subset(text).map_err(|e| input_error(e.to_string()))?;
+fn screen(doc: &TomlDoc, anchor: &SourceAnchor, bytes: usize) -> Result<Envelope, Refusal> {
     keys(
         &doc.top,
         &[
@@ -341,7 +341,7 @@ fn screen(text: &str, anchor: &SourceAnchor) -> Result<Envelope, Refusal> {
     }
     markdown.push_str(&format!("\n{flagged} of {} cohorts need review.\n\nSource {} (SHA-256 `{}`). Inputs are assumed and uncalibrated.\n\n{NO_CLAIM}\n",
         rows.len(),markdown_cell(&anchor.artifact_path),Digest32(anchor.artifact_sha256)));
-    let source = worksheet_input::source_json(anchor, text.len());
+    let source = worksheet_input::source_json(anchor, bytes);
     let payload = format!(
         "{{\"schema\":\"fmine.matched-cohort-result.v1\",\"source\":{source},\"site\":{},\"period\":{},\"element\":{},\"ownership_basis\":{},\"factor\":\"matched_cohort.actual_over_call@v1\",\"evidence\":\"assumed\",\"calibration\":\"uncalibrated\",\"confidentiality\":\"internal\",\"tolerance_bps\":{tol},\"review_count\":{flagged},\"cohorts\":[{}]}}",
         quote(site),
@@ -358,24 +358,15 @@ fn screen(text: &str, anchor: &SourceAnchor) -> Result<Envelope, Refusal> {
 pub(super) fn execute(input: &Path, root: &Path) -> Envelope {
     let result = worksheet_input::read(&root.join(input), "reconciliation worksheet", 1024 * 1024)
         .and_then(|(text, source)| {
-            let is_posterior = parse_subset(&text)
-                .ok()
-                .and_then(|doc| {
-                    doc.top
-                        .iter()
-                        .find(|f| f.key == "schema")
-                        .and_then(|f| match &f.value {
-                            TomlValue::Str(s) => Some(s == posterior::POSTERIOR_SCHEMA),
-                            TomlValue::Int(_) => None,
-                        })
-                })
-                .unwrap_or(false);
-            if is_posterior {
-                posterior::run_posterior(&text, &source, input)
-            } else {
-                let mut env = screen(&text, &source)?;
-                env.no_claim = Some(NO_CLAIM);
-                Ok(env)
+            let doc = parse_subset(&text).map_err(|e| input_error(e.to_string()))?;
+            match label(&doc.top, "schema")? {
+                posterior::POSTERIOR_SCHEMA => posterior::run_posterior(&text, &source, input),
+                pack::SCHEMA => pack::run(&doc, &source, text.len(), root),
+                _ => {
+                    let mut env = screen(&doc, &source, text.len())?;
+                    env.no_claim = Some(NO_CLAIM);
+                    Ok(env)
+                }
             }
         });
     result.unwrap_or_else(|e| {
@@ -393,8 +384,9 @@ mod tests {
 
     fn run(text: &str) -> Result<Envelope, Refusal> {
         screen(
-            text,
+            &parse_subset(text).map_err(|e| input_error(e.to_string()))?,
             &SourceAnchor::new("sample.toml", sha256(text.as_bytes()).0, "worksheet"),
+            text.len(),
         )
     }
 

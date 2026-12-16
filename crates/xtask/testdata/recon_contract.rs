@@ -46,31 +46,13 @@ mod posterior_controls {
     use fmine_io::omf::json::{Json, parse};
     use std::path::Path;
     use std::process::Command;
-    use std::sync::atomic::{AtomicU64, Ordering};
 
     const MODEL: &str = include_str!("../../../tests/recon/bias_power.toml");
-    static NEXT: AtomicU64 = AtomicU64::new(0);
 
     fn run(model: &str, format: &str) -> (i32, String) {
-        let root = std::env::temp_dir().join(format!(
-            "fmine-power-{}-{}",
-            std::process::id(),
-            NEXT.fetch_add(1, Ordering::Relaxed)
-        ));
-        std::fs::create_dir(&root).unwrap();
-        std::fs::write(root.join("balance.toml"), model).unwrap();
-        let output = Command::new(env!("CARGO_BIN_EXE_fmine"))
-            .args(["recon", "run", "--input", "balance.toml", "--workspace"])
-            .arg(&root)
-            .args(["--format", format])
-            .output()
-            .unwrap();
-        let _ = std::fs::remove_dir_all(root);
-        (
-            output.status.code().unwrap_or(-1),
-            String::from_utf8(output.stdout).unwrap(),
-        )
+        super::run_with_registry(model, format, None)
     }
+
     fn number(row: &Json, key: &str) -> f64 {
         row.get(key).and_then(Json::f64).unwrap()
     }

@@ -197,10 +197,23 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   and explicitly synthesizing `C2 §4.5f` rules-only, `E168` absent-control, `E382` `< 5%` density lab check,
   `E383` sparse density grid, and uncertified-batch gaps.
 
-- DESIGN (BD-162, plan §20.9). `recon run --input <worksheet.toml>` supports both `fmine.matched-cohorts.v1`
+- DESIGN (bd-7ehc.1, §20.4). `recon run --input tests/recon/gold_pack.toml` checks a read-only
+  `fmine.gold-pack.v1` worksheet and binds both it and `registries/ffactors.toml` by SHA-256.
+  Declare one matching mine and mill stream, `open_pit_standard`, `project_100_pct`, versioned
+  keys and consecutive quarters in contained kg Au. Supply decimal ratios (1 means 100%).
+  Delivery equals grade control plus opening stock less closing stock. Adjacent balances must
+  join exactly. The composite is (grade control / depleted resource) × (mill feed / delivery).
+  Its equivalent denominator is algebraic and supplies no estimate of stock provenance.
+  R0 compares exact declared points within the pack's absolute tolerance in basis points.
+  Separately, the composite definition's review band flags opposing component deviations
+  hidden inside a near-unity product. Every mismatch remains in the successful comparison
+  result. Unsupported bases, unmatched streams, missing stock and nonpositive denominators
+  refuse the worksheet. This supplies no fitted interval, calibration, attestation or close.
+
+- DESIGN (BD-162, plan §20.9). `recon run --input <worksheet.toml>` supports `fmine.matched-cohorts.v1`
   screening and `fmine.recon-posterior.v1` Touchstone WLS, gross-error, F-factor (`G-TOUCH-4`), hierarchical
-  bias, identifiability (`G-TOUCH-2`), and Measurement VOI runs, emitting a replay-stable `review_target_digest`
-  without writing files. `recon close --input <recon-posterior.toml> --out-dir <dir>` enforces `INV-005`
+  bias, identifiability (`G-TOUCH-2`), and Measurement VOI runs. Only posterior runs emit a replay-stable
+  `review_target_digest` without writing files. `recon close --input <recon-posterior.toml> --out-dir <dir>` enforces `INV-005`
   (`FMINE-REF-101` gross-error gate), `G-TOUCH-4` (`FMINE-REF-107`), human digest attestation (`FMINE-REF-505`
   on stale `--against-digest` unless `--allow-draft`), append-only non-overwrite, and seals canonical
   `recon_certificate.rcrt` + `recon_certificate.cert` (`FMT-CERT-1`) + `inputs/<locator>` verified offline

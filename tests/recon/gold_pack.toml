@@ -1,0 +1,107 @@
+# DESIGN. Invented, single-stream open pit. All masses are kg of contained gold.
+# Pack figures are ratios (1 = 100%). They are independent inputs to the comparison.
+schema = "fmine.gold-pack.v1"
+site = "Example Ridge"
+site_profile = "open_pit_standard"
+mine_stream = "North pit to mill A"
+mill_stream = "North pit to mill A"
+ownership_basis = "project_100_pct"
+f1_key = "F1_metal_au@v1"
+f2_key = "F2_metal_au@v1"
+f3_key = "F3_metal_au@v1"
+pack_tolerance_bps = 1
+
+# 120 kg build. Delivery = 1080. The product (6/5) × (5/6) is exactly one.
+[[quarter]]
+period = "2024Q1"
+resource_au_kg = 1000
+grade_control_au_kg = 1200
+opening_au_kg = 100
+closing_au_kg = 220
+mill_feed_au_kg = 900
+pack_f1_ratio = "1.20"
+pack_f2_ratio = "0.8333"
+pack_f3_ratio = 1
+
+# The entire 120 kg draw reaches the mill.
+[[quarter]]
+period = "2024Q2"
+resource_au_kg = 1000
+grade_control_au_kg = 1000
+opening_au_kg = 220
+closing_au_kg = 100
+mill_feed_au_kg = 1120
+pack_f1_ratio = 1
+pack_f2_ratio = 1
+pack_f3_ratio = 1
+
+# Exactly 500 bp from unity.
+[[quarter]]
+period = "2024Q3"
+resource_au_kg = 1000
+grade_control_au_kg = 1050
+opening_au_kg = 100
+closing_au_kg = 100
+mill_feed_au_kg = 1050
+pack_f1_ratio = "1.05"
+pack_f2_ratio = 1
+pack_f3_ratio = "1.05"
+
+# Exactly one basis point from the supplied pack.
+[[quarter]]
+period = "2024Q4"
+resource_au_kg = 1000
+grade_control_au_kg = 1000
+opening_au_kg = 100
+closing_au_kg = 100
+mill_feed_au_kg = 1000
+pack_f1_ratio = 1
+pack_f2_ratio = 1
+pack_f3_ratio = "0.9999"
+
+# Deliberate pack discrepancy despite a balanced quarter.
+[[quarter]]
+period = "2025Q1"
+resource_au_kg = 1000
+grade_control_au_kg = 1000
+opening_au_kg = 100
+closing_au_kg = 100
+mill_feed_au_kg = 1000
+pack_f1_ratio = 1
+pack_f2_ratio = "0.98"
+pack_f3_ratio = 1
+
+# Opposite sign compensation. (9/10) × (10/9) = 1.
+[[quarter]]
+period = "2025Q2"
+resource_au_kg = 1000
+grade_control_au_kg = 900
+opening_au_kg = 100
+closing_au_kg = 100
+mill_feed_au_kg = 1000
+pack_f1_ratio = "0.90"
+pack_f2_ratio = "1.1111"
+pack_f3_ratio = 1
+
+# Visible 95 kg shortfall. The pack is accurate.
+[[quarter]]
+period = "2025Q3"
+resource_au_kg = 1000
+grade_control_au_kg = 1000
+opening_au_kg = 100
+closing_au_kg = 150
+mill_feed_au_kg = 855
+pack_f1_ratio = 1
+pack_f2_ratio = "0.90"
+pack_f3_ratio = "0.90"
+
+[[quarter]]
+period = "2025Q4"
+resource_au_kg = 1000
+grade_control_au_kg = 1000
+opening_au_kg = 150
+closing_au_kg = 100
+mill_feed_au_kg = 1050
+pack_f1_ratio = 1
+pack_f2_ratio = 1
+pack_f3_ratio = 1

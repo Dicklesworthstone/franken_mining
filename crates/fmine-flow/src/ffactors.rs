@@ -333,20 +333,38 @@ pub fn compute_posterior_ffactor(
     })
 }
 
-/// Format an exact rational ratio as a deterministic 4-decimal percentage string (e.g. `101.20%`)
+/// Format an exact rational ratio as a deterministic 4-decimal percentage string (e.g. `101.2000%`)
 /// using integer rounding halves away from zero (no bare `f64`).
 #[must_use]
 pub fn format_exact_pct_4dp(q: ExactQty) -> String {
-    // Scale by 100 * 10_000 = 1_000_000 to get basis points * 100 (4 decimal places of %).
     let sign = if q.num() < 0 { "-" } else { "" };
-    let num_abs = q.num().unsigned_abs();
-    let den_abs = q.den().unsigned_abs();
-    let scaled_num = num_abs.saturating_mul(1_000_000);
-    let half_den = den_abs / 2;
-    let rounded = scaled_num.saturating_add(half_den) / den_abs;
-    let whole = rounded / 10_000;
-    let frac = rounded % 10_000;
-    format!("{sign}{whole}.{frac:04}%")
+    let n = q.num().unsigned_abs();
+    let d = q.den().unsigned_abs();
+    // DESIGN. Extract six fractional digits without scaling an i128-sized numerator.
+    // Each sum of two remainders is below 2*d and fits u128 even for d = i128::MAX.
+    let mut rem = n % d;
+    let mut digits = 0_u32;
+    for _ in 0..6 {
+        let prev = rem;
+        rem = 0;
+        digits *= 10;
+        for _ in 0..10 {
+            rem += prev;
+            if rem >= d {
+                rem -= d;
+                digits += 1;
+            }
+        }
+    }
+    digits += u32::from(rem * 2 >= d);
+    let units = n / d + u128::from(digits / 1_000_000);
+    let pct = digits / 10_000 % 100;
+    let frac = digits % 10_000;
+    if units == 0 {
+        format!("{sign}{pct}.{frac:04}%")
+    } else {
+        format!("{sign}{units}{pct:02}.{frac:04}%")
+    }
 }
 
 /// Enforce `G-TOUCH-4` (`BD-278`, plan §20.4): render a [`PosteriorFFactor`] strictly with its
@@ -470,6 +488,25 @@ mod tests {
     use std::path::PathBuf;
 
     use crate::graph::{FlowNode, FlowStream, NodeClass, StockpileMixingModel};
+
+    #[test]
+    fn factor_percent_rounds_without_saturating_the_scaled_numerator() {
+        for (n, d, expected) in [
+            (i128::MAX - 1, i128::MAX, "100.0000%"),
+            (i128::MAX / 2, i128::MAX, "50.0000%"),
+            (
+                i128::MIN,
+                1,
+                "-17014118346046923173168730371588410572800.0000%",
+            ),
+            (1_999_999, 2_000_000, "100.0000%"),
+            (-1, 2_000_000, "-0.0001%"),
+            (1, 2_000_001, "0.0000%"),
+            (1012, 1000, "101.2000%"),
+        ] {
+            assert_eq!(format_exact_pct_4dp(ExactQty::new(n, d).unwrap()), expected);
+        }
+    }
 
     #[test]
     fn test_ffactor_posterior_definitions_registry_and_mutual_compensation_detection() {

@@ -456,7 +456,7 @@ description = "Emit machine-readable documentation for all CLI verbs, exit codes
 path = "recon run"
 subsystem = "Touchstone"
 mutates_authority = false
-description = "Run matched-cohort reconciliation screening or Touchstone posterior balance, bias, and identifiability analysis without mutating authority"
+description = "Screen matched cohorts, compare stock-adjusted gold packs, or run Touchstone posterior balance, bias, and identifiability analysis without mutating authority"
 
 [[verb]]
 path = "recon hindcast"
