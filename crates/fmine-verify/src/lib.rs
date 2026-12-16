@@ -29,10 +29,14 @@ fn escape_json(s: &str) -> String {
 }
 
 fn format_error(err: &VerifyError) -> (String, u8) {
+    format_error_fields(err, "")
+}
+
+fn format_error_fields(err: &VerifyError, fields: &str) -> (String, u8) {
     let exit_code = err.exit_code();
     let code = err.to_refusal().map_or("USAGE_ERROR", |r| r.code);
     let json = format!(
-        "{{\"status\":\"refused\",\"code\":\"{}\",\"exit_code\":{},\"detail\":\"{}\"}}",
+        "{{\"status\":\"refused\",\"code\":\"{}\",\"exit_code\":{},{fields}\"detail\":\"{}\"}}",
         escape_json(code),
         exit_code,
         escape_json(&err.to_string())
@@ -44,13 +48,14 @@ fn format_error(err: &VerifyError) -> (String, u8) {
 #[must_use]
 pub fn run_cli(args: &[String]) -> (String, u8) {
     let res = match args.first().map(String::as_str) {
+        Some("aisc") => return checks::aisc::run(&args[1..]),
         Some("cert") => run_cert(&args[1..]),
         Some("plancert") => run_plancert(&args[1..]),
         Some("cas") => run_cas(&args[1..]),
         Some("synccert") => run_synccert(&args[1..]),
         Some("segment") => run_segment(&args[1..]),
         _ => Err(VerifyError::Usage(
-            "expected: fmine-verify <cert <file> [--inputs-dir <dir>] | plancert <file> [--inputs-dir <dir>] | cas <dir> <root-hex> | synccert <file> | segment <file>>"
+            "expected: fmine-verify <cert <file> [--inputs-dir <dir>] | plancert <file> [--inputs-dir <dir>] | cas <dir> <root-hex> | synccert <file> | segment <file> | aisc <dir> <certificate-digest>>"
                 .to_string(),
         )),
     };

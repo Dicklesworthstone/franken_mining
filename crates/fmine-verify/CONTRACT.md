@@ -19,6 +19,11 @@ Std-only offline auditor verifier (`BD-140`, `GOAL-024`, plan §33.6). Verifies 
 
 ## 2. Inputs
 - Read-only local files or directories passed on the command line or to the library functions in `checks`:
+  - DESIGN (bd-k9sj). `aisc <directory> <trusted-certificate-digest>` reads a single
+    internal review of full-project monthly gold AISC. The supplied digest must come from
+    the custodian separately. The directory contains `certificate.fmne` (FMT-CERT-1),
+    `post-NNNN.fmne` (FMT-POST-1, zero-based contiguous parts), `activity.json`,
+    `map.fmne` (ACMP), `profile.fmne` (ASCP) and `sold.oz`. The total limit is 64 MiB.
   - `cert <file> [--inputs-dir <dir>]`: an `FMT-CERT-1` binary frame and optional directory containing the certificate's input closure;
   - `cas <cas-dir> <root-sha256-hex>`: a local `FMT-CAS-1` store directory and expected 64-hex-character Merkle root;
   - `synccert <file>`: an `FMNE` + `SCER` `SyncCert` frame;
@@ -32,7 +37,8 @@ Std-only offline auditor verifier (`BD-140`, `GOAL-024`, plan §33.6). Verifies 
   - `8` (`FMINE-REF-505`) on ANY tamper, CRC32C failure, digest mismatch, Merkle root mismatch, missing published chunk, torn tail, or MMR proof failure;
   - `5` (`FMINE-REF-506`) on missing or unreadable top-level input file/directory;
   - `2` on CLI usage error.
-- Emits no `Claim`s and mutates no files.
+- Emits no `Claim`s and mutates no files. AISC output includes internal account and
+  movement details. Protect it as carefully as the input directory.
 
 ## 4. Invariants
 - Any single-bit flip in a verified `FMT-CERT-1` certificate, referenced input file, `FMT-CAS-1` manifest or chunk, `SyncCert` proof, or `FMT-SEG-1` segment causes a refusal with exit code `8` (`FMINE-REF-505`).
@@ -57,7 +63,11 @@ Not applicable: emits cryptographic verification verdicts rather than domain `Cl
 
 ## 8. Validity domain
 - Single-file / single-store offline verification up to `MAX_FRAME_BYTES` (64 MiB) per frame and `MAX_SEGMENT_BYTES` (256 MiB) per segment.
-- Verifies cryptographic integrity, canonical encoding, and proof consistency; does not re-execute domain engines or assert external timestamp/issuer authority.
+- DESIGN. The AISC profile independently checks the posting limits, keyed splits, proof
+  paths, exact leg and account sums, approved map binding and signed cost arithmetic.
+  The result digest commits to the fanout-16 root over the ordered input SHA-256 values
+  and the reduced USD per gold ounce sold. Input failures skip arithmetic. A readable,
+  correctly hashed input set can still fail arithmetic or proof checks.
 
 ## 9. Oracles
 - Known-answer tamper tests in `tests/tamper_exit_8.rs` executing the compiled `fmine-verify` binary on valid and single-bit-flipped `FMT-CERT-1`, `FMT-CAS-1`, `SyncCert`, and `FMT-SEG-1` artifacts.
@@ -67,13 +77,17 @@ Not applicable: emits cryptographic verification verdicts rather than domain `Cl
 - `tests/gate_sync_01.rs`: `GATE-SYNC-01` (`BD-109`, plan §26.12) 1,000-seed deterministic partition, link-drop, exact-wire duplicate retransmission, lease-rotation, `INV-012` gluing, and `OB-SEAL` crash-at-boundary matrix verified against all five `fmine-lab` Bedrock FM oracles plus five planted-fault negative controls (`docs/delivery/GATE-SYNC-01.md`).
 
 ## 10. Known gaps
-- `FMT-POST-1` Merkle-folded posting detail verification against `franken_accounting` rows will be added once WP-13 (`fmine-fa-bridge`) lands.
+- The bridge parses the supplied FA response and projects the account amounts and metric
+  treatments. The offline reader checks those amounts against the actual posting proofs
+  and binds the original response by hash. It relies on the custodian for native FA
+  authenticity, rule approval, sales evidence and completeness. It cannot attest to a full
+  ledger, issue a posting or extrapolate to a different basis. The example uses synthetic data.
 - BitwisePortable full-snapshot re-execution check awaits engine runner integration in M1+.
 
 ## 11. Public API
 - `checks::{VerifyError, verify_certificate_bytes, verify_certificate_file, verify_plan_cert_bytes, verify_plan_cert_file, verify_cas_root, verify_sync_cert_bytes, verify_sync_cert_file, verify_segment_file, verify_mmr_inclusion, parse_digest32_hex}`
 - `run_cli(args: &[String]) -> (String, u8)`
-- Binary `fmine-verify` (`cert | plancert | cas | synccert | segment`).
+- Binary `fmine-verify` (`cert | plancert | cas | synccert | segment | aisc`).
 
 ## 12. Proof obligations
 - `PO-BED-2` (offline MMR prefix-consistency verification): `test_fmine_verify_synccert_mmr_proof_and_tamper_exits_8`.

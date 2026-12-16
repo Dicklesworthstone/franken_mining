@@ -15,6 +15,7 @@ fmine-evidence = { path = "../fmine-evidence" }
 fmine-io = { path = "../fmine-io" }
 fmine-ledger = { path = "../fmine-ledger" }
 fmine-metrics = { path = "../fmine-metrics" }
+fmine-object = { path = "../fmine-object" }
 fmine-registry = { path = "../fmine-registry" }
 fmine-runtime = { path = "../fmine-runtime" }
 fmine-units = { path = "../fmine-units" }

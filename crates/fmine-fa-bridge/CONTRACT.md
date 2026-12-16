@@ -20,6 +20,9 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
   FA reads and validates the token. The bridge forwards only its path.
 - Dependencies: `fmine-core`, `fmine-evidence`, `fmine-ledger` (RFC 6962 MMR roots & inclusion proofs for `BD-217`), `fmine-registry`, and `fmine-runtime` for the owned process runner. The allowed same-layer edge to `fmine-io` reuses the bounded JSON reader.
 
+- DESIGN (bd-k9sj). The internal AISC review uses `fmine-object` for the ordered fanout-16
+  commitment to certificate inputs. It opens no object store.
+
 ## 3. Outputs
 - `PostingAutomaton` / `SlotRuntime` / `TransitionLogEntry` / `A1Report` (`automaton` module, `BD-214`): single table-driven `step(state, event)` state transitions, Petri obligation conservation ledger, deterministic BLAKE3 replay digests, and `§26.9 A1` static verification reports.
 - `Result<FaCommand, Refusal>` from `plan_trunk_post`: admitted book, channel and key or a typed `fmine_evidence::Refusal`.
@@ -65,6 +68,16 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
   and every account treatment in report order. Explicit map exclusions are visible alongside
   accounts mapped to lines that the chosen metric definition excludes. The exact metric and its
   registered line treatments remain available on the receipt.
+- DESIGN (bd-k9sj). `cost_activity::audit::AiscReview::export` checks the retained activity
+  response against the caller's independent digest and native coordinate. It evaluates the
+  approved map and metric Claims, then compares each debit and credit with the supplied
+  movements folded by `fold_slot`. The custodian declares which local book corresponds to
+  the native book and classifies the complete inputs. A wall above Internal prevents export.
+  This profile requires one full-project calendar month (`YYYY-MM`), one cost slot,
+  USD cents, `aisc@wgc-2018` and a sold gold Claim with one source containing the exact
+  positive integer ounces as ASCII digits. `export_to` creates a new directory, private on
+  Unix, and writes the certificate last. Interrupted writes may leave an incomplete directory.
+  The separately retained certificate digest binds every file. The result authorizes no posting.
 - DESIGN (BD-215). `ExternalPostIntent::check_commit_receipt` checks the trusted finance runner's
   exit status and NDJSON acknowledgement against the exact admitted Original plan. It rehashes
   the binary plan and its framed certificate, then checks the receipt's entry identity, both

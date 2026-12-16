@@ -383,6 +383,7 @@ dependencies = [
  "fmine-io",
  "fmine-ledger",
  "fmine-metrics",
+ "fmine-object",
  "fmine-registry",
  "fmine-runtime",
  "fmine-units",

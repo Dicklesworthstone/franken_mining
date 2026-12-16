@@ -108,6 +108,29 @@ audit choice and review target against the sealed records. A changed report cann
 result. A draft stays a draft. Reproducing the calculation establishes neither who reviewed
 it nor whether the site's measurements were accurate.
 
+### Can an auditor reconstruct one month of AISC offline?
+
+**DESIGN.** This synthetic March close has 65 movements, two posting batches and one
+gold sales quantity. The example prints the certificate digest and writes a new directory.
+Choose an unused path. For a real internal review, supply the digest to the reviewer separately.
+
+```sh
+review_dir="$(mktemp -d)/march"
+pin=$(cargo run --quiet -p fmine-verify --example aisc_review -- "$review_dir" "$(git rev-parse HEAD)")
+cargo run --quiet -p fmine-verify -- aisc "$review_dir" "$pin"
+```
+
+**INFERENCE (synthetic [inputs](crates/fmine-verify/examples/aisc_review.rs)).** Account
+`6100` contributes 150,001 cents. The liability in `2100` offsets the expense and contributes
+zero to AISC. Dividing $1,500.01 by 100 ounces sold gives exactly $15.0001 per ounce
+(`150001/10000`). Follow `accounts` to `lines` by account code and inspect the movement,
+ledger batch and Merkle root. The `sold_source` and `sold_locator` fields identify the denominator.
+
+**DESIGN.** The recipient needs only `fmine-verify`, the directory and the trusted digest.
+Keep all three and the detailed output internal. A successful replay checks the supplied
+evidence and arithmetic. It does not authenticate the issuer, prove the book complete or
+authorize a posting.
+
 ### Do the three costs per ounce use the same sales volume?
 
 ```sh

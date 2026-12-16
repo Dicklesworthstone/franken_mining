@@ -1,6 +1,8 @@
 //! DESIGN (BD-061, plan §21.6): convert certified period activity through an explicitly approved account map.
 //! Determinism: Exact
 
+pub mod audit;
+
 use std::collections::BTreeMap;
 
 use fmine_claim::{Claim, Confidentiality, Representation, SpatialSupport};

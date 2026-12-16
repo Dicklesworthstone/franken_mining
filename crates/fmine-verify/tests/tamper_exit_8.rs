@@ -6,6 +6,9 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+#[path = "tamper_exit_8/aisc.rs"]
+mod aisc;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::Command;

@@ -1,0 +1,283 @@
+//! DESIGN (bd-k9sj). Internal, single-site monthly review of a retained FA reply.
+//! The caller pins the reply and account map independently. No service or authority writes.
+//! Determinism: Exact
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use fmine_claim::{Claim, Confidentiality};
+use fmine_core::cert::{Certificate, DeterminismClass, InputDigest};
+use fmine_core::{Digest32, Encoder, sha256};
+use fmine_evidence::{Refusal, RefusalCode};
+use fmine_metrics::definitions::{
+    CostUnit, bundled_registry,
+    claims::{CostInput, CostValue, Treatment},
+};
+use fmine_metrics::guidance::Ownership;
+use fmine_object::merkle::fanout16_root;
+
+use super::{AccountCostMap, AccountCostTreatment, evaluate_certified_activity};
+use crate::client::{ActivityExpectation, checked_activity};
+use crate::{
+    BookRow, FoldSlotRequest, LedgerOfRecord, SourceMovement, encode_fmt_post_1, fold_slot,
+};
+
+/// DESIGN. The local book / native book pairing is declared by the custodian.
+/// `classification` covers the movements, native reply and supporting documents.
+pub struct AiscReview<'a> {
+    pub book: &'a BookRow,
+    pub slot: &'a FoldSlotRequest,
+    pub movements: &'a [SourceMovement],
+    pub expected: ActivityExpectation<'a>,
+    pub reply: &'a [u8],
+    pub reply_sha256: Digest32,
+    pub map: &'a AccountCostMap<'a>,
+    pub approved_map_sha256: Digest32,
+    pub claims: &'a [Claim<CostInput>],
+    pub classification: &'a Confidentiality,
+}
+
+/// Internal only. Retain the certificate digest separately from the delivered files.
+pub struct AiscPacket {
+    pub certificate: Certificate,
+    pub files: BTreeMap<String, Vec<u8>>,
+}
+
+fn mismatch(detail: &str) -> Refusal {
+    Refusal::new(RefusalCode::BasisMismatch105, detail)
+}
+
+impl AiscReview<'_> {
+    /// Write a fresh internal review directory. Publish the certificate last so
+    /// interrupted exports cannot be mistaken for a complete review.
+    pub fn export_to(&self, revision: &str, directory: &Path) -> Result<Digest32, Refusal> {
+        use std::io::Write as _;
+        let packet = self.export(revision)?;
+        let write_error = |e: std::io::Error| {
+            Refusal::new(
+                RefusalCode::InputMissingOrUnreadable506,
+                format!("AISC export: {e}"),
+            )
+        };
+        let mut dir = std::fs::DirBuilder::new();
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::DirBuilderExt as _;
+            dir.mode(0o700);
+        }
+        dir.create(directory).map_err(write_error)?;
+        let write = |name: &str, bytes: &[u8]| {
+            std::fs::File::create_new(directory.join(name))
+                .and_then(|mut file| file.write_all(bytes))
+                .map_err(write_error)
+        };
+        for (name, bytes) in &packet.files {
+            write(name, bytes)?;
+        }
+        let bytes = packet
+            .certificate
+            .to_bytes()
+            .map_err(|_| mismatch("invalid certificate"))?;
+        write("certificate.fmne", &bytes)?;
+        Ok(packet.certificate.certificate_digest)
+    }
+
+    /// Replay the retained trial balance and export only a closed population. The
+    /// native reply remains evidence supplied by the caller, never a new FA attestation.
+    pub fn export(&self, revision: &str) -> Result<AiscPacket, Refusal> {
+        let internal = Confidentiality::internal();
+        if let Some(code) = self.classification.refusal_over(&internal) {
+            return Err(Refusal::new(code, "AISC bundle exceeds Internal scope"));
+        }
+        for claim in self.claims {
+            claim.verify_export_clearance(&internal)?;
+            claim.check_id()?;
+        }
+        if self.reply.len() > 64 * 1024 * 1024 || sha256(self.reply) != self.reply_sha256 {
+            return Err(Refusal::new(
+                RefusalCode::DigestMismatch505,
+                "FA reply changed",
+            ));
+        }
+        let activity = checked_activity(0, self.reply.to_vec(), self.expected)
+            .map_err(|_| mismatch("FA activity differs from the selected native coordinate"))?;
+        let registry = bundled_registry().map_err(|_| mismatch("missing metric registry"))?;
+        let receipt = evaluate_certified_activity(
+            &registry,
+            &activity,
+            self.map,
+            self.approved_map_sha256,
+            self.claims,
+            &internal,
+        )?;
+        let result = receipt.cost().summary();
+        let scope = &result.scope;
+        let period = scope.period;
+        let month = format!("{:04}-{:02}", period.year, period.first_month);
+        let slot = self.slot;
+        let native = self.expected;
+        if self.book.ledger_of_record != LedgerOfRecord::Fa
+            || self.book.book_id != slot.book_id
+            || self.book.site != slot.site_id
+            || scope.subject != slot.site_id
+            || scope.ownership != Ownership::Full
+            || period.first_month != period.last_month
+            || slot.period != month
+            || !slot.effective_date.starts_with(&format!("{month}-"))
+            || slot.family_or_step != "cost"
+            || slot.slot_kind != "extsub"
+            || slot.unit_decimals.len() != 1
+            || slot.unit_decimals.get("USD") != Some(&2)
+            || native.native_book == [0; 16]
+            || native.certificate == Digest32([0; 32])
+            || native.period != month
+            || result.definition != "aisc@wgc-2018"
+            || !result.declared_complete
+            || result.unit != CostUnit::GoldOunceSold
+            || result.primary_metal_share.is_some()
+            || result.quantity.den() != 1
+            || result.quantity.num() <= 0
+            || result.quantity.num().checked_mul(100).is_none()
+            || self.map.rules.keys().any(|key| key.len() > 512)
+        {
+            return Err(mismatch(
+                "requires one matching calendar month, FA book, full project, USD cents and whole gold ounces sold",
+            ));
+        }
+        let sold = self
+            .claims
+            .iter()
+            .find(|c| matches!(c.value.value, CostValue::SoldOunces(_)))
+            .ok_or_else(|| mismatch("missing sold ounce Claim"))?;
+        let [source] = sold.anchors.as_slice() else {
+            return Err(mismatch("one source for the sold quantity is required"));
+        };
+        // This profile accepts only a standalone canonical decimal count of ounces.
+        let quantity = result.quantity.num().to_string().into_bytes();
+        if sha256(&quantity).0 != source.artifact_sha256
+            || source.artifact_path.is_empty()
+            || source.artifact_path.len() > 4096
+            || source.locator.is_empty()
+            || source.locator.len() > 4096
+        {
+            return Err(mismatch(
+                "sold ounce source must hash the exact integer count",
+            ));
+        }
+        let folded = fold_slot(slot, self.movements)?;
+        let mut totals = BTreeMap::<&str, [i128; 2]>::new();
+        for (leg, amount) in &folded.total_folded_by_leg {
+            let value = &mut totals.entry(&leg.account).or_default()[usize::from(leg.side.tag())];
+            *value = value
+                .checked_add(*amount)
+                .ok_or_else(|| mismatch("account total overflow"))?;
+        }
+        let mut profile = Encoder::new_frame(*b"ASCP", 1);
+        for value in [
+            &slot.book_id,
+            &scope.issuer,
+            &slot.site_id,
+            &month,
+            &scope.basis,
+            &slot.feed,
+            &slot.effective_date,
+            &result.definition,
+            &result.definition_tag,
+        ] {
+            if value.is_empty() || value.len() > 512 {
+                return Err(mismatch("AISC profile field outside bounds"));
+            }
+            profile.put_str(value);
+        }
+        profile.put_u32(slot.generation);
+        profile.put_fixed(&native.native_book);
+        profile.put_u64(native.known_at);
+        profile.put_fixed(native.certificate.as_bytes());
+        profile.put_str(receipt.cost().digest());
+        profile.put_str(&sold.claim_id.to_string());
+        profile.put_str(&source.artifact_path);
+        profile.put_str(&source.locator);
+        profile.put_u64(receipt.accounts().len() as u64);
+        for decision in receipt.accounts() {
+            let row = decision.row;
+            if row.account.len() > 64
+                || !row
+                    .account
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
+            {
+                return Err(mismatch(
+                    "FA account is outside the posting identifier domain",
+                ));
+            }
+            let pair = [row.debit_usd_cents, row.credit_usd_cents];
+            if totals.remove(row.account.as_str()).unwrap_or_default() != pair {
+                return Err(mismatch(
+                    "folded debits or credits differ from the FA activity row",
+                ));
+            }
+            profile.put_str(&row.account);
+            profile.put_i128(pair[0]);
+            profile.put_i128(pair[1]);
+            let treatment = match decision.treatment {
+                AccountCostTreatment::Exclude => "unmapped",
+                AccountCostTreatment::Map { item, .. } => result
+                    .contributions
+                    .iter()
+                    .find(|line| line.item == item)
+                    .map(|line| line.treatment.as_str())
+                    .ok_or_else(|| mismatch("mapped account has no cost contribution"))?,
+            };
+            profile.put_str(treatment);
+        }
+        if !totals.is_empty()
+            || result
+                .contributions
+                .iter()
+                .all(|c| c.treatment == Treatment::Excluded)
+        {
+            return Err(mismatch("unmatched account or no admitted cost line"));
+        }
+        let mut files = BTreeMap::from([
+            ("activity.json".to_string(), self.reply.to_vec()),
+            ("map.fmne".into(), receipt.approved_mapping_bytes().to_vec()),
+            ("profile.fmne".into(), profile.finish()),
+            ("sold.oz".into(), quantity),
+        ]);
+        for (index, batch) in folded.batches.iter().enumerate() {
+            files.insert(format!("post-{index:04}.fmne"), encode_fmt_post_1(batch)?);
+        }
+        let inputs: Vec<_> = files
+            .iter()
+            .map(|(name, bytes)| InputDigest::new("internal", name, sha256(bytes)))
+            .collect();
+        let root = fanout16_root(&inputs.iter().map(|i| i.sha256).collect::<Vec<_>>());
+        let rate = result.usd_per_unit;
+        let output = format!(
+            "aisc@wgc-2018|{root}|USD/oz-sold|{}/{}",
+            rate.num(),
+            rate.den()
+        );
+        let certificate = Certificate::build(
+            "internal-aisc-full-gold-sold-v1",
+            revision,
+            DeterminismClass::Exact,
+            0,
+            inputs,
+            sha256(output.as_bytes()),
+            None,
+        )
+        .map_err(|_| mismatch("invalid AISC certificate closure"))?;
+        let header = certificate
+            .to_bytes()
+            .map_err(|_| mismatch("invalid certificate"))?;
+        if files
+            .values()
+            .fold(header.len(), |n, b| n.saturating_add(b.len()))
+            > 64 * 1024 * 1024
+        {
+            return Err(mismatch("AISC bundle exceeds 64 MiB"));
+        }
+        Ok(AiscPacket { certificate, files })
+    }
+}

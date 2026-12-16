@@ -19,6 +19,8 @@ use fmine_ledger::verify::{SegmentVerification, verify_segment};
 use fmine_object::cas::CasManifest;
 use fmine_sync::sync_cert::SyncCert;
 
+pub(crate) mod aisc;
+
 /// Typed verification error with exact CLI exit-code mapping (`BD-140`, plan §30.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerifyError {

@@ -206,6 +206,16 @@ pub fn replay_certified_activity<'a>(
         ],
         &[],
     )?;
+    checked_activity(exit, response, expected)
+}
+
+// A retained response may also be replayed for internal arithmetic review.
+// Keep construction private to the bridge. Offline replay confers no FA authority.
+pub(crate) fn checked_activity<'a>(
+    exit: i64,
+    response: Vec<u8>,
+    expected: ActivityExpectation<'a>,
+) -> Result<CertifiedActivity<'a>, FaClientError> {
     let rows = certified_activity_rows(exit, &response, expected)?;
     Ok(CertifiedActivity {
         scope: expected,

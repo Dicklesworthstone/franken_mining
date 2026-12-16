@@ -28,6 +28,7 @@ fmine-cli = { path = "../fmine-cli" }
 fmine-crs = { path = "../fmine-crs" }
 fmine-drill = { path = "../fmine-drill" }
 fmine-explore = { path = "../fmine-explore" }
+fmine-fa-bridge = { path = "../fmine-fa-bridge" }
 fmine-flow = { path = "../fmine-flow" }
 fmine-gen = { path = "../fmine-gen" }
 fmine-geom = { path = "../fmine-geom" }
@@ -36,6 +37,7 @@ fmine-geotech = { path = "../fmine-geotech" }
 fmine-infer = { path = "../fmine-infer" }
 fmine-lab = { path = "../fmine-lab" }
 fmine-mcp = { path = "../fmine-mcp" }
+fmine-metrics = { path = "../fmine-metrics" }
 fmine-ops = { path = "../fmine-ops" }
 fmine-optimize = { path = "../fmine-optimize" }
 fmine-projection = { path = "../fmine-projection" }
