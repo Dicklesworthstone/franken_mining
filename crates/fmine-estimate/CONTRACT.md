@@ -20,12 +20,21 @@ Strata Layer-E estimation orchestration and certification crate (`fmine-estimate
 - All outputs permanently carry `reserve_disclosure_claim = false`, `execution_authorized = false`, and `regulatory_compliance_claim = false` (`INV-002`).
 
 ## 4. Invariants
+- DESIGN (bd-o7rb, §13.7). `DomainSnapshot` takes one domain's complete as-of sample set in
+  original units, the grid's CRS, a pinned data vintage and a fixed brick-to-page layout.
+  `refresh` checks the adapter's observed folded digests against the immutable prior set
+  before comparing ordered kriging neighbours and physical nearest distances at every node.
+  Changed contributions and retained ones enter the same canonical reduction. Uncertain
+  dependencies, soft contacts and global parameter changes rebuild the domain. The adapter
+  supplies the authorized cut, reads the pages and publishes only the completed result.
 - **INV-016 (`FMINE-REF-108`):** Any estimation run containing an assay with `availability_time > EvidenceCut.availability_cutoff_ns` is refused prior to projection.
 - **INV-012:** Estimation also requires each candidate's commit to be visible under its own cell's anchor and its physical support to overlap the cut. Tests `estimation_refuses_assays_committed_after_its_evidence_cut`, `estimation_refuses_assays_outside_its_physical_cut`, and `estimation_checks_each_cells_anchor_and_inclusive_availability_boundary` exercise the production runner. `estimation_certificate_binds_canonical_per_cell_anchor` covers the specification and certificate identities.
 - **GATE-STRATA-G3 (`PO-STRATA-6`, `BD-268`):** Requires `>= 50` panels, 80%-interval coverage in `[0.72, 0.88]`, F2 bias recovery error `<= 0.02`, and post-12-period resource bias `< 0.02`; failure explicitly downgrades `EvidenceClass` to `ModelledUncalibrated` and disables probabilistic management claims (`INV-006`).
 - **GATE-STRATA-G5 (`PO-HALL-3`, `BD-269`):** Independent replay from the same `SnapshotTriple` and inputs must yield a bit-identical certificate digest; mismatch refuses with `FMINE-REF-502`.
 
 ## 5. Refusals
+- `FMINE-REF-505` on a changed or missing prior brick. `FMINE-REF-502` on an absent
+  vintage or changed samples under an unchanged vintage.
 - `FMINE-REF-102` (`SupportMismatch102`): assay physical support outside the requested evidence cut.
 - `FMINE-REF-108` (`AssayLookahead108`): lookahead assay entering an estimation run (`INV-016`).
 - `FMINE-REF-109` (`OutsidePhysicalDomain109`): empty snapshot triple, `< 50` panels in `GATE-STRATA-G3`, inverted interval `p10 > p90`, or non-finite inputs.
@@ -42,6 +51,9 @@ Strata Layer-E estimation orchestration and certification crate (`fmine-estimate
 - Deterministic estimation runs over validated `fmine-belief` realization ensembles and synthetic-truth panel calibration benches (`>= 50` panels).
 
 ## 9. Oracles
+- FACT. `tests/tiled_brick_scheduler.rs` compares incremental and full synthetic schedules,
+  including additions, removals, a corrected value, distance-only changes and interruption.
+  The index visits the domain to select work. No 100-million-block performance claim follows.
 - Known-answer `GATE-STRATA-G3` pass (`40/50 = 0.80` coverage in `[0.72, 0.88]`, bias errors within `±2%`) vs fail (`25/50 = 0.50` coverage -> `FallbackUncalibratedDeclaredOkOnly`).
 - Exact `GATE-STRATA-G5` snapshot-triple replay digest identity and tamper refusal (`FMINE-REF-502`).
 
@@ -49,6 +61,10 @@ Strata Layer-E estimation orchestration and certification crate (`fmine-estimate
 - Deterministic single-node memory-bounded out-of-core brick tiling (`scheduler::execute_tiled_brick_schedule`, `NB-21.1`) with `SparseBrickSummaryGrid` (`<= 64 B/block`) and §26.7 `Budget` metering (`OnExhaust::Cancel`) is implemented and tile-partition-invariant; end-to-end Strata verification across anisotropic ball-tree parity, Vecchia `N = 1,024` dense Cholesky audit, Hermite DGM/UC/LUC + E029, ILR/MAF/PPMT + `G-STRATA-11`, and live `fmine strata` CLI envelopes is covered by `NB-21.3` (`fmine-geostat::tests::strata_scalability_and_vecchia`, `fmine-verify::tests::strata_advanced_e2e`); distributed multi-node 64-core wall-clock benchmarking (`GATE-STRATA-G2`) belongs to target-hardware verification.
 
 ## 11. Public API
+- `scheduler::{execute_tiled_brick_schedule, DomainCut, DomainSnapshot, RebuildCause}`.
+  `affected()` and `touched_pages()` name regenerated bricks and their logical pages.
+  The report covers the whole domain. Resident voxels and metered regeneration costs cover
+  the work performed in this call.
 - `calibration::{PanelIntervalCheck, GateStrataG3Input, GateStrataG3Verdict, GateStrataG3Report, evaluate_gate_strata_g3}`
 - `certificate::{SnapshotTriple, EstimationCertificate, ReplayVerificationInput, QpReplayVerificationReport, verify_qp_replay}`
 - `runner::{EstimationRunInput, EstimationRunReport, execute_estimation_run}`

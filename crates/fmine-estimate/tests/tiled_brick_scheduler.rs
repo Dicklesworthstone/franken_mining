@@ -10,11 +10,17 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
-use fmine_core::hash::blake3_hash;
-use fmine_estimate::scheduler::{BrickTileScheduleConfig, execute_tiled_brick_schedule};
+use std::collections::{BTreeMap, BTreeSet};
+
+use fmine_claim::SpatialSupport;
+use fmine_core::hash::{Digest32, blake3_hash};
+use fmine_estimate::scheduler::{
+    BrickTileScheduleConfig, DomainCut, DomainSnapshot, RebuildCause, execute_tiled_brick_schedule,
+};
 use fmine_evidence::{EvidenceClass, RefusalCode};
 use fmine_geostat::krige::Search;
 use fmine_geostat::model::{Model, Ranges, Rotation, Shape, Structure};
+use fmine_geostat::samples::{Sample, SampleSet};
 use fmine_geostat::sim::{
     BRICK_NODES, BrickCoord, BrickGridSpec, BrickRegenSpec, ConditioningPoint, GaussianMean,
     NormalScoreTransform, OriginalValue, SmuSummaryMeta, TailModel,
@@ -110,6 +116,265 @@ fn build_fixture() -> (
     };
 
     (spec, coords, conditioning, transform, meta)
+}
+
+fn assays(locations: &[(f64, f64)]) -> SampleSet {
+    let samples = locations
+        .iter()
+        .map(|&(x, grade)| Sample {
+            east_m: Qty::new(x),
+            north_m: Qty::new(2.5),
+            up_m: Qty::new(2.5),
+            hole: 0,
+            value: Qty::new(grade),
+        })
+        .collect();
+    SampleSet::new(
+        "local-m",
+        SpatialSupport::PointCore,
+        vec!["synthetic".into()],
+        samples,
+    )
+    .unwrap()
+}
+
+fn observed(snapshot: &DomainSnapshot<'_>) -> BTreeMap<BrickCoord, Digest32> {
+    snapshot
+        .report()
+        .brick_records
+        .iter()
+        .map(|r| (r.coord, r.folded_brick_digest))
+        .collect()
+}
+
+#[test]
+fn new_and_removed_neighbours_match_a_clean_rebuild_at_the_boundary() {
+    let (mut spec, _, _, transform, meta) = build_fixture();
+    spec.search = Search {
+        radii: Ranges {
+            major_m: Qty::new(5.0),
+            semi_m: Qty::new(5.0),
+            minor_m: Qty::new(5.0),
+        },
+        rotation: Rotation::NONE,
+        min_samples: 0,
+        max_samples: 1,
+    };
+    let config = BrickTileScheduleConfig {
+        tile_bricks: 2,
+        realizations: 2,
+        cutoffs_gpt: vec![Grade::from_g_per_t(1.0)],
+        dry_bulk_density: Qty::new(2.7),
+        budget: None,
+    };
+    let left = BrickCoord::new(0, 0, 0).unwrap();
+    let right = BrickCoord::new(10, 0, 0).unwrap();
+    let pages = BTreeMap::from([(left, 18), (right, 22)]);
+    let prior = assays(&[(402.5, 1.0)]);
+    let with_hole = assays(&[(-2.5, 5.1), (402.5, 1.0)]);
+    let cut = DomainCut {
+        vintage: blake3_hash(b"prior"),
+        samples: &prior,
+        spec: &spec,
+        config: &config,
+        meta: &meta,
+        transform: &transform,
+        local_dependencies_known: true,
+    };
+    let initial = DomainSnapshot::build(cut, &pages).unwrap();
+    let anchor = observed(&initial);
+    let next = DomainCut {
+        samples: &with_hole,
+        vintage: blake3_hash(b"new"),
+        ..cut
+    };
+    let refreshed = initial.refresh(next, &anchor).unwrap();
+    assert_eq!(
+        refreshed.affected(),
+        &BTreeMap::from([(left, RebuildCause::Neighbourhood)])
+    );
+    assert_eq!(refreshed.touched_pages(), BTreeSet::from([18]));
+    assert_eq!(refreshed.report().active_smu_voxels, BRICK_NODES as u64);
+    assert_eq!(observed(&refreshed)[&right], anchor[&right]);
+    assert_ne!(observed(&refreshed)[&left], anchor[&left]);
+    let points = with_hole
+        .samples()
+        .iter()
+        .map(|s| ConditioningPoint {
+            pos_m: [s.east_m, s.north_m, s.up_m],
+            value: transform.forward(OriginalValue(s.value)).unwrap().0,
+        })
+        .collect::<Vec<_>>();
+    let full =
+        execute_tiled_brick_schedule(&spec, &[right, left], &points, &transform, &meta, &config)
+            .unwrap();
+    assert_eq!(refreshed.report().schedule_digest, full.schedule_digest);
+    assert_eq!(
+        refreshed.report().realization_merkle_roots,
+        full.realization_merkle_roots
+    );
+    assert_eq!(refreshed.report().cutoffs, full.cutoffs);
+
+    // Correct a value in place. Every selected sample index and distance stays fixed.
+    let corrected = assays(&[(-2.5, 1.4), (402.5, 1.0)]);
+    let revised = DomainCut {
+        samples: &corrected,
+        vintage: blake3_hash(b"correction"),
+        ..cut
+    };
+    let fixed = refreshed.refresh(revised, &observed(&refreshed)).unwrap();
+    assert_eq!(fixed.affected(), refreshed.affected());
+    assert_eq!(fixed.vintage(), revised.vintage);
+    assert_ne!(
+        fixed.report().schedule_digest,
+        refreshed.report().schedule_digest
+    );
+    assert_eq!(
+        fixed.report().schedule_digest,
+        DomainSnapshot::build(revised, &pages)
+            .unwrap()
+            .report()
+            .schedule_digest
+    );
+
+    let removed = refreshed.refresh(cut, &observed(&refreshed)).unwrap();
+    assert_eq!(removed.affected(), refreshed.affected());
+    assert_eq!(
+        removed.report().schedule_digest,
+        initial.report().schedule_digest
+    );
+    let outside = assays(&[(-2.501, 5.1), (402.5, 1.0)]);
+    let distance_only = initial
+        .refresh(
+            DomainCut {
+                samples: &outside,
+                ..next
+            },
+            &anchor,
+        )
+        .unwrap();
+    assert_eq!(
+        distance_only.affected(),
+        &BTreeMap::from([(left, RebuildCause::NearestDistance)])
+    );
+    assert_eq!(
+        initial.report().schedule_digest,
+        distance_only.report().schedule_digest
+    );
+}
+
+#[test]
+fn refit_rebuilds_the_domain_and_cancelled_or_corrupt_updates_keep_the_anchor() {
+    let (mut spec, coords, _, transform, meta) = build_fixture();
+    spec.n_lines = 8;
+    let config = BrickTileScheduleConfig {
+        tile_bricks: 1,
+        realizations: 1,
+        cutoffs_gpt: vec![Grade::from_g_per_t(0.5)],
+        dry_bulk_density: Qty::new(2.7),
+        budget: None,
+    };
+    let pages = BTreeMap::from([(coords[0], 1), (coords[1], 1)]);
+    let samples = assays(&[(5.0, 1.0), (45.0, 3.0)]);
+    let cut = DomainCut {
+        vintage: blake3_hash(b"v1"),
+        samples: &samples,
+        spec: &spec,
+        config: &config,
+        meta: &meta,
+        transform: &transform,
+        local_dependencies_known: true,
+    };
+    let initial = DomainSnapshot::build(cut, &pages).unwrap();
+    let anchor = observed(&initial);
+    let digest = initial.report().schedule_digest;
+    let same = initial.refresh(cut, &anchor).unwrap();
+    assert!(same.affected().is_empty());
+    assert_eq!(same.report().schedule_digest, digest);
+    let mut corrupt = anchor.clone();
+    corrupt.insert(coords[1], blake3_hash(b"damaged brick"));
+    assert_eq!(
+        initial.refresh(cut, &corrupt).err().unwrap().code,
+        "FMINE-REF-505"
+    );
+    let corrected = assays(&[(5.0, 4.0), (45.0, 3.0)]);
+    assert_eq!(
+        initial
+            .refresh(
+                DomainCut {
+                    samples: &corrected,
+                    ..cut
+                },
+                &anchor
+            )
+            .err()
+            .unwrap()
+            .code,
+        "FMINE-REF-502"
+    );
+    let mut refit = spec.clone();
+    refit.model = Model::new(
+        Qty::new(0.3),
+        vec![Structure {
+            shape: Shape::Exponential,
+            sill: Qty::new(0.7),
+            ranges: spec.search.radii,
+            rotation: Rotation::NONE,
+        }],
+    )
+    .unwrap();
+    let next = DomainCut {
+        spec: &refit,
+        ..cut
+    };
+    let tight = BrickTileScheduleConfig {
+        budget: Some(Budget {
+            deadline_ns: None,
+            poll_quota: Some(10),
+            cost_quota: Some(BRICK_NODES as u64),
+            priority: 80,
+        }),
+        ..config.clone()
+    };
+    let failure = initial
+        .refresh(
+            DomainCut {
+                config: &tight,
+                ..next
+            },
+            &anchor,
+        )
+        .err()
+        .unwrap();
+    assert!(failure.what.contains("budget") && failure.what.contains("tile 1"));
+    assert_eq!(initial.report().schedule_digest, digest);
+    assert_eq!(observed(&initial), anchor);
+    let rebuilt = initial.refresh(next, &anchor).unwrap();
+    assert_eq!(rebuilt.affected().len(), pages.len());
+    assert!(
+        rebuilt
+            .affected()
+            .values()
+            .all(|c| *c == RebuildCause::ModelOrSpec)
+    );
+    assert_eq!(rebuilt.touched_pages(), BTreeSet::from([1]));
+    assert_ne!(rebuilt.report().schedule_digest, digest);
+    let unknown = initial
+        .refresh(
+            DomainCut {
+                local_dependencies_known: false,
+                ..cut
+            },
+            &anchor,
+        )
+        .unwrap();
+    assert_eq!(unknown.affected().len(), pages.len());
+    assert!(
+        unknown
+            .affected()
+            .values()
+            .all(|c| *c == RebuildCause::UnknownDependencies)
+    );
 }
 
 #[test]
