@@ -60,6 +60,70 @@ test("the downloaded gold review separates offsets and pack errors on screen and
   });
 }, 15000);
 
+test("a synthetic ninth quarter exports exactly the selected evidence and clears stale results", async () => {
+  await offline(async page => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    await page.getByRole("button", { name: "Try the next quarter" }).click();
+    const f2 = page.getByLabel("Reported F2");
+    const result = page.locator("#gold-scenario");
+    const digest = page.locator("#gold-digest");
+    const link = page.locator("#gold-edited");
+    expect(await result.innerText()).toContain("All three reported ratios reproduce");
+    await f2.fill("1");
+    expect(await result.innerText()).toContain("Offsetting deviations");
+    expect(await result.innerText()).toContain("F2 mismatch");
+    expect(await result.innerText()).toContain("−180 kg");
+    expect(await result.innerText()).toContain("400 kg");
+    expect(await page.locator("#gold").evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
+    const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
+    const bytes = await Bun.file(await download.path()).text();
+    const hash = new Bun.CryptoHasher("sha256").update(bytes).digest("hex");
+    expect(await digest.innerText()).toContain(hash);
+    const { quarter } = Bun.TOML.parse(bytes) as { quarter: Record<string, unknown>[] };
+    expect(quarter).toHaveLength(9);
+    expect(quarter[8]).toMatchObject({ period: "2026Q1", opening_au_kg: 100, pack_f2_ratio: "1" });
+    expect(await result.innerText()).toContain(`WORKSHEET LINE ${bytes.split("\n").lastIndexOf("[[quarter]]") + 1}`);
+    const only = page.getByLabel("Print only the selected quarter");
+    await only.check();
+    await page.emulateMedia({ media: "print" });
+    expect(await page.locator("#forecast").isVisible()).toBeFalse();
+    const pdf = await page.pdf({ format: "A4" });
+    const printed = Bun.spawnSync(["pdftotext", "-layout", "-", "-"], { stdin: pdf });
+    expect(printed.exitCode).toBe(0);
+    const pages = printed.stdout.toString().split("\f").filter(s => s.trim());
+    expect(pages).toHaveLength(1);
+    expect(pages[0]).toContain("F2 mismatch");
+    expect(pages[0]).toContain("400 kg");
+    expect(pages[0]!.replace(/\s/g, "")).toContain(hash);
+    expect(await digest.innerText()).toContain(hash);
+    expect(await result.innerText()).toContain("F2 mismatch");
+    await page.emulateMedia({ media: "screen" });
+    await only.uncheck();
+    await page.getByLabel("Mill feed (kg)").fill("1080");
+    expect(await result.innerText()).toContain("Mill feed balances");
+    expect(await result.innerText()).toContain("F3 mismatch");
+    expect(await result.innerText()).not.toContain("400 kg");
+    expect(await digest.textContent()).not.toContain(hash);
+    await page.getByLabel("Mill feed (kg)").fill("1301");
+    expect(await result.innerText()).toContain("1 kg unexplained");
+    await page.getByLabel("Closing stock (kg)").fill("1300");
+    expect(await result.innerText()).toContain("positive");
+    expect(await link.getAttribute("href")).toBeNull();
+    await page.emulateMedia({ media: "print" });
+    expect(await page.locator("#forecast").isVisible()).toBeTrue();
+    expect(await digest.textContent()).toBe("");
+    expect(await result.innerText()).not.toContain("180 kg");
+    await page.emulateMedia({ media: "screen" });
+    await page.getByRole("button", { name: "Reset inputs" }).click();
+    expect(await result.innerText()).toContain("All three reported ratios reproduce");
+    await f2.fill("");
+    expect(await link.isVisible()).toBeFalse();
+    await page.getByLabel("Inspect a quarter").selectOption("2025Q4");
+    expect(await result.textContent()).toBe("");
+    expect(await page.locator("#gold-results [data-period]:visible").innerText()).toContain("2025Q4");
+  });
+}, 15000);
+
 test("offline forecast follows the selected mine and clears invalid print results", async () => {
   await offline(async (page) => {
     // FACT. forecasts/q1-2027/forecasts.csv. Score = width + 10 times distance outside.

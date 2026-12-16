@@ -184,9 +184,14 @@ function goldReview() {
   const { text, rows, lines, sheetHash, registryHash } = goldExample();
   const results = rows.map(assessGold);
   const comparisons = results.flatMap(r => r.factors);
+  const initial = rows[0]!;
+  const opening = rows.at(-1)!.closing_au_kg;
+  const entry = (key: string, label: string, value: number | string) =>
+    `<label>${label}<input type="text" inputmode="${key.startsWith("f") ? "decimal" : "numeric"}" id="gold-${key}" value="${value}" autocomplete="off"></label>`;
   return `<section class="review-page" id="gold">
     <p class="micro">Example Ridge · Synthetic gold reconciliation</p>
-    <h2>Would you sign off on <em class="g">100%?</em></h2>
+    <h2 class="screen">Would you sign off on <em class="g">100%?</em></h2>
+    <h2 class="print">Quarterly gold reconciliation</h2>
     <p>Across the original eight quarters, <b>${comparisons.filter(f => f.matches).length} of ${comparisons.length}</b> reported ratios reproduce.
       <b>${results.filter(r => r.review).length} quarters</b> need review, including <b>${results.filter(r => r.masked).length}</b> where opposing deviations cancel out.</p>
     <div class="actions screen" data-interactive hidden>
@@ -195,14 +200,41 @@ function goldReview() {
         const r = results[i]!;
         const cue = r.masked ? "Offset" : r.factors.some(f => !f.matches) ? "Mismatch" : r.review ? "Outside band" : "In band";
         return `<option value="${q.period}">${q.period} · ${cue}</option>`;
-      }).join("")}</select>
+      }).join("")}<option value="2026Q1">2026Q1 · Your scenario</option></select>
+      <button class="btn" id="gold-next" type="button">Try the next quarter →</button>
+    </div>
+    <div id="gold-trial" hidden>
+      <p><b>2026Q1 · Hypothetical.</b> Opening stock carries forward from 2025Q4 at ${opening} kg. <span class="screen">Start with the first quarter’s other inputs. Change reported F2 to 1, then change mill feed to 1080 kg. Which discrepancy remains?</span></p>
+      <fieldset class="screen" data-opening="${opening}">
+        <legend>Use invented figures only. Enter reported ratios independently, with 1 meaning 100%.</legend>
+        <div class="gold-inputs">
+          ${entry("model", "Model (kg)", initial.resource_au_kg)}
+          ${entry("call", "Grade control (kg)", initial.grade_control_au_kg)}
+          ${entry("closing", "Closing stock (kg)", initial.closing_au_kg)}
+          ${entry("mill", "Mill feed (kg)", initial.mill_feed_au_kg)}
+          ${entry("f1", "Reported F1", initial.pack_f1_ratio)}
+          ${entry("f2", "Reported F2", initial.pack_f2_ratio)}
+          ${entry("f3", "Reported F3", initial.pack_f3_ratio)}
+          <button type="button" id="gold-reset" class="btn">Reset inputs</button>
+        </div>
+      </fieldset>
     </div>
     <div id="gold-results" aria-live="polite">${rows.map((q, i) =>
-      `<div data-period="${q.period}"${i ? " hidden" : ""}>${goldFinding(q, lines[i]!)}</div>`).join("")}</div>
+      `<div data-period="${q.period}"${i ? " hidden" : ""}>${goldFinding(q, lines[i]!)}</div>`).join("")}
+      <div id="gold-scenario" data-period="2026Q1" hidden></div></div>
+    <div id="gold-export" hidden>
+      <a id="gold-edited" class="screen" download="gold_scenario.toml">Download all nine quarters</a>
+      <code class="screen">fmine recon run --input gold_scenario.toml --json</code>
+      <small id="gold-digest"></small>
+    </div>
     <p class="note">North pit to mill A · 100% project basis · kg of contained gold. Flag a ratio more than 5 percentage points from 100% or a reported difference above 0.01 percentage points. Checks use exact fractions before rounding. A difference alone cannot establish loss or cause.</p>
+    <div class="actions screen" data-interactive hidden>
+      <button class="btn" id="gold-print" type="button">Print review</button>
+      <label><input type="checkbox" id="gold-only" autocomplete="off"> Print only the selected quarter</label>
+    </div>
     <details class="screen"><summary>Reproduce the comparison with the CLI</summary>
       <p>Use the open-pit gold definitions in registries/ffactors.toml at c6306c2b. Run from the repository root with the downloaded worksheet.</p>
-      <a id="gold-download" href="data:text/plain;charset=utf-8,${encodeURIComponent(text)}" download="gold_pack.toml">Download the eight quarters</a>
+      <a id="gold-download" href="data:text/plain;charset=utf-8,${encodeURIComponent(text)}" download="gold_pack.toml">Download the original eight quarters</a>
       <code>fmine recon run --input gold_pack.toml --json</code>
       <p>Find the selected period in payload.quarters. Follow f2_claims.root to trace the mill and stock measurements.</p>
     </details>

@@ -46,12 +46,36 @@ export function assessGold(q: GoldQuarter) {
 const signed = (n: number) => (n < 0 ? "−" : n > 0 ? "+" : "") + Math.abs(n).toLocaleString("en-US");
 const formulas = ["Grade control ÷ model", "Mill ÷ expected", "F1 × F2"];
 
+// DESIGN. Extend only the pinned example. Dates, opening balance, definition keys
+// and ownership never come from editable text. Only canonical numbers reach TOML.
+export function nextGoldQuarter(original: string, opening: number, input: (key: string) => string) {
+  function kg(key: string) {
+    const s = input(key);
+    if (!/^\d{1,9}$/.test(s)) throw Error("Use 1–9 digits for each whole kilogram amount.");
+    return Number(s);
+  }
+  const ratio = (key: string) => quantity(micro(input(key)));
+  const row: GoldQuarter = {
+    period: "2026Q1", resource_au_kg: kg("model"), grade_control_au_kg: kg("call"),
+    opening_au_kg: opening, closing_au_kg: kg("closing"), mill_feed_au_kg: kg("mill"),
+    pack_f1_ratio: ratio("f1"), pack_f2_ratio: ratio("f2"), pack_f3_ratio: ratio("f3"),
+  };
+  const prefix = original + "\n# Synthetic next-quarter exercise. No site measurements.\n";
+  const result = goldFinding(row, prefix.split("\n").length);
+  const values = Object.entries(row).map(([k, v]) => `${k} = ${JSON.stringify(v)}\n`).join("");
+  return { text: prefix + "[[quarter]]\n" + values, result };
+}
+
 export function goldFinding(q: GoldQuarter, line: number) {
   const r = assessGold(q);
   const differences = r.factors.flatMap((f, i) => f.matches ? [] : [`F${i + 1}`]);
-  const measures = r.residual !== 0
-    ? "Check the stock surveys, mill measurements and timing before assigning a cause."
-    : "Mill feed balances against expected delivery.";
+  // A falsifiable single-measurement explanation, never an adjustment to the pack.
+  const implied = q.closing_au_kg - r.residual;
+  const measures = r.residual === 0 ? "Mill feed balances against expected delivery."
+    : implied < 0
+      ? "Changing closing stock alone cannot explain the excess. Even an empty pile would leave " +
+        `${(-implied).toLocaleString("en-US")} kg unexplained. Check receipts, mill measurements and timing.`
+      : `If closing stock alone explained the gap, an independent survey would need to support <b>${implied.toLocaleString("en-US")} kg</b> at close. The worksheet records ${q.closing_au_kg.toLocaleString("en-US")} kg. Check both the survey and the mill records.`;
   return `<p class="micro">${q.period} · Worksheet line ${line} · ${r.review ? "Review" : "Inside review limits"}</p>
     <div class="flow">
       <div>Composite F3<b>${r.composite}%</b></div>

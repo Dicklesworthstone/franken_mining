@@ -1,4 +1,5 @@
 import { decision, holdbacks, pocketResult, score } from "../reconciliation";
+import { nextGoldQuarter } from "../gold";
 
 const mix = document.querySelector<HTMLInputElement>("#mix")!;
 const panel = document.querySelector<HTMLElement>("#decision")!;
@@ -52,12 +53,61 @@ site.addEventListener("change", simulate);
 outcome.addEventListener("input", simulate);
 
 const goldPeriod = document.querySelector<HTMLSelectElement>("#gold-period")!;
+const trial = document.getElementById("gold-trial")!;
+const next = document.getElementById("gold-next")!;
+const output = document.getElementById("gold-scenario")!;
+const edited = document.querySelector<HTMLAnchorElement>("#gold-edited")!;
+const handoff = document.getElementById("gold-export")!;
+const fingerprint = document.getElementById("gold-digest")!;
+const original = decodeURIComponent(document.querySelector<HTMLAnchorElement>("#gold-download")!.href.split(",")[1]!);
+let currentText = "";
+
 function showGold() {
   for (const result of document.querySelectorAll<HTMLElement>("#gold-results [data-period]")) {
     result.hidden = result.dataset.period !== goldPeriod.value;
   }
+  trial.hidden = output.hidden;
+  next.hidden = !trial.hidden;
+  try {
+    if (!trial.hidden) {
+      const opening = Number(trial.querySelector("fieldset")!.dataset.opening);
+      const { text, result } = nextGoldQuarter(original, opening,
+        key => document.querySelector<HTMLInputElement>("#gold-" + key)!.value);
+      // Only normalized numeric inputs enter the shared rendering function.
+      output.innerHTML = result;
+      if (text === currentText) return;
+      currentText = text;
+      edited.href = "data:text/plain;charset=utf-8," + encodeURIComponent(text);
+      handoff.hidden = false;
+      fingerprint.textContent = crypto.subtle ? "Calculating worksheet hash…" : "Scenario fingerprint unavailable.";
+      crypto.subtle?.digest("SHA-256", new TextEncoder().encode(text)).then(bytes => {
+        if (text === currentText) fingerprint.textContent = "gold_scenario.toml · SHA-256 " +
+          Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, "0")).join("");
+      }).catch(() => {
+        if (text === currentText) fingerprint.textContent = "Scenario fingerprint unavailable.";
+      });
+      return;
+    }
+    output.replaceChildren();
+  } catch (e) {
+    output.textContent = e instanceof Error ? e.message : "Check the scenario inputs.";
+  }
+  currentText = "";
+  handoff.hidden = true;
+  edited.removeAttribute("href");
+  fingerprint.textContent = "";
 }
 goldPeriod.addEventListener("change", showGold);
+trial.addEventListener("input", showGold);
+next.addEventListener("click", () => {
+  goldPeriod.value = output.dataset.period!;
+  showGold();
+  document.getElementById("gold-f2")!.focus();
+});
+document.getElementById("gold-reset")!.addEventListener("click", () => {
+  for (const input of trial.querySelectorAll("input")) input.value = input.defaultValue;
+  showGold();
+});
 
 // History traversal can restore form values after the module and pageshow run.
 function refresh() {
@@ -100,4 +150,6 @@ for (const pair of document.querySelectorAll<HTMLElement>("[data-row]")) {
 }
 document.querySelectorAll<HTMLElement>("[data-interactive]").forEach((el) => el.hidden = false);
 document.querySelector(".review")!.classList.add("interactive");
-document.getElementById("print")!.addEventListener("click", () => window.print());
+for (const button of document.querySelectorAll("#print, #gold-print")) {
+  button.addEventListener("click", () => window.print());
+}

@@ -34,6 +34,16 @@ Compare 2024Q1 with 2025Q1. The first quarter needs a measurement check and the 
 check of the reported formula. The offline HTML includes the original worksheet and the hashes of
 both inputs. Use **Reproduce the comparison with the CLI** to download the worksheet.
 
+**DESIGN.** Choose **Try the next quarter**. The exercise carries 100 kg of closing stock into
+2026Q1. If only the closing stock were wrong, a survey would need to support 400 kg instead of
+220 kg. The tool leaves the recorded balance untouched. Change only reported F2 to `1`.
+The same 180 kg gap now appears alongside a reporting
+mismatch. Change mill feed to `1080` kg. Delivery balances and F2 matches, but reported F3 still
+disagrees with the new product. Download all nine quarters and run
+`fmine recon run --input gold_scenario.toml --json` with the same registry to trace the revised
+inputs. The scenario has its own hash. Use **Print only the selected quarter** for a meeting
+handout with the evidence and the specific measurement to check. Use invented figures only.
+
 **FACT (synthetic example).** Run this [eight-quarter gold pack](tests/recon/gold_pack.toml)
 from the repository root.
 

@@ -2,10 +2,47 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { frozen, goldExample, pairs, review } from "./review";
-import { assessGold } from "./gold";
+import { assessGold, goldFinding, nextGoldQuarter, type GoldQuarter } from "./gold";
 import { decision, holdbacks, micro, pocketResult, quantity, score, shift } from "./reconciliation";
 
 const root = resolve(import.meta.dir, "../..");
+
+test("an inventory-only explanation is falsifiable and never rewrites a stock observation", () => {
+  const { rows } = goldExample();
+  const start = Object.freeze(rows[0]!);
+  expect(goldFinding(start, 15)).toContain("support <b>400 kg</b>");
+  expect(start.closing_au_kg).toBe(220);
+  expect(goldFinding(rows[5]!, 75)).toContain("support <b>0 kg</b>");
+  expect(goldFinding({ ...rows[5]!, mill_feed_au_kg: 1001 }, 75)).toContain("1 kg unexplained");
+  expect(goldFinding(rows[4]!, 63)).not.toContain("independent survey");
+});
+
+test("the next gold quarter carries stock and preserves supplied ratios independently", () => {
+  const { text, rows } = goldExample();
+  const inputs: Record<string, string> = { model: "1000", call: "1200", closing: "220",
+    mill: "900", f1: "1.2", f2: "1", f3: "1" };
+  function append(changes: Record<string, string>) {
+    const { text: sheet } = nextGoldQuarter(text, rows.at(-1)!.closing_au_kg, k => changes[k] ?? inputs[k]!);
+    expect(sheet.startsWith(text)).toBeTrue();
+    const { quarter: all } = Bun.TOML.parse(sheet) as { quarter: GoldQuarter[] };
+    expect(all.slice(0, -1)).toEqual(rows);
+    expect(all.at(-1)!.opening_au_kg).toBe(100);
+    return assessGold(all.at(-1)!);
+  }
+  const both = append({});
+  expect(both.residual).toBe(-180);
+  expect(both.masked).toBeTrue();
+  expect(both.factors.map(f => f.matches)).toEqual([true, false, true]);
+  const balanced = append({ mill: "1080" });
+  expect(balanced.residual).toBe(0);
+  expect(balanced.masked).toBeFalse();
+  expect(balanced.factors.map(f => f.matches)).toEqual([true, true, false]);
+  expect(append({ mill: "0", f2: "0" }).composite).toBe("0");
+  for (const [k, v] of [["f1", "1.0000001"], ["f2", "1e2"], ["f3", "-1"], ["call", "0"],
+    ["model", ""], ["mill", "1000000000"], ["closing", "1300"], ["closing", "1301"],
+    ["model", "1.1"], ["mill", "900\n[[quarter]]"]] as const)
+    expect(() => append({ [k]: v })).toThrow();
+});
 
 test("gold compares the reported ratios separately from the mill balance and offset", () => {
   const { rows, lines } = goldExample();
