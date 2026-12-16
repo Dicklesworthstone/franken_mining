@@ -8,14 +8,111 @@ use fmine_calib::ledger::investigation::{
     InvestigationTrigger, MonitorKind, OpenCase, ResolutionKind, ResolveCase,
 };
 use fmine_calib::spatial::{self, SpatialMonitorKind};
+use fmine_calib::{Assessment, ForecastValue, Qty};
 use fmine_claim::forecast_journal::MAX_OPERATION_BYTES;
 use fmine_core::{Digest32, anchor::SourceAnchor};
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_io::forecast::{decode_hex_field, encode_hex_field};
+use fmine_numerics::eproc::coverage::{BernoulliCoverageProcess, CoverageSnapshot};
 
 use super::{Replay, Row, hex, invalid, js, live, parse_subset, utc};
 
 pub(super) const ROBOT_DOCS_JSON: &str = r#"{"schema":"fmine.forecast-investigations.v1","commands":["forecast journal investigate","forecast journal resolve-investigation","forecast journal rearm-investigation"],"writer":"Each takes --journal, --head, --request and --trust-host-clock. The writer assigns all event times; requests cannot backdate them.","open_table":"investigation","open_fields":["id","assessment","monitor","owner_role","deadline","hypotheses","probes"],"source":"assessment is the exact digest of an already persisted, result-bound assessment in this journal. monitor is coverage or cusum. The original first crossing and outcome event are derived from that assessment, including when its descriptive scores use restatements. A repeated original alarm cannot open another case.","spatial_open_table":"spatial_investigation","spatial_fields":["id","input","as_of_ns","monitor","owner_role","deadline","hypotheses","probes"],"spatial_source":"input names a spatial-monitor worksheet. as_of_ns is a nonnegative integer UTC nanosecond cutoff, at or before the writer's earliest clock bound. monitor is spatial_location or spatial_dispersion. The selected null's first threshold crossing is calculated from the retained exact worksheet; source SHA-256 and assessment digest are checked on replay. Renaming the source, changing formatting or appending later observations cannot reopen the same semantic alarm prefix. Sources and times remain Assumed/Internal declarations, not authenticated or independently preregistered evidence.","spatial_limits":"Worksheet at most 32 KiB; complete hex-encoded evidence and case declarations must fit the 64 KiB operation limit. No truncation. Replay performs no source-file reads and refuses numerical digest drift. Spatial rearming is unavailable until prospective spatial registration exists; a forecast cohort cannot substitute.","declarations":"deadline is a future UTC instant. hypotheses is a pipe-separated list of at least two HYP-labelled competing explanations; probes is a pipe-separated list in the owner's declared priority order. No expected-loss reduction or VOI ranking is computed or independently verified.","resolution_table":"investigation_resolution","resolution_fields":["id","kind","human_review","human_role","rationale","evidence"],"resolution_kinds":["hypothesis_added","recalibrated","data_defect","false_alarm_logged"],"review":"human_review must explicitly be human. This records an unverified role declaration and cited explanation, not authentication, permission or proof that a corrective action occurred. It does not amend any forecast or clear an alarm.","rearm_table":"investigation_rearm","rearm_fields":["id","cohort"],"rearm":"After resolution, link a distinct newly frozen prospective cohort with the same monitor kind and no recorded outcomes. Original monitoring history and calibration flags are never reset.","read":"forecast journal inspect exposes retained cases, original alarm evidence, resolutions, successor cohorts and digests without sampling time. Old journal operation bytes and saved assessment digests remain unchanged; forecast transitions use operation v18 and spatial openings use v19."}"#;
+
+/// DESIGN (bd-1k70.1). A later hit can pull the final statistic below the alarm threshold.
+/// Reconstruct only the original prefix that triggered the review, independent of restatements.
+#[derive(Debug)]
+pub(super) struct CoverageAlarm {
+    cut_ns: i64,
+    support: String,
+    conditional_null: String,
+    probability: f64,
+    interval: (Qty<ForecastValue>, Qty<ForecastValue>),
+    hit: bool,
+    snapshot: CoverageSnapshot,
+}
+
+impl CoverageAlarm {
+    fn from_report(report: &Assessment) -> Result<Self, Refusal> {
+        let coverage = report
+            .coverage_monitor
+            .as_ref()
+            .ok_or_else(|| invalid("coverage alarm requires a frozen monitor"))?;
+        let probability = coverage.null_probability.value();
+        let mut process =
+            BernoulliCoverageProcess::new(probability, coverage.policy.alarm_alpha.value())
+                .map_err(|e| invalid(e.to_string()))?;
+        for observation in &coverage.observations {
+            let snapshot = process
+                .observe(observation.hit)
+                .map_err(|e| invalid(e.to_string()))?;
+            if snapshot.alarmed() {
+                if snapshot.first_crossing != coverage.snapshot.first_crossing {
+                    return Err(invalid("original coverage crossing changed during replay"));
+                }
+                return Ok(Self {
+                    cut_ns: report.as_of_ns,
+                    support: coverage.policy.support.clone(),
+                    conditional_null: coverage.policy.conditional_null.clone(),
+                    probability,
+                    interval: observation.interval,
+                    hit: observation.hit,
+                    snapshot,
+                });
+            }
+        }
+        Err(invalid("coverage monitor has no retained alarm"))
+    }
+
+    fn json(&self) -> String {
+        let s = self.snapshot;
+        format!(
+            r#"{{"assessment_cut_ns":{},"support":{},"conditional_null":{},"assumption_verified":false,"null_probability":{},"interval":{},"hit":{},"n_observed":{},"hits":{},"log_e_value":{},"log_threshold":{},"e_value":{},"threshold":{}}}"#,
+            self.cut_ns,
+            js(&self.support),
+            js(&self.conditional_null),
+            self.probability,
+            super::pair(self.interval),
+            self.hit,
+            s.n,
+            s.hits,
+            s.log_e_value,
+            s.log_threshold,
+            super::optional_number(s.e_value()),
+            super::optional_number(s.threshold()),
+        )
+    }
+
+    fn markdown(&self) -> String {
+        use crate::guidance::text;
+        let s = self.snapshot;
+        let evidence = match (s.e_value(), s.threshold()) {
+            (Some(value), Some(threshold)) => {
+                format!("The e-value reached {value:.6} against a threshold of {threshold:.6}.")
+            }
+            _ => format!(
+                "Log evidence {} reached the log threshold {}.",
+                s.log_e_value, s.log_threshold
+            ),
+        };
+        format!(
+            "At first crossing, {} of {} original observations fell inside their intervals. The crossing observation {} [{}, {}]. {evidence} The assessment uses evidence available by {} for {}. The assumed conditional hit probability of {} is unverified ({}).",
+            s.hits,
+            s.n,
+            if self.hit {
+                "fell inside"
+            } else {
+                "fell outside"
+            },
+            self.interval.0.value(),
+            self.interval.1.value(),
+            super::utc_text(self.cut_ns),
+            text(&self.support),
+            self.probability,
+            text(&self.conditional_null),
+        )
+    }
+}
 
 fn declarations(row: &Row<'_>, key: &str) -> Result<Vec<String>, Refusal> {
     let values: Vec<_> = row.string(key)?.split('|').map(str::trim).collect();
@@ -187,9 +284,14 @@ pub(super) fn apply(
                 ));
             }
             let monitor = MonitorKind::parse(row.string("monitor")?)?;
-            state
+            let case = state
                 .investigations
                 .open(&report, monitor, opening(&row, upper_ns)?)?;
+            if monitor == MonitorKind::Coverage {
+                state
+                    .coverage_alarms
+                    .insert(case.case_id.clone(), CoverageAlarm::from_report(&report)?);
+            }
         }
         "investigation_resolution" => {
             row.allowed(
@@ -278,13 +380,24 @@ pub(super) fn json_field(state: &Replay, recorded_ns: i64) -> Result<String, Ref
         let strings =
             |values: &[String]| values.iter().map(|v| js(v)).collect::<Vec<_>>().join(",");
         let trigger = match &case.trigger {
-            InvestigationTrigger::Forecast(trigger) => format!(
-                "{{\"cohort\":{},\"monitor\":{},\"first_crossing\":{},\"member\":{}}}",
-                js(&trigger.cohort.to_hex()),
-                js(trigger.monitor.as_str()),
-                trigger.first_crossing,
-                state.member_json(&trigger.member)?,
-            ),
+            InvestigationTrigger::Forecast(trigger) => {
+                let evidence = if trigger.monitor == MonitorKind::Coverage {
+                    let alarm = state
+                        .coverage_alarms
+                        .get(&case.case_id)
+                        .ok_or_else(|| invalid("coverage case missing original alarm evidence"))?;
+                    format!(",\"at_first_crossing\":{}", alarm.json())
+                } else {
+                    String::new()
+                };
+                format!(
+                    "{{\"cohort\":{},\"monitor\":{},\"first_crossing\":{},\"member\":{}{evidence}}}",
+                    js(&trigger.cohort.to_hex()),
+                    js(trigger.monitor.as_str()),
+                    trigger.first_crossing,
+                    state.member_json(&trigger.member)?,
+                )
+            }
             InvestigationTrigger::Spatial(trigger) => trigger.to_json(),
         };
         cases.push(format!(
@@ -315,8 +428,12 @@ pub(super) fn markdown(state: &Replay, recorded_ns: i64) -> String {
                     .member
                     .selected_event
                     .map_or_else(|| "none".into(), |(_, digest)| digest.to_hex());
+                let evidence = state
+                    .coverage_alarms
+                    .get(&case.case_id)
+                    .map_or_else(String::new, |alarm| format!(" {}", alarm.markdown()));
                 format!(
-                    "{} alarm at original observation {}; forecast {}; event {event}.",
+                    "{} alarm at original observation {}; forecast {}; event {event}.{evidence}",
                     trigger.monitor.as_str(),
                     trigger.first_crossing,
                     text(state.alias(trigger.member.forecast_id)),

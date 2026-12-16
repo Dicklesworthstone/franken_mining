@@ -139,6 +139,8 @@ struct Replay {
     assumption_outcomes: BTreeMap<ObjectId, String>,
     /// Cases retain the original alarm and explicit resolution, independent of later model assessments.
     investigations: fmine_calib::ledger::investigation::InvestigationLedger,
+    /// DESIGN. Derived at case opening on each replay, never read from an investigation request.
+    coverage_alarms: BTreeMap<String, investigation::CoverageAlarm>,
 }
 
 impl Replay {

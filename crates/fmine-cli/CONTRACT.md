@@ -2970,7 +2970,12 @@ populations, immutable evidence and repeated project contributions.
 ## 10. Known gaps
 - DESIGN (BD-051, plan §10.5): `forecast journal investigate`, `resolve-investigation` and
   `rearm-investigation` persist owned cases under operation v18. Opening requires a saved, result-bound
-  assessment and derives its original coverage/CUSUM first crossing, member and outcome digest. Repeated
+  assessment and derives its original coverage/CUSUM first crossing, member and outcome digest.
+  DESIGN (bd-1k70.1). For coverage cases, `trigger.at_first_crossing` replays the original hits
+  only through the crossing. It shows the declared conditional null, support, assessment cut,
+  interval, hit count, exposure, log evidence and threshold. Unrepresentable exponentials
+  render as null. Later hits can lower the current statistic while the case retains the
+  original crossing evidence. No new journal fields, authentication or retraining. Repeated
   views of the same alarm cannot create duplicate cases. The deadline, HYP-labelled alternatives and
   probe priority order are explicit declarations. Resolution requires the explicit `human_review = "human"`
   declaration, a role, rationale and evidence reference; identity and corrective-action completion are not

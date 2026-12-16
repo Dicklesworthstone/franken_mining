@@ -67,6 +67,10 @@ struct Journal {
 
 impl Journal {
     fn new() -> Self {
+        Self::new_at("2030-01-01T00:00:00Z")
+    }
+
+    fn new_at(at: &str) -> Self {
         let root = std::env::temp_dir().join(format!(
             "fmine-investigations-{}-{}",
             std::process::id(),
@@ -86,7 +90,7 @@ impl Journal {
                 cell_id: "synthetic-investigation-cell".into(),
                 clock_skew_ns: 0,
             },
-            "2030-01-01T00:00:00Z",
+            at,
         );
         journal
     }
@@ -230,6 +234,163 @@ fn resolve(id: &str) -> String {
 
 fn rearm(id: &str, cohort: &str) -> String {
     format!("[[investigation_rearm]]\nid = \"{id}\"\ncohort = \"{cohort}\"\n")
+}
+
+#[test]
+fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
+    use fmine_io::omf::json::{Json, parse};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    for control in [false, true] {
+        let mut journal = Journal::new_at("2023-12-01T00:00:00Z");
+        let support = "Example Ridge / North pit to mill A / project_100_pct / F2_metal_au@v1";
+        for (i, due) in ["2024-04-01", "2024-07-01", "2024-10-01", "2025-01-01"]
+            .iter()
+            .enumerate()
+        {
+            let q = i + 1;
+            let (lo, hi) = if control {
+                ("0.8", "1.1")
+            } else if q < 4 {
+                ("1.02", "1.08")
+            } else {
+                ("0.95", "1.05")
+            };
+            journal.append(&format!(
+                "[[forecast]]\nid = \"q{q}\"\nmodel_key = \"synthetic:F2:q{q}\"\noutcome_due = \"{due}T00:00:00Z\"\nkind = \"interval\"\nlo = \"{lo}\"\nhi = \"{hi}\"\nnominal = \"0.8\"\n"
+            ), &format!("2023-12-0{}T00:00:00Z", q+1));
+        }
+        journal.append(&format!(
+            "[[cohort]]\nname = \"original\"\nmembers = \"q1,q2,q3,q4\"\nresolution_rule = \"Original quarterly mill feed over stock-adjusted delivery\"\neligible_sources = \"synthetic:pack\"\nalpha = \"0.2\"\nmonitor_alarm_alpha = \"0.05\"\nmonitor_support = \"{support}\"\nmonitor_conditional_null = \"Assume conditional hit probability 0.8 in quarter order\"\nmonitor_order = \"q1,q2,q3,q4\"\n"
+        ), "2023-12-06T00:00:00Z");
+        // DESIGN. The entire invented pack is supplied at one later cut. Check the exact ratios
+        // before converting to the journal's declared binary64 observations.
+        let (json, status) = fmine_cli::run(
+            &[
+                "recon",
+                "run",
+                "--input",
+                "tests/recon/gold_pack.toml",
+                "--json",
+            ]
+            .map(String::from),
+            &root,
+        );
+        assert_eq!(status, 0, "{json}");
+        let pack = parse(json.as_bytes()).expect("pack");
+        let p = pack.get("payload").expect("payload");
+        let hash = p
+            .get("source")
+            .and_then(|s| s.get("sha256"))
+            .and_then(Json::as_str)
+            .expect("source hash");
+        let rows = p
+            .get("quarters")
+            .and_then(Json::as_array)
+            .expect("quarters");
+        for (i, row) in rows[..4].iter().enumerate() {
+            let q = i + 1;
+            let f = &row
+                .get("factors")
+                .and_then(Json::as_array)
+                .expect("factors")[1];
+            assert_eq!(f.get("key").and_then(Json::as_str), Some("F2_metal_au@v1"));
+            let ratio = f.get("ratio").and_then(Json::as_str).expect("ratio");
+            assert_eq!(ratio, if q == 1 { "5/6" } else { "1/1" });
+            let (n, d) = ratio.split_once('/').expect("fraction");
+            let value = n.parse::<f64>().expect("n") / d.parse::<f64>().expect("d");
+            journal.append(&format!(
+                "[[outcome]]\nforecast = \"q{q}\"\nkind = \"published\"\navailable_at = \"2026-01-02T00:00:00Z\"\nvalue = \"{value}\"\nsource = \"synthetic:pack\"\nvintage = \"original\"\nlocator = \"gold_pack.toml 2024Q{q} F2_metal_au@v1\"\nsha256 = \"{hash}\"\n"
+            ), &format!("2026-01-0{}T00:00:00Z", q+2));
+        }
+        let saved = journal.assess("2026-01-07T00:00:00Z");
+        let digest = digest_field(assessment(&saved), "digest");
+        let request = open("original-f2", digest).replace("\"cusum\"", "\"coverage\"");
+        if control {
+            let command = journal.request(&request);
+            let result = journal.refuse(&command, "2026-01-08T00:00:00Z");
+            assert!(
+                result
+                    .refusal
+                    .expect("refusal")
+                    .what
+                    .contains("no retained alarm")
+            );
+            continue;
+        }
+        // INFERENCE. With p = 4/5, misses give E_1 = 5/2, E_2 = 25/3, E_3 = 125/4 > 20.
+        // One subsequent hit reduces E_4 to 125/16. It cannot withdraw the alarm.
+        let saved_json = parse(saved.as_bytes()).expect("assessment JSON");
+        let current = saved_json
+            .get("report")
+            .and_then(|report| report.get("assessment"))
+            .and_then(|a| a.get("coverage_monitor"))
+            .and_then(|m| m.get("e_value"))
+            .and_then(Json::f64)
+            .expect("current evidence");
+        assert!((current - 125.0 / 16.0).abs() < 1e-10);
+        let opened = journal.append(&request, "2026-01-08T00:00:00Z");
+        let doc = parse(opened.as_bytes()).expect("opened");
+        let cases = doc
+            .get("investigations")
+            .and_then(Json::as_array)
+            .expect("cases");
+        assert_eq!(cases.len(), 1);
+        let case = &cases[0];
+        assert_eq!(
+            case.get("owner_role").and_then(Json::as_str),
+            Some("model-reviewer")
+        );
+        assert_eq!(case.get("state").and_then(Json::as_str), Some("open"));
+        let trigger = case.get("trigger").expect("trigger");
+        let at = trigger.get("at_first_crossing").expect("frozen evidence");
+        assert_eq!(
+            at.get("interval"),
+            Some(&parse(b"[1.02,1.08]").expect("interval"))
+        );
+        assert_eq!(
+            at.get("assumption_verified").and_then(Json::as_bool),
+            Some(false)
+        );
+        assert_eq!(at.get("support").and_then(Json::as_str), Some(support));
+        assert_eq!(at.get("n_observed").and_then(Json::u64), Some(3));
+        assert_eq!(at.get("hits").and_then(Json::u64), Some(0));
+        assert_eq!(at.get("hit").and_then(Json::as_bool), Some(false));
+        assert_eq!(
+            at.get("assessment_cut_ns").and_then(Json::i64),
+            Some(ns("2026-01-07T00:00:00Z"))
+        );
+        for (key, expected) in [
+            ("threshold", 20.0),
+            ("e_value", 125.0 / 4.0),
+            ("null_probability", 0.8),
+        ] {
+            assert!((at.get(key).and_then(Json::f64).expect(key) - expected).abs() < 1e-10);
+        }
+        assert!(opened.contains("gold_pack.toml 2024Q3 F2_metal_au@v1"));
+        let duplicate = journal.request(&request.replace("original-f2", "retry"));
+        journal.refuse(&duplicate, "2026-01-09T00:00:00Z");
+        journal.append(&format!(
+            "[[outcome]]\nforecast = \"q3\"\nkind = \"restated\"\navailable_at = \"2026-01-10T00:00:00Z\"\nvalue = \"1.05\"\nsource = \"synthetic:pack\"\nvintage = \"correction\"\nlocator = \"Synthetic correction Q3\"\nsha256 = \"{}\"\nsupersedes = 1\n",
+            fmine_core::hash::sha256(b"synthetic Q3 correction 1.05")
+        ), "2026-01-11T00:00:00Z");
+        let inspected = execute_with_clock(
+            &Command::Inspect {
+                journal: journal.path.clone(),
+                head: Some(journal.head),
+            },
+            &journal.root,
+            &NoClock,
+        );
+        let replay = parse(inspected.payload_json.as_bytes()).expect("inspect");
+        assert_eq!(replay.get("investigations"), doc.get("investigations"));
+        let md = inspected.rendered_markdown.expect("markdown");
+        assert!(md.contains("0 of 3 original observations"));
+        assert!(md.contains("31.250000 against a threshold of 20.000000"));
+        assert_eq!(
+            assessment(&journal.report(digest).payload_json),
+            assessment(&saved)
+        );
+    }
 }
 
 #[test]
