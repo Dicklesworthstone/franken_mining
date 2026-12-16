@@ -2112,23 +2112,33 @@ fn rate_posed(
     r: i64,
     share: (i64, i64),
 ) -> Result<(Vec<xf::Cell>, Vec<xf::Identity>), KernelIndeterminate> {
-    let factor = Rat::new(1000 * i128::from(share.0), i128::from(share.1))
-        .map_err(|e| KernelIndeterminate(format!("share {}/{}: {e:?}", share.0, share.1)))?;
-    let identity = xf::Identity {
-        id: "rate".to_string(),
-        family: "per_ounce".to_string(),
-        closure: xf::Closure::MayUseUnpublished,
-        kind: xf::IdentityKind::Ratio {
-            rate: "R".to_string(),
-            num: "N".to_string(),
-            den: "Q".to_string(),
-            factor,
-        },
-    };
+    let identity = rate_identity("rate", "R", "N", "Q", share)?;
     Ok((
         vec![xf_cell("N", n, k), xf_cell("Q", q, 1), xf_cell("R", r, 1)],
         vec![identity],
     ))
+}
+
+fn rate_identity(
+    id: &str,
+    rate: &str,
+    num: &str,
+    den: &str,
+    share: (i64, i64),
+) -> Result<xf::Identity, KernelIndeterminate> {
+    let factor = Rat::new(1000 * i128::from(share.0), i128::from(share.1))
+        .map_err(|e| KernelIndeterminate(format!("share {}/{}: {e:?}", share.0, share.1)))?;
+    Ok(xf::Identity {
+        id: id.to_string(),
+        family: "per_ounce".to_string(),
+        closure: xf::Closure::MayUseUnpublished,
+        kind: xf::IdentityKind::Ratio {
+            rate: rate.into(),
+            num: num.into(),
+            den: den.into(),
+            factor,
+        },
+    })
 }
 
 /// Whether some N ∈ [n − k/2, n + k/2], Q ∈ [q − ½, q + ½] and R ∈ [r − ½, r + ½] give R = 1000·s·N/Q, at the
@@ -2199,6 +2209,15 @@ fn floor(x: Rat) -> i128 {
 /// only).
 #[must_use]
 pub fn implied_rate_text(n: i64, k: i64, q: i64) -> String {
+    match rate_range(n, k, q) {
+        Ok(iv) => outward_interval(iv).unwrap_or_else(|| "[no range: overflow]".to_string()),
+        Err(KernelIndeterminate(why)) => format!("[no range: {why}]"),
+    }
+}
+
+/// Closed display enclosure at three decimal places. Decisions use the exact endpoints.
+#[must_use]
+pub fn outward_interval(iv: xf::Interval) -> Option<String> {
     let milli = |x: Rat, up: bool| -> Option<String> {
         let thousand = Rat::from_integer(1000);
         let scaled = x.checked_mul(thousand).ok()?;
@@ -2211,13 +2230,11 @@ pub fn implied_rate_text(n: i64, k: i64, q: i64) -> String {
         let m = m.abs();
         Some(format!("{sign}{}.{:03}", m / 1000, m % 1000))
     };
-    match rate_range(n, k, q) {
-        Ok(iv) => match (milli(iv.lo, false), milli(iv.hi, true)) {
-            (Some(lo), Some(hi)) => format!("[{lo}, {hi}]"),
-            _ => "[no range: overflow]".to_string(),
-        },
-        Err(KernelIndeterminate(why)) => format!("[no range: {why}]"),
-    }
+    Some(format!(
+        "[{}, {}]",
+        milli(iv.lo, false)?,
+        milli(iv.hi, true)?
+    ))
 }
 
 /// The shares s for which the printed n, q, r fit 1000·s·N/Q (N = n ± k/2, Q = q ± 1/2, R = r ± 1/2, all
@@ -2618,6 +2635,177 @@ impl OneCellCheck {
             OneCellOutcome::Checked { pass: false, .. } => "fail",
         }
     }
+}
+
+/// DESIGN (bd-4wvl.9). Keep all three rate boxes, releasing only the common
+/// sold-ounce box. This is a conditional arithmetic diagnostic, never a correction.
+#[derive(Debug)]
+pub struct SharedOunces<'a> {
+    pub ounces_cell: &'a str,
+    pub printed_koz: i64,
+    pub printed_box: xf::Interval,
+    pub inputs: Vec<RateInput<'a>>,
+    /// None means even freeing the volume cannot reconcile the three rates.
+    pub implied_koz: Option<xf::Interval>,
+    pub fits_printed: bool,
+}
+
+#[derive(Debug)]
+pub struct RateInput<'a> {
+    pub family: IdentityFamily,
+    pub numerator_cell: &'a str,
+    pub rate_cell: &'a str,
+    pub values: RateMiss,
+    pub multiplier: (i64, i64),
+    pub fits_individually: bool,
+}
+
+impl OneCellCheck {
+    /// Use the cost-of-sales multiplier confirmed on this sheet. TCC and AISC
+    /// are already on the sold-ounce basis. Each numerator keeps its own k/2.
+    pub fn shared_ounces<'a>(
+        &self,
+        instances: &'a [IdentityInstance],
+    ) -> Result<SharedOunces<'a>, &'static str> {
+        if self.region {
+            return Err("regional figures need member weighting");
+        }
+        let basis = match self.outcome {
+            OneCellOutcome::Checked { basis, .. } => basis,
+            OneCellOutcome::Refused { reason, .. } => return Err(reason),
+        };
+        let mut inputs = Vec::new();
+        let mut common = None;
+        for row in instances.iter().filter(|i| {
+            i.file == self.file
+                && i.sheet == self.sheet
+                && i.column == self.column
+                && i.subject == self.subject
+                && !i.family.is_footing()
+        }) {
+            let Calc::Rate(values) = row.calc else {
+                return Err("incomplete rate inputs");
+            };
+            let multiplier = match &row.state {
+                IdentityState::Consistent { basis: None, .. }
+                | IdentityState::Undecidable {
+                    why: Undecided::RateOutside(_),
+                    ..
+                } => (1, 1),
+                IdentityState::Consistent {
+                    basis: Some(ConsistentBasis::Share(s)),
+                    ..
+                }
+                | IdentityState::Undecidable {
+                    why: Undecided::ShareOutside { share: s, .. },
+                    ..
+                } => (s.num, s.den),
+                _ => return Err("rate uses a reconstruction or has no direct arithmetic verdict"),
+            };
+            let expected = if row.family == IdentityFamily::CosPerOunce {
+                basis
+            } else {
+                (1, 1)
+            };
+            if multiplier != expected
+                || values.n <= 0
+                || values.q <= 0
+                || values.r <= 0
+                || values.k < 0
+            {
+                return Err("unconfirmed basis or non-positive rate inputs");
+            }
+            let at = |role, expected| {
+                let mut cells = row.operands.iter().filter(|c| c.role == role);
+                let c = cells.next()?;
+                (cells.next().is_none()
+                    && c.file == row.file
+                    && c.sheet == row.sheet
+                    && c.value == OperandValue::Int(expected)
+                    && c.cell.trim_end_matches(|ch: char| ch.is_ascii_digit()) == row.column)
+                    .then_some(c.cell.as_str())
+            };
+            let q =
+                at(OperandRole::Ounces, values.q).ok_or("missing or ambiguous volume source")?;
+            if common
+                .replace((q, values.q))
+                .is_some_and(|prior| prior != (q, values.q))
+            {
+                return Err("rates cite different sold ounces");
+            }
+            if at(OperandRole::Rate, values.r) != Some(&row.cell) {
+                return Err("rate source mismatch");
+            }
+            inputs.push(RateInput {
+                family: row.family,
+                numerator_cell: at(OperandRole::Numerator, values.n)
+                    .ok_or("numerator source mismatch")?,
+                rate_cell: &row.cell,
+                values,
+                multiplier,
+                fits_individually: matches!(row.state, IdentityState::Consistent { .. }),
+            });
+        }
+        inputs.sort_by_key(|r| r.family);
+        if inputs
+            .iter()
+            .map(|r| r.family)
+            .ne(IdentityFamily::ALL.into_iter().filter(|f| !f.is_footing()))
+        {
+            return Err("expected one rate for each of cost of sales, total cash costs and AISC");
+        }
+        let (ounces_cell, printed_koz) = common.ok_or("missing volume source")?;
+        solve_shared_ounces(ounces_cell, printed_koz, inputs)
+    }
+}
+
+fn solve_shared_ounces<'a>(
+    ounces_cell: &'a str,
+    printed_koz: i64,
+    inputs: Vec<RateInput<'a>>,
+) -> Result<SharedOunces<'a>, &'static str> {
+    let q = xf_cell(ounces_cell, printed_koz, 1);
+    let printed_box = xf::Convention::Closed
+        .interval(q.printed, Rat::new(1, 2).map_err(|_| "invalid half step")?)
+        .map_err(|_| "volume interval overflow")?;
+    let mut cells = vec![q];
+    let mut ids = Vec::new();
+    for i in &inputs {
+        cells.push(xf_cell(i.numerator_cell, i.values.n, i.values.k));
+        cells.push(xf_cell(i.rate_cell, i.values.r, 1));
+        ids.push(
+            rate_identity(
+                i.family.as_str(),
+                i.rate_cell,
+                i.numerator_cell,
+                ounces_cell,
+                i.multiplier,
+            )
+            .map_err(|_| "invalid ownership multiplier")?,
+        );
+    }
+    let rules = xf::Rules::new(xf::Convention::Closed);
+    let implied_koz = match xf::implied_interval(&cells, &ids, &rules, ounces_cell, true) {
+        Ok(interval) => Some(interval),
+        Err(xf::ImpliedError::Infeasible) => None,
+        Err(_) => return Err("exact solver could not bound common ounces"),
+    };
+    // DESIGN. Reinsert the printed box for a checked witness or conflict,
+    // including when the only common volume is an exact endpoint.
+    let fits_printed = xf_decide(&cells, &ids, &rules)
+        .map_err(|_| "exact solver could not check the printed volume")?
+        .is_none();
+    if fits_printed && implied_koz.is_none() {
+        return Err("printed and released volume checks disagree");
+    }
+    Ok(SharedOunces {
+        ounces_cell,
+        printed_koz,
+        printed_box,
+        inputs,
+        implied_koz,
+        fits_printed,
+    })
 }
 
 /// The ounces Q for which 1000·s·N/Q meets [r − ½, r + ½] for some N ∈ [n − ½, n + ½], at s = a/b (n, r, a, b
@@ -3276,6 +3464,93 @@ pub fn footing_discovery(
         });
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod shared_ounce_tests {
+    use super::*;
+
+    fn input<'a>(
+        family: IdentityFamily,
+        cells: (&'a str, &'a str),
+        values: (i64, i64, i64),
+        q: i64,
+    ) -> RateInput<'a> {
+        let (n, k, r) = values;
+        RateInput {
+            family,
+            numerator_cell: cells.0,
+            rate_cell: cells.1,
+            values: RateMiss { n, k, r, q },
+            multiplier: (1, 1),
+            fits_individually: rate_holds(n, k, q, r, (1, 1)).expect("direct rate"),
+        }
+    }
+
+    #[test]
+    fn veladero_e691_rates_share_an_interval_outside_the_printed_volume() {
+        // FACT. Barrick_Q4_2025_AISC.xlsx:Q4 2025!J5:J21 (E691), J18 is 47 koz.
+        // SHA-256 2ce7b8e46b36d745228487e683b221101c4db3019ba67acedea96967486d6755.
+        // The five J5:J9 and six J11:J16 numeric lines set the two widths.
+        let result = solve_shared_ounces(
+            "J18",
+            47,
+            vec![
+                input(
+                    IdentityFamily::CosPerOunce,
+                    ("J5", "J19"),
+                    (67, 1, 1526),
+                    47,
+                ),
+                input(
+                    IdentityFamily::TccPerOunce,
+                    ("J10", "J20"),
+                    (39, 5, 886),
+                    47,
+                ),
+                input(
+                    IdentityFamily::AiscPerOunce,
+                    ("J17", "J21"),
+                    (84, 11, 1915),
+                    47,
+                ),
+            ],
+        )
+        .expect("checked ratios");
+        let implied = result.implied_koz.expect("one common volume range");
+        assert_eq!(implied.lo, Rat::new(133000, 3053).expect("low"));
+        assert_eq!(implied.hi, Rat::new(5000, 113).expect("high"));
+        assert!(!implied.lo_strict && !implied.hi_strict);
+        assert!(!result.fits_printed);
+    }
+
+    #[test]
+    fn shared_volume_includes_single_point_contact_at_confirmed_share() {
+        // At 1/16, 1000 × 0.5 / (16 × 12.5) = 2.5, exactly the top of 2 ± 0.5.
+        let mut cost = input(IdentityFamily::CosPerOunce, ("B5", "B14"), (1, 1, 12), 2);
+        cost.multiplier = (1, 16);
+        cost.fits_individually = rate_holds(1, 1, 2, 12, cost.multiplier).expect("CoS at share");
+        let result = solve_shared_ounces(
+            "B13",
+            2,
+            vec![
+                cost,
+                input(IdentityFamily::TccPerOunce, ("B8", "B15"), (2, 3, 800), 2),
+                input(
+                    IdentityFamily::AiscPerOunce,
+                    ("B11", "B16"),
+                    (3, 5, 1200),
+                    2,
+                ),
+            ],
+        )
+        .expect("closed contact");
+        assert_eq!(
+            result.implied_koz.expect("bounded").lo,
+            result.printed_box.hi
+        );
+        assert!(result.fits_printed);
+    }
 }
 
 include!("../../xtask/testdata/public_aisc_unit_tests.rs");

@@ -108,6 +108,24 @@ audit choice and review target against the sealed records. A changed report cann
 result. A draft stays a draft. Reproducing the calculation establishes neither who reviewed
 it nor whether the site's measurements were accurate.
 
+### Do the three costs per ounce use the same sales volume?
+
+```sh
+fmine check tables --synthetic --format markdown
+```
+
+**DESIGN.** For each eligible site, the report checks whether cost of sales, total cash costs
+and all-in sustaining costs can share one volume of attributable ounces sold. It accounts for
+rounding and the confirmed ownership basis. A mismatch can survive even when each rate passes
+on its own. Look for `joint_only` in `payload.shared_ounces.columns` with `--format json`.
+
+**FACT ([E691](planning/mor/MOR_CASE.md)).** In the public Veladero example,
+`Barrick_Q4_2025_AISC.xlsx:Q4 2025!J18` prints 47 thousand ounces. **INFERENCE.** Under the
+declared rounding rules, the three rates in J19–J21 and totals in J5, J10 and J17 admit a common
+volume of about 43.56–44.25 thousand ounces. The workbook hash and exact fractions
+are in the [known-answer test](crates/fmine-public/src/aisc.rs). The difference identifies a
+question for the issuer. Its cause remains unknown.
+
 ### Which untested ore could change a recovery decision?
 
 **FACT (synthetic example).** In the [five-block example](tests/plant/geomet_coverage.toml),

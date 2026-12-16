@@ -656,11 +656,135 @@ fn document_markdown(
     out + &report.cutoffs.to_markdown()
 }
 
+fn volume_json(iv: Interval) -> String {
+    format!(
+        r#"{{"lower":"{}/{}","upper":"{}/{}","lower_inclusive":{},"upper_inclusive":{}}}"#,
+        iv.lo.num(),
+        iv.lo.den(),
+        iv.hi.num(),
+        iv.hi.den(),
+        !iv.lo_strict,
+        !iv.hi_strict
+    )
+}
+
+// DESIGN (bd-4wvl.9). Project a question about sold ounces from this run's
+// visible identities. Keep the ledger, certificate and hidden scope unchanged.
+fn shared_ounce_report(report: &PublicAssuranceReport) -> (String, String) {
+    let basis = "Each site reports attributable ounces sold in thousands (koz). The check holds cost of sales, total cash costs and AISC within their own rounding limits and asks which volumes fit all three rates. Only cost of sales may need an ownership multiplier. Each result is conditional on the printed totals. The cause of a difference remains unknown.";
+    let mut findings = String::new();
+    let mut other = String::new();
+    let mut sources = BTreeMap::new();
+    let mut rows = Vec::new();
+    for c in &report.one_cell {
+        let hash = report
+            .sources
+            .iter()
+            .find(|s| s.file_name == c.file)
+            .map(|s| fmine_core::Digest32(s.workbook.sha256).to_hex());
+        let source = format!(
+            r#""file":{},"sheet":{},"column":{},"subject":{},"sha256":{}"#,
+            js(&c.file),
+            js(&c.sheet),
+            js(&c.column),
+            js(&c.subject),
+            hash.as_deref().map_or_else(|| "null".into(), js)
+        );
+        if let Some(digest) = &hash {
+            sources.insert(&c.file, digest.clone());
+        }
+        let location = format!("{}:{}!{}", c.file, c.sheet, c.column);
+        let check = hash
+            .as_ref()
+            .ok_or("missing workbook source")
+            .and_then(|_| c.shared_ounces(&report.instances));
+        let group = match check {
+            Ok(group) => group,
+            Err(reason) => {
+                rows.push(format!(
+                    r#"{{{source},"status":"not_assessed","reason":{}}}"#,
+                    js(reason)
+                ));
+                let _ = writeln!(
+                    other,
+                    "| {} / {} | — | — | Not assessed. {} |",
+                    text(&location),
+                    text(&c.subject),
+                    text(reason)
+                );
+                continue;
+            }
+        };
+        let inputs = group.inputs.iter().map(|i| {
+            let (a,b) = i.multiplier;
+            format!(r#"{{"family":{},"rate_cell":{},"usd_per_oz":{},"numerator_cell":{},"usd_millions":{},"numeric_lines":{},"multiplier":"{a}/{b}","fits_individually":{}}}"#,
+                js(i.family.as_str()), js(i.rate_cell), i.values.r, js(i.numerator_cell), i.values.n, i.values.k, i.fits_individually)
+        }).collect::<Vec<_>>().join(",");
+        let (status, finding) = match group.implied_koz {
+            None => ("no_common_volume", "No volume fits all three rates"),
+            Some(_) if group.fits_printed => ("fits_printed", "Fits printed range"),
+            Some(_) => ("outside_printed", "Outside printed range"),
+        };
+        let implied = group
+            .implied_koz
+            .map_or_else(|| "null".to_string(), volume_json);
+        let joint_only = !group.fits_printed && group.inputs.iter().all(|r| r.fits_individually);
+        rows.push(format!(r#"{{{source},"status":"{status}","joint_only":{joint_only},"ounces_cell":{},"printed_koz":{},"printed_range_koz":{},"implied_range_koz":{implied},"rates":[{inputs}]}}"#,
+            js(group.ounces_cell), group.printed_koz, volume_json(group.printed_box)));
+        let display = group.implied_koz.map_or_else(
+            || "∅".into(),
+            |iv| fmine_public::aisc::outward_interval(iv).unwrap_or_else(|| exact_interval(iv)),
+        );
+        let cells = group
+            .inputs
+            .iter()
+            .map(|i| format!("{}/{}", i.numerator_cell, i.rate_cell))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let note = if joint_only {
+            ". Each rate fits separately"
+        } else {
+            ""
+        };
+        let _ = writeln!(
+            if group.fits_printed {
+                &mut other
+            } else {
+                &mut findings
+            },
+            "| {}:{}!{} / {} ({}) | {} | {} | {finding}{note} |",
+            text(&c.file),
+            text(&c.sheet),
+            text(group.ounces_cell),
+            text(&c.subject),
+            text(&cells),
+            group.printed_koz,
+            display
+        );
+    }
+    let mut md = format!(
+        "## Can one sales volume explain all three rates?\n\n{basis}\n\nDifferences appear first. Parentheses pair each numerator cell with its rate cell. Display bounds round outward to three decimals. JSON retains exact bounds.\n\n| Source and subject | Printed (koz) | Common range (koz) | Finding |\n|---|---:|---:|---|\n{findings}{other}\n"
+    );
+    for (file, sha) in sources {
+        let _ = writeln!(md, "- {} SHA-256 `{sha}`", text(file));
+    }
+    md.push('\n');
+    (
+        format!(
+            r#"{{"scope":"visible","basis":{},"columns":[{}]}}"#,
+            js(basis),
+            rows.join(",")
+        ),
+        md,
+    )
+}
+
 fn workbook_envelope(report: &PublicAssuranceReport) -> Envelope {
     // Reuse the authoritative workbook ledger and its exact certificate; never reconstruct a second verdict.
+    let (shared, shared_markdown) = shared_ounce_report(report);
     let payload = format!(
         "{{\"schema\":\"fmine.table-check.v1\",\"mode\":\"workbooks\",\"lane\":{},\
-         \"assurance\":{},\"no_claim\":{}}}",
+         \"assurance\":{},\"shared_ounces\":{shared},\"no_claim\":{}}}",
         js(report.lane.as_str()),
         report.to_json(),
         js(NO_CLAIM),
@@ -679,6 +803,7 @@ fn workbook_envelope(report: &PublicAssuranceReport) -> Envelope {
         report.lane.as_str(),
         NO_CLAIM
     );
+    out.push_str(&shared_markdown);
     out.push_str("## Workbook identity states\n\n| Source / subject | Family | State | Detail |\n|---|---|---|---|\n");
     for i in &report.instances {
         let _ = writeln!(

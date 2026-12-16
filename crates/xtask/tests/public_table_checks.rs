@@ -39,6 +39,100 @@ mod tests {
     }
 
     #[test]
+    fn shared_ounces_are_cited_and_leave_the_authoritative_ledger_unchanged() {
+        use fmine_io::omf::json::{self, Json};
+        let run = |format| {
+            let output = Command::new(binary())
+                .args(["check", "tables", "--synthetic", "--format", format])
+                .output()
+                .expect("run check tables");
+            assert!(output.status.success(), "{output:?}");
+            output.stdout
+        };
+        let original = fmine_public::synthetic::demo_assurance().expect("ledger");
+        let raw = String::from_utf8(run("json")).expect("command output");
+        assert!(raw.contains(&format!("\"assurance\":{}", original.to_json())));
+        let result = json::parse(raw.as_bytes()).expect("command JSON");
+        let payload = result.get("payload").expect("payload");
+        assert_eq!(
+            payload.get("assurance"),
+            Some(&json::parse(original.to_json().as_bytes()).expect("original"))
+        );
+        let columns = payload
+            .get("shared_ounces")
+            .and_then(|d| d.get("columns"))
+            .and_then(Json::as_array)
+            .expect("columns");
+        assert_eq!(columns.len(), original.one_cell.len());
+        let column = |id| {
+            columns
+                .iter()
+                .find(|c| {
+                    c.get("file").and_then(Json::as_str) == Some("Synthetic_AISC.xlsx")
+                        && c.get("column").and_then(Json::as_str) == Some(id)
+                })
+                .expect("visible column")
+        };
+        for (id, status) in [
+            ("B", "fits_printed"),
+            ("D", "no_common_volume"),
+            ("E", "not_assessed"),
+            ("F", "not_assessed"),
+            ("K", "fits_printed"),
+            ("L", "no_common_volume"),
+            ("M", "not_assessed"),
+        ] {
+            let row = column(id);
+            assert_eq!(
+                row.get("status").and_then(Json::as_str),
+                Some(status),
+                "{id}: {row:?}"
+            );
+            assert_eq!(row.get("sheet").and_then(Json::as_str), Some("Q1 2030"));
+            if status == "not_assessed" {
+                assert!(row.get("reason").and_then(Json::as_str).is_some());
+                assert!(row.get("implied_range_koz").is_none());
+            }
+        }
+        let k = column("K");
+        let printed = k.get("printed_range_koz").expect("display rounding");
+        assert_eq!(printed.get("lower").and_then(Json::as_str), Some("299/2"));
+        assert_eq!(printed.get("upper").and_then(Json::as_str), Some("301/2"));
+        assert_eq!(
+            printed.get("upper_inclusive").and_then(Json::as_bool),
+            Some(true)
+        );
+        assert_eq!(k.get("joint_only").and_then(Json::as_bool), Some(false));
+        assert_eq!(column("D").get("implied_range_koz"), Some(&Json::Null));
+        let sha = original
+            .sources
+            .iter()
+            .find(|s| s.file_name == "Synthetic_AISC.xlsx")
+            .expect("synthetic source")
+            .workbook
+            .sha256;
+        assert_eq!(
+            k.get("sha256").and_then(Json::as_str),
+            Some(fmine_core::Digest32(sha).to_hex().as_str())
+        );
+        assert_eq!(k.get("ounces_cell").and_then(Json::as_str), Some("K13"));
+        let rates = k
+            .get("rates")
+            .and_then(Json::as_array)
+            .expect("rate inputs");
+        assert_eq!(
+            rates
+                .iter()
+                .map(|r| r.get("multiplier").and_then(Json::as_str))
+                .collect::<Vec<_>>(),
+            [Some("3/4"), Some("1/1"), Some("1/1")]
+        );
+        let md = String::from_utf8(run("markdown")).expect("brief");
+        assert!(md.contains("K13 / Site H (K5/K14, K8/K15, K11/K16)"));
+        assert!(md.contains("No volume fits all three rates"));
+    }
+
+    #[test]
     fn source_scenarios_pass_the_standard_library_python_oracle() {
         let output = oracle().output().expect("execute table source scenarios");
         assert!(

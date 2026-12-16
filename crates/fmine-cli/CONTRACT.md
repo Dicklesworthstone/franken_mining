@@ -3277,6 +3277,12 @@ None: every failure is a usage error or a typed refusal.
   `--through` and `--synthetic` cannot be combined with these appendices. Direct integration and
   binary-parity scenarios in `public_assure_html` use generated workbooks and invented HTML/PDF bytes.
   They are not authentic issuer evidence or a closed real-source acceptance gate.
+- DESIGN (bd-4wvl.9). Workbook `check tables` adds `payload.shared_ounces.columns` beside the original
+  assurance report. Each visible site column has a source and one of `fits_printed`, `outside_printed`,
+  `no_common_volume` or `not_assessed` with a reason. Assessed rows include exact rational endpoints,
+  the cells, cost multipliers and individual checks. `joint_only` identifies a collective mismatch
+  despite three individual passes. A null implied range means no common volume. An unassessed column
+  omits the range. Markdown presents differences first. The certificate continues to cover the ledger.
 - DESIGN (BD-340.S5/S8): `check tables` exposes the existing workbook identity ledger, or checks a strict
   `--definitions` registry of PDF sums, reserve roll-forwards, named reserve-replacement ratios and
   dry-tonnage/grade/contained-metal checks for gold and copper. The PDF mode verifies every declared

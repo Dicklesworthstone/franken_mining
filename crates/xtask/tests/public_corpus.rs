@@ -1,5 +1,5 @@
 //! Real-workbook public-lane integration tests against the independent Python readers and pinned censuses.
-//! DESIGN: cross-crate end-to-end checks live in the T layer; product APIs and oracle assertions are unchanged.
+//! DESIGN. Cross-crate workbook checks live in the T layer.
 
 #[cfg(test)]
 mod corpus {
@@ -23,6 +23,84 @@ mod corpus {
     const NO_FOOTNOTE: IdentityState = IdentityState::Refused {
         reason: RefusedReason::FootnoteNotFound,
     };
+
+    #[test]
+    fn releasing_only_the_volume_recovers_a_bounded_range_without_changing_the_ledger() {
+        let report =
+            fmine_public::run_synthetic_assurance(&[("B13".into(), MinimalCell::Number(450.0))])
+                .expect("altered volume");
+        let column = report
+            .one_cell
+            .iter()
+            .find(|c| c.column == "B")
+            .expect("site");
+        let group = column
+            .shared_ounces(&report.instances)
+            .expect("direct rates");
+        assert!(!group.fits_printed);
+        let interval = group.implied_koz.expect("one common volume");
+        assert!(
+            interval
+                .contains(fmine_numerics::exact_feas::Rat::from_integer(400))
+                .expect("compare")
+        );
+        assert!(
+            group
+                .inputs
+                .iter()
+                .all(|i| !i.fits_individually && i.values.q == 450)
+        );
+    }
+
+    #[test]
+    fn pairwise_rounded_rates_can_disagree_on_every_common_volume() {
+        // SYNTHETIC. Each rate can use a volume rounding to 400 koz.
+        // CoS requires Q ≤ 500500/1251.5 < 400, AISC Q ≥ 497500/1242.5 > 400.
+        let mut report = fmine_public::run_synthetic_assurance(&[
+            ("B14".into(), MinimalCell::Number(1252.0)),
+            ("B16".into(), MinimalCell::Number(1242.0)),
+        ])
+        .expect("altered workbook");
+        let check = report
+            .one_cell
+            .iter()
+            .find(|c| c.column == "B")
+            .expect("site");
+        assert!(
+            report
+                .instances
+                .iter()
+                .filter(|i| i.column == "B")
+                .all(|i| i.state.code() == "i")
+        );
+        let root = report.ledger_anchor.state_root;
+        let group = check.shared_ounces(&report.instances).expect("three rates");
+        assert_eq!(group.inputs.len(), 3);
+        assert!(group.inputs.iter().all(|r| r.fits_individually));
+        assert!(!group.fits_printed && group.implied_koz.is_none());
+        assert_eq!(report.ledger_anchor.state_root, root);
+        report.instances.reverse();
+        assert!(
+            check
+                .shared_ounces(&report.instances)
+                .expect("same cells")
+                .implied_koz
+                .is_none()
+        );
+        let rate = report
+            .instances
+            .iter_mut()
+            .find(|i| i.cell == "B14")
+            .expect("CoS");
+        rate.operands
+            .iter_mut()
+            .find(|c| c.role == OperandRole::Ounces)
+            .expect("sold ounces")
+            .cell = "B33".into();
+        assert!(check.shared_ounces(&report.instances).is_err());
+        report.instances.retain(|i| i.cell != "B14");
+        assert!(check.shared_ounces(&report.instances).is_err());
+    }
 
     fn workspace_root() -> PathBuf {
         PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -280,6 +358,49 @@ mod corpus {
             .expect("registered files present and unaltered");
         assert!(r.gate_eligible());
         assert_eq!(r.through.as_deref(), Some("2026Q2"));
+        // FACT. E691, Veladero. The source file digest is verified at ingest.
+        let column = r
+            .one_cell
+            .iter()
+            .find(|c| {
+                c.file == "Barrick_Q4_2025_AISC.xlsx"
+                    && c.sheet == "Q4 2025"
+                    && c.column == "J"
+                    && c.subject == "Veladero"
+            })
+            .expect("Veladero");
+        let volume = column
+            .shared_ounces(&r.instances)
+            .expect("three visible rates");
+        assert_eq!((volume.ounces_cell, volume.printed_koz), ("J18", 47));
+        assert!(!volume.fits_printed);
+        let iv = volume.implied_koz.expect("bounded common volume");
+        assert_eq!(
+            (iv.lo.num(), iv.lo.den(), iv.hi.num(), iv.hi.den()),
+            (133000, 3053, 5000, 113)
+        );
+        // FACT (bd-4wvl.9). Independent one_cell_cos.py and formats.py read of
+        // the 18 registered sources through 2026Q2. Intersect 1000 s (2N ± k)
+        // / (2R ∓ 1) for all three rates using Fraction, with displayed values.
+        let (mut fits, mut outside, mut empty, mut skipped) = (0, 0, 0, 0);
+        for c in &r.one_cell {
+            match c.shared_ounces(&r.instances) {
+                Err(reason) => {
+                    assert!(c.region || c.state() == "refused", "{c:?} {reason}");
+                    skipped += 1;
+                }
+                Ok(group) if group.fits_printed => fits += 1,
+                Ok(group) => {
+                    assert!(group.inputs.iter().any(|i| !i.fits_individually));
+                    if group.implied_koz.is_some() {
+                        outside += 1;
+                    } else {
+                        empty += 1;
+                    }
+                }
+            }
+        }
+        assert_eq!((fits, outside, empty, skipped), (374, 56, 26, 63));
 
         // Part 1, extraction fidelity: visible, hidden, numeric, placeholder, error, text cells and the digest.
         let oracle: &[(&str, [usize; 6], &str)] = &[

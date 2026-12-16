@@ -358,6 +358,12 @@ The public lane of M0 (`fmine assure public`).
     100% ownership. Each column reports the unscaled check, the check at the registered share,
     and the implied ounce interval. `one_cell_verdict` counts the failures outside a caller's K.4 items:
     "site-specific" if there are none, otherwise "basis rule".
+  - **DESIGN (bd-4wvl.9).** `OneCellCheck::shared_ounces` pairs the three visible site rates with
+    the same sold-ounce source. It retains each numerator's numeric-line half-width and applies
+    the confirmed multiplier only to cost of sales. It checks the common denominator both with
+    and without its closed printed box. A disjoint range differs from no common solution.
+    Missing operands, nonpositive inputs, regional weighting, explanations and solver failures
+    produce no assessment. This conditional calculation leaves identity states and their root intact.
   - **Construction discovery** (bd-4wvl.4, BD-340.S4 part 1): a report, never a state and not in the state root.
     For the TCC and AISC footings in states (i) and (iii), visible and hidden scopes apart, it asks which
     construction they fit (`fmine_numerics::exact_feas::discover`). Each footing's k is its numeric lines and
