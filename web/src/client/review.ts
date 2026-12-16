@@ -51,8 +51,17 @@ function simulate() {
 site.addEventListener("change", simulate);
 outcome.addEventListener("input", simulate);
 
+const goldPeriod = document.querySelector<HTMLSelectElement>("#gold-period")!;
+function showGold() {
+  for (const result of document.querySelectorAll<HTMLElement>("#gold-results [data-period]")) {
+    result.hidden = result.dataset.period !== goldPeriod.value;
+  }
+}
+goldPeriod.addEventListener("change", showGold);
+
 // History traversal can restore form values after the module and pageshow run.
 function refresh() {
+  showGold();
   replay();
   compareLots();
   simulate();

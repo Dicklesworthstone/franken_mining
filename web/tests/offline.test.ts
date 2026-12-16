@@ -36,6 +36,30 @@ test("offline Kibali review checks seven original pairs and rejects substitution
   await offline(originals);
 }, 30000);
 
+test("the downloaded gold review separates offsets and pack errors on screen and paper", async () => {
+  await offline(async page => {
+    const period = page.getByLabel("Inspect a quarter");
+    const current = page.locator("#gold-results [data-period]:visible");
+    expect(await current.innerText()).toContain("−180 kg");
+    expect(await current.innerText()).toContain("Offsetting deviations");
+    expect(await current.innerText()).toContain("All three reported ratios reproduce");
+    await page.setViewportSize({ width: 320, height: 800 });
+    await period.selectOption("2025Q1");
+    expect(await current.innerText()).toContain("Mill feed balances");
+    expect(await current.innerText()).toContain("F2 mismatch");
+    expect(await current.locator("td").nth(1).evaluate(el => getComputedStyle(el, "::before").content)).toBe('"Reported"');
+    expect(await page.locator("#gold").evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
+    await page.locator("#gold summary").click();
+    const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#gold-download").click()]);
+    const actual = await Bun.file(await download.path()).text();
+    expect(actual).toBe(await Bun.file(resolve(import.meta.dir, "../../tests/recon/gold_pack.toml")).text());
+    await page.emulateMedia({ media: "print" });
+    expect(await current.innerText()).toContain("2025Q1");
+    expect(await current.innerText()).not.toContain("2024Q1");
+    expect(await period.isVisible()).toBeFalse();
+  });
+}, 15000);
+
 test("offline forecast follows the selected mine and clears invalid print results", async () => {
   await offline(async (page) => {
     // FACT. forecasts/q1-2027/forecasts.csv. Score = width + 10 times distance outside.

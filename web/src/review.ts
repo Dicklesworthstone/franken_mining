@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { escape, repo } from "./layout";
+import { assessGold, goldFinding, type GoldQuarter } from "./gold";
 import { decision, holdbacks, micro, pocketResult } from "./reconciliation";
 
 const root = resolve(import.meta.dir, "../..");
@@ -162,6 +163,53 @@ function exercise() {
   </section>`;
 }
 
+// FACT. These are the synthetic CLI inputs at c6306c2b. The public proof revision
+// used for partner disclosures predates this worksheet. Ship its actual bytes.
+export function goldExample(read = (name: string) => readFileSync(resolve(root, name))) {
+  const worksheet = read("tests/recon/gold_pack.toml");
+  const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+  const sheetHash = sha(worksheet);
+  const registryHash = sha(read("registries/ffactors.toml"));
+  if (sheetHash !== "8123538dd8e29fc095e27faa120878e883100a7210bd16496ddc69cc68de5343"
+    || registryHash !== "57c092af10a6e8a8bf953911f7f516e775d7abcabd8e7502017fe1c3b38e5f70") {
+    throw Error("Recheck the gold worksheet and factor definitions against recon run before publishing.");
+  }
+  const text = worksheet.toString("utf8");
+  const { quarter } = Bun.TOML.parse(text) as { quarter: GoldQuarter[] };
+  const lines = text.split("\n").flatMap((s, i) => s === "[[quarter]]" ? [i + 1] : []);
+  return { text, rows: quarter, lines, sheetHash, registryHash };
+}
+
+function goldReview() {
+  const { text, rows, lines, sheetHash, registryHash } = goldExample();
+  const results = rows.map(assessGold);
+  const comparisons = results.flatMap(r => r.factors);
+  return `<section class="review-page" id="gold">
+    <p class="micro">Example Ridge · Synthetic gold reconciliation</p>
+    <h2>Would you sign off on <em class="g">100%?</em></h2>
+    <p>Across the original eight quarters, <b>${comparisons.filter(f => f.matches).length} of ${comparisons.length}</b> reported ratios reproduce.
+      <b>${results.filter(r => r.review).length} quarters</b> need review, including <b>${results.filter(r => r.masked).length}</b> where opposing deviations cancel out.</p>
+    <div class="actions screen" data-interactive hidden>
+      <label for="gold-period">Inspect a quarter</label>
+      <select id="gold-period">${rows.map((q, i) => {
+        const r = results[i]!;
+        const cue = r.masked ? "Offset" : r.factors.some(f => !f.matches) ? "Mismatch" : r.review ? "Outside band" : "In band";
+        return `<option value="${q.period}">${q.period} · ${cue}</option>`;
+      }).join("")}</select>
+    </div>
+    <div id="gold-results" aria-live="polite">${rows.map((q, i) =>
+      `<div data-period="${q.period}"${i ? " hidden" : ""}>${goldFinding(q, lines[i]!)}</div>`).join("")}</div>
+    <p class="note">North pit to mill A · 100% project basis · kg of contained gold. Flag a ratio more than 5 percentage points from 100% or a reported difference above 0.01 percentage points. Checks use exact fractions before rounding. A difference alone cannot establish loss or cause.</p>
+    <details class="screen"><summary>Reproduce the comparison with the CLI</summary>
+      <p>Use the open-pit gold definitions in registries/ffactors.toml at c6306c2b. Run from the repository root with the downloaded worksheet.</p>
+      <a id="gold-download" href="data:text/plain;charset=utf-8,${encodeURIComponent(text)}" download="gold_pack.toml">Download the eight quarters</a>
+      <code>fmine recon run --input gold_pack.toml --json</code>
+      <p>Find the selected period in payload.quarters. Follow f2_claims.root to trace the mill and stock measurements.</p>
+    </details>
+    <small>Original gold_pack.toml · SHA-256 ${sheetHash}<br>ffactors.toml · SHA-256 ${registryHash}</small>
+  </section>`;
+}
+
 function forecasts() {
   const { rows, digest } = frozen();
   return `<section id="forecast"><p class="micro">05 / Frozen 8 Dec 2026 · Outcomes pending</p><h2>What would count as a miss?</h2>
@@ -199,10 +247,11 @@ export function review(offline = false) {
     <header class="opening"><p class="micro">FrankenMining / Mine reconciliation</p>
     <h1>What do <em class="g">ounces leave out?</em></h1>
     <p class="lede">At Kibali and Pueblo Viejo, the gold totals below differ by less than 2% from their respective estimates. FrankenMining helps teams trace the larger differences in tonnes and grade before relying on the next forecast.</p>
-    <div class="actions screen"><a class="btn go" href="#shift">Try the disputed close ↓</a><button class="btn" id="print" data-interactive hidden>Print or save PDF</button>${offline ? "" : '<a class="btn" href="/mine-review.html" download="FrankenMining-review.html">Save offline copy</a>'}<a href="#pilot">Evaluate at a site</a></div>
+    <div class="actions screen"><a class="btn go" href="#gold">Find the hidden 180 kg gap ↓</a><a href="#shift">Try the disputed close</a><button class="btn" id="print" data-interactive hidden>Print or save PDF</button>${offline ? "" : '<a class="btn" href="/mine-review.html" download="FrankenMining-review.html">Save offline copy</a>'}<a href="#pilot">Evaluate at a site</a></div>
     <p class="note">Independent analysis of public reports. No issuer affiliation or endorsement. No confidential data required.</p></header>
     ${publicCases()}
     <div class="review-page">${partnerCheck()}${exercise()}</div>
+    ${goldReview()}
     <div class="review-page">${forecasts()}${pilot()}</div>
     <details class="screen" data-pagefind-ignore><summary>Workbook reader · fflate license</summary><small>${escape(license)}</small></details>
   </article>`;

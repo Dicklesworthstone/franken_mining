@@ -1,10 +1,34 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
-import { frozen, pairs, review } from "./review";
+import { frozen, goldExample, pairs, review } from "./review";
+import { assessGold } from "./gold";
 import { decision, holdbacks, micro, pocketResult, quantity, score, shift } from "./reconciliation";
 
 const root = resolve(import.meta.dir, "../..");
+
+test("gold compares the reported ratios separately from the mill balance and offset", () => {
+  const { rows, lines } = goldExample();
+  expect(lines).toEqual([15, 27, 39, 51, 63, 75, 87, 98]);
+  const results = rows.map(assessGold);
+  expect(results.map(r => r.residual)).toEqual([-180, 0, 0, 0, 0, 100, -95, 0]);
+  expect(results.map(r => r.masked)).toEqual([true, false, false, false, false, true, false, false]);
+  expect(results.map(r => r.review)).toEqual([true, false, false, false, true, true, true, false]);
+  expect(results[0]!.factors.map(f => f.percent)).toEqual(["120", "83.333333", "100"]);
+  expect(results.flatMap(r => r.factors.map(f => f.matches)).flatMap((v, i) => v ? [] : [i])).toEqual([13]);
+  // Exactly 500 bp and 1 bp are inclusive. A small step over either limit matters.
+  expect(results[2]!.factors[0]!.outside).toBeFalse();
+  expect(assessGold({ ...rows[2]!, grade_control_au_kg: 1051 }).factors[0]!.outside).toBeTrue();
+  expect(results[3]!.factors[2]!.matches).toBeTrue();
+  expect(assessGold({ ...rows[3]!, pack_f3_ratio: "0.999899" }).factors[2]!.matches).toBeFalse();
+  for (const target of ["tests/recon/gold_pack.toml", "registries/ffactors.toml"]) {
+    expect(() => goldExample(name => {
+      const bytes = readFileSync(resolve(root, name));
+      if (name === target) bytes[0] = 0;
+      return bytes;
+    })).toThrow("Recheck the gold worksheet");
+  }
+});
 
 test("seven same-period filing pairs exclude the annual report and keep the Q3 row move", () => {
   const pins = pairs();

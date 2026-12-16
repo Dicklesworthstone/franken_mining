@@ -90,6 +90,16 @@
 .review th { font-family: var(--sans); color: var(--text) }
 .review th:first-child { text-align: left }
 .review tbody td:nth-child(2) { color: var(--life-2) }
+#gold-results [data-period] > * + * { margin-top: .85rem }
+#gold-results strong { color: var(--life-2) }
+#gold-results small { margin-top: .15rem; font: 400 .85em/1.3 var(--sans) }
+#gold-period { max-width: 100% }
+#gold > small { font: .73rem/1.5 var(--mono) }
+@media screen and (max-width: 580px) {
+  #gold-results table { table-layout: fixed; font-size: .83rem; overflow-wrap: anywhere }
+  #gold-results .flow { gap: .8rem; padding: .85rem }
+  #gold-results .flow b { overflow-wrap: anywhere }
+}
 .review .score { align-items: center }
 .score select, #outcome { display: block; margin-top: .4rem; width: 100% }
 .review ol { list-style: decimal-leading-zero; max-width: 80ch; padding-left: 2.1rem }
@@ -130,6 +140,9 @@
   #holdback td:nth-child(2)::before { content: "Recovery" }
   #holdback td:nth-child(3)::before { content: "Gold (g)" }
   #holdback td:nth-child(4)::before { content: "Target" }
+  #gold td:nth-child(2)::before { content: "Calculated" }
+  #gold td:nth-child(3)::before { content: "Reported" }
+  #gold td:nth-child(4)::before { content: "Check" }
 }
 @page {
   size: A4;
