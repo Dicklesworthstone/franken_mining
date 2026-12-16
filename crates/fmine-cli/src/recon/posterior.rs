@@ -1,7 +1,7 @@
 //! DESIGN (`BD-162`, plan §20.9): Touchstone posterior reconciliation (`fmine recon run` on
 //! `fmine.recon-posterior.v1`) and attested period close (`fmine recon close`), emitting canonical
 //! `ReconciliationCertificate` (`RCRT`) + `FMT-CERT-1` certificates verified offline by
-//! `fmine-verify`.
+//! `fmine-verify` (FMT-CERT-1 and its inputs) and `recon run --replay-close` (full recomputation).
 //! Determinism: DeterministicPerIsa (delegates WLS/bias/identifiability to `fmine-recon` with
 //! canonical ordering and SHA-256 / BLAKE3 replay digests).
 
@@ -54,7 +54,8 @@ pub(crate) const POSTERIOR_NO_CLAIM: &str = "Posterior reconciliation conditione
 pub(crate) const ROBOT_DOCS_JSON: &str = concat!(
     r#"{"schemas":["fmine.matched-cohorts.v1","fmine.recon-posterior.v1","fmine.gold-pack.v1"],"#,
     r#""gold_pack":"tests/recon/gold_pack.toml compares three registered contained-gold ratios per quarter. Run from a workspace with registries/ffactors.toml. Exact pack arithmetic only. No posterior or close.","#,
-    r#""run_command":"recon run --input <worksheet.toml>","#,
+    r#""run_command":"recon run --input <worksheet.toml> [--code-revision <rev>] (revision for posterior worksheets only, repeat the label at close)","#,
+    r#""replay_command":"recon run --replay-close <dir> [--expected-cert-digest <hex>] recomputes the worksheet and matches RCRT and FMT-CERT-1. Use an independently retained fmt_cert_digest to identify the intended close. Reviewer identity is unverified.","#,
     r#""measurement_voi":"Posterior [[voi_candidate]] rows require id, kind, description, terms, obs_sd, cost_usd and a worksheet unit_error_value_usd. Each refused pair names the cheapest candidate projected to identify both biases, or null. Campaign VOI covers all targets once. Attribution remains refused.","#,
     r#""close_command":"recon close --input <recon-posterior.toml> --out-dir <dir> (--reviewer-role <role> --against-digest <hex> | --allow-draft) [--code-revision <rev>]","#,
     r#""bias_scenarios":"Optional [[bias_scenario]] rows require id, independent_periods (positive integer as a string), basis (channel_units or percent_of_observed), and shifts (variable:signed_amount terms). Shifts persist simultaneously over independent periods with the declared covariance. Reports prospective test rejection probabilities.","#,
@@ -439,6 +440,51 @@ fn is_ascii_hex_64(s: &str) -> bool {
     s.len() == 64 && s.bytes().all(|b| b.is_ascii_hexdigit())
 }
 
+fn worksheet_locator(site: &str, period: &str) -> String {
+    format!(
+        "{}_{}_input.toml",
+        sanitize_token(site),
+        sanitize_token(period)
+    )
+}
+
+fn command_word(value: &str) -> String {
+    if !value.is_empty()
+        && value
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"-_./".contains(&b))
+    {
+        value.to_string()
+    } else {
+        format!("'{}'", value.replace('\'', "'\\''"))
+    }
+}
+
+fn validate_reviewer_role(role: &str) -> Result<(), Refusal> {
+    if role.trim().is_empty()
+        || role.trim() != role
+        || role.len() > 4096
+        || role.chars().any(char::is_control)
+    {
+        return Err(domain_err("invalid --reviewer-role value"));
+    }
+    Ok(())
+}
+
+fn attestation_json(attestation: &AttestationStatus) -> String {
+    match attestation {
+        AttestationStatus::DraftUnreviewed => "{\"status\":\"draft_unreviewed\"}".to_string(),
+        AttestationStatus::ReviewedAgainst {
+            reviewer_role,
+            against_digest_hex,
+        } => format!(
+            "{{\"status\":\"reviewed_against\",\"reviewer_role\":{},\"against_digest_hex\":{}}}",
+            quote(reviewer_role),
+            quote(against_digest_hex)
+        ),
+    }
+}
+
 fn json_f64(v: f64) -> String {
     if v.is_finite() {
         if v == 0.0 {
@@ -501,6 +547,16 @@ struct EvaluatedPosterior {
 }
 
 impl EvaluatedPosterior {
+    fn close_target(&self) -> Result<&str, Refusal> {
+        enforce_commit_gate(&self.gross_error).map_err(|e| e.to_refusal())?;
+        if let Some((_, refusal)) = self.refused_factors.first() {
+            return Err(refusal.clone());
+        }
+        self.review_target_digest
+            .as_deref()
+            .ok_or_else(|| input_err("reconciliation has no review target"))
+    }
+
     // Independent priors can have zero correlation and still carry no observations.
     // Current attribution never includes the effects of a proposed measurement.
     fn attribution(&self) -> (&'static str, Vec<&str>) {
@@ -621,6 +677,14 @@ fn evaluate_posterior(
             .unwrap_or(DEFAULT_CODE_REVISION)
             .to_string(),
     };
+    if code_revision.trim().is_empty()
+        || code_revision.chars().any(char::is_control)
+        || code_revision.len() > fmine_core::cert::MAX_CERT_STR_BYTES
+    {
+        return Err(domain_err(
+            "code_revision requires a nonblank label without control characters within the FMT-CERT-1 byte limit",
+        ));
+    }
 
     let mut id_to_key: BTreeMap<String, VariableKey> = BTreeMap::new();
     let mut measurements: Vec<MeasuredVariable> = Vec::new();
@@ -1191,11 +1255,7 @@ fn evaluate_posterior(
             refused_pairs: Vec::new(),
         },
     };
-    let input_locator = format!(
-        "{}_{}_input.toml",
-        sanitize_token(&site),
-        sanitize_token(&period)
-    );
+    let input_locator = worksheet_locator(&site, &period);
 
     let mut eval = EvaluatedPosterior {
         site,
@@ -1236,13 +1296,9 @@ fn render_markdown(
     eval: &EvaluatedPosterior,
     anchor: &SourceAnchor,
     closed_cert: Option<&ReconciliationCertificate>,
+    heading: &str,
 ) -> String {
     let mut md = String::new();
-    let heading = if closed_cert.is_some() {
-        "Touchstone Reconciliation Close Certificate"
-    } else {
-        "Touchstone Posterior Reconciliation Run"
-    };
     let _ = writeln!(md, "# {heading}\n");
     let _ = writeln!(
         md,
@@ -1435,7 +1491,8 @@ fn render_markdown(
 
     let _ = writeln!(
         md,
-        "\n## Digest & Attestation\n\n- Review target digest (BLAKE3): `{}`",
+        "\n## Digest & Attestation\n\n- Declared code revision (unverified) `{}`\n- Review target digest (BLAKE3): `{}`",
+        markdown_cell(&eval.code_revision),
         eval.review_target_digest
             .as_deref()
             .unwrap_or("unavailable")
@@ -1622,7 +1679,8 @@ fn posterior_core_json(eval: &EvaluatedPosterior, source_json: &str) -> String {
         .join(",");
 
     format!(
-        "\"source\":{source_json},\"site\":{},\"period\":{},\"evidence_cut_id\":{},\"error_model_version\":{},\"ownership_basis\":{},\"confidence_level\":{},\"linear_digest_blake3\":{},\"bias_digest_blake3\":{bias_digest},\"review_target_digest\":{},\"balance\":{{\"chi_square\":{},\"degrees_of_freedom\":{},\"global_p_value\":{},\"global_critical_value\":{},\"max_relative_closure_error\":{},\"disposition\":{},\"flagged_suspects\":[{}]}},\"variables\":[{}],\"detectable_biases\":[{}],\"bias_scenarios\":[{}],\"factor_interval_method\":\"fieller_gaussian_contrast\",\"f_factors\":[{}],\"refused_factors\":[{}],\"identifiability\":{{\"observation_rank\":{},\"parameter_count\":{},\"attribution_status\":\"{status}\",\"attribution_refusal_code\":{code},\"withheld_parameters\":[{names}],\"refused_pairs\":[{}],\"measurement_voi\":[{}]}},\"authority_flags\":{{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
+        "\"source\":{source_json},\"code_revision\":{},\"site\":{},\"period\":{},\"evidence_cut_id\":{},\"error_model_version\":{},\"ownership_basis\":{},\"confidence_level\":{},\"linear_digest_blake3\":{},\"bias_digest_blake3\":{bias_digest},\"review_target_digest\":{},\"balance\":{{\"chi_square\":{},\"degrees_of_freedom\":{},\"global_p_value\":{},\"global_critical_value\":{},\"max_relative_closure_error\":{},\"disposition\":{},\"flagged_suspects\":[{}]}},\"variables\":[{}],\"detectable_biases\":[{}],\"bias_scenarios\":[{}],\"factor_interval_method\":\"fieller_gaussian_contrast\",\"f_factors\":[{}],\"refused_factors\":[{}],\"identifiability\":{{\"observation_rank\":{},\"parameter_count\":{},\"attribution_status\":\"{status}\",\"attribution_refusal_code\":{code},\"withheld_parameters\":[{names}],\"refused_pairs\":[{}],\"measurement_voi\":[{}]}},\"authority_flags\":{{\"reserve_disclosure_claim\":false,\"execution_authorized\":false,\"geotechnical_signoff\":false,\"regulatory_compliance_claim\":false}}",
+        quote(&eval.code_revision),
         quote(&eval.site),
         quote(&eval.period),
         quote(&eval.evidence_cut_id),
@@ -1661,21 +1719,31 @@ pub(super) fn run_posterior(
     text: &str,
     anchor: &SourceAnchor,
     input_path: &Path,
+    revision: Option<&str>,
 ) -> Result<Envelope, Refusal> {
     let raw_sha = Digest32(anchor.artifact_sha256);
-    let eval = evaluate_posterior(text, raw_sha, None)?;
+    let eval = evaluate_posterior(text, raw_sha, revision)?;
     let source_json = worksheet_input::source_json(anchor, text.len());
     let core = posterior_core_json(&eval, &source_json);
     let payload = format!("{{\"schema\":\"fmine.recon-posterior-result.v1\",{core}}}");
-    let markdown = render_markdown(&eval, anchor, None);
+    let markdown = render_markdown(
+        &eval,
+        anchor,
+        None,
+        "Touchstone Posterior Reconciliation Run",
+    );
     let next = match (
         eval.gross_error.disposition,
         eval.review_target_digest.as_deref(),
     ) {
         (CommitDisposition::Admit, Some(digest)) => vec![NextAction::new(
             format!(
-                "fmine recon close --input {} --out-dir <out-dir> --reviewer-role <role> --against-digest {}",
-                input_path.display(),
+                "fmine recon close --input {}{} --out-dir <out-dir> --reviewer-role <role> --against-digest {}",
+                command_word(&input_path.to_string_lossy()),
+                revision.map_or_else(String::new, |label| format!(
+                    " --code-revision {}",
+                    command_word(label)
+                )),
                 digest
             ),
             "Seal attested ReconciliationCertificate and FMT-CERT-1 after human review of this digest",
@@ -1692,6 +1760,136 @@ pub(super) fn run_posterior(
     let mut env = Envelope::ok("recon run", payload, next);
     env.rendered_markdown = Some(markdown);
     env.no_claim = Some(POSTERIOR_NO_CLAIM);
+    Ok(env)
+}
+
+pub(crate) fn execute_replay(dir: &Path, expected: Option<&str>) -> Envelope {
+    let mut env =
+        replay_inner(dir, expected).unwrap_or_else(|r| Envelope::refused(super::VERB, r, vec![]));
+    env.no_claim = Some(
+        "Replays the sealed calculation with the current evaluator. The recorded revision is metadata. Reviewer identity, site measurements and independent custody of the expected digest remain unverified.",
+    );
+    env
+}
+
+fn mismatch(detail: impl Into<String>) -> Refusal {
+    Refusal::new(RefusalCode::DigestMismatch505, detail)
+}
+
+fn bundle_member(dir: &Path, name: &str) -> Result<PathBuf, Refusal> {
+    let path = dir.join(name);
+    let metadata = path.symlink_metadata().map_err(|e| {
+        input_err(format!(
+            "cannot read close member '{}': {e}",
+            path.display()
+        ))
+    })?;
+    if metadata.is_symlink() {
+        return Err(mismatch(format!(
+            "expected a local close member at '{}'",
+            path.display()
+        )));
+    }
+    Ok(path)
+}
+
+fn replay_inner(dir: &Path, expected: Option<&str>) -> Result<Envelope, Refusal> {
+    if expected.is_some_and(|pin| !is_ascii_hex_64(pin)) {
+        return Err(mismatch(
+            "--expected-cert-digest requires the 64 hexadecimal digits of fmt_cert_digest",
+        ));
+    }
+    // RCRT v1 permits a 16 MiB body plus a fixed 82-byte frame and digest overhead.
+    let (raw, _) = worksheet_input::read_bytes(
+        &bundle_member(dir, "recon_certificate.rcrt")?,
+        "RCRT",
+        16 * 1024 * 1024 + 82,
+    )?;
+    let cert = ReconciliationCertificate::from_bytes(&raw)
+        .map_err(|e| mismatch(format!("invalid RCRT: {e}")))?;
+    let [input] = cert.inputs.as_slice() else {
+        return Err(mismatch(
+            "a posterior close must have exactly one worksheet",
+        ));
+    };
+    // Only the close writer's derived filename may be resolved under inputs/.
+    let locator = worksheet_locator(&cert.site_id, &cert.period_id);
+    if input.role != "worksheet" || input.locator != locator {
+        return Err(mismatch(
+            "RCRT input does not match the site and period worksheet locator",
+        ));
+    }
+    let fmt = cert.to_fmt_cert_1().map_err(|e| mismatch(e.to_string()))?;
+    let (fmt_bytes, _) = worksheet_input::read_bytes(
+        &bundle_member(dir, "recon_certificate.cert")?,
+        "FMT-CERT-1",
+        1024 * 1024,
+    )?;
+    if fmt.to_bytes().map_err(|e| mismatch(e.to_string()))? != fmt_bytes {
+        return Err(mismatch(
+            "FMT-CERT-1 does not match the supplied RCRT and input closure",
+        ));
+    }
+    let digest = fmt.certificate_digest.to_hex();
+    if expected.is_some_and(|pin| !pin.eq_ignore_ascii_case(&digest)) {
+        return Err(mismatch(format!(
+            "expected a different close, supplied fmt_cert_digest is {digest}"
+        )));
+    }
+    let copied = bundle_member(&bundle_member(dir, "inputs")?, &locator)?;
+    let (text, anchor) =
+        worksheet_input::read(&copied, "posterior close worksheet", MAX_WORKSHEET_BYTES)?;
+    if anchor.artifact_sha256 != input.sha256.0 {
+        return Err(mismatch(
+            "copied worksheet SHA-256 differs from the sealed input",
+        ));
+    }
+
+    // Refit from the input. No sealed estimate, chosen campaign or displayed report
+    // participates in this calculation. The reviewer saw the draft digest.
+    let eval = evaluate_posterior(&text, input.sha256, Some(&cert.code_revision))?;
+    let target = eval.close_target()?;
+    if let AttestationStatus::ReviewedAgainst {
+        reviewer_role,
+        against_digest_hex,
+    } = &cert.attestation
+    {
+        validate_reviewer_role(reviewer_role)?;
+        if against_digest_hex != target {
+            return Err(mismatch(
+                "recorded review does not match the recomputed draft digest",
+            ));
+        }
+    }
+    let rebuilt = eval.build_certificate(cert.attestation.clone(), true)?;
+    if rebuilt.to_bytes() != raw {
+        return Err(mismatch(
+            "intact certificate and inputs, but the recalculated close differs from the sealed RCRT",
+        ));
+    }
+    let core = posterior_core_json(&eval, &worksheet_input::source_json(&anchor, text.len()));
+    let pin = if expected.is_some() {
+        "matched"
+    } else {
+        "not_supplied"
+    };
+    let payload = format!(
+        r#"{{"schema":"fmine.recon-replay-result.v1",{core},"replay":{{"integrity":"verified","calculation":"reproduced","expected_cert_digest":"{pin}","fmt_cert_digest":"{digest}","payload_sha256":"{}","replay_digest_blake3":"{}","recorded_code_revision":{},"attestation":{},"reviewer_identity_verified":false}}}}"#,
+        rebuilt.payload_sha256.to_hex(),
+        rebuilt.replay_digest_blake3.to_hex(),
+        quote(&rebuilt.code_revision),
+        attestation_json(&rebuilt.attestation),
+    );
+    let binding = if expected.is_some() {
+        "The supplied certificate digest matched."
+    } else {
+        "No independent certificate digest was supplied."
+    };
+    let heading = format!(
+        "Touchstone close replay\n\nRecomputed from the copied worksheet. Both certificate records match. {binding} Reviewer identity remains unverified.\n\nFMT-CERT-1 digest `{digest}`"
+    );
+    let mut env = Envelope::ok(super::VERB, payload, vec![]);
+    env.rendered_markdown = Some(render_markdown(&eval, &anchor, Some(&rebuilt), &heading));
     Ok(env)
 }
 
@@ -1726,14 +1924,7 @@ fn close_inner(cmd: &CloseCommand, root: &Path) -> Result<Envelope, Refusal> {
     let eval = evaluate_posterior(&text, raw_sha, cmd.code_revision.as_deref())?;
 
     // Hard gate INV-005: refuse commit if gross error rejected — write ZERO files.
-    enforce_commit_gate(&eval.gross_error).map_err(|e| e.to_refusal())?;
-    if let Some((_, refusal)) = eval.refused_factors.first() {
-        return Err(refusal.clone());
-    }
-    let review_target = eval
-        .review_target_digest
-        .as_deref()
-        .ok_or_else(|| input_err("reconciliation has no review target"))?;
+    let review_target = eval.close_target()?;
 
     // Hard attestation gate (§20.9, INV-002): verify reviewer against exact draft digest unless --allow-draft.
     let attestation = if cmd.allow_draft {
@@ -1754,13 +1945,7 @@ fn close_inner(cmd: &CloseCommand, root: &Path) -> Result<Envelope, Refusal> {
                 "committed close requires --against-digest matching `fmine recon run` review_target_digest",
             ));
         };
-        if role.trim().is_empty()
-            || role.trim() != role
-            || role.len() > 4096
-            || role.chars().any(char::is_control)
-        {
-            return Err(domain_err("invalid --reviewer-role value"));
-        }
+        validate_reviewer_role(role)?;
         if !is_ascii_hex_64(against) {
             return Err(Refusal::new(
                 RefusalCode::DigestMismatch505,
@@ -1827,7 +2012,12 @@ fn close_inner(cmd: &CloseCommand, root: &Path) -> Result<Envelope, Refusal> {
             cert_path.display()
         ))
     })?;
-    let markdown = render_markdown(&eval, &anchor, Some(&cert));
+    let markdown = render_markdown(
+        &eval,
+        &anchor,
+        Some(&cert),
+        "Touchstone Reconciliation Close Certificate",
+    );
     fs::write(&md_path, &markdown).map_err(|e| {
         input_err(format!(
             "cannot write Markdown summary '{}': {e}",
@@ -1837,20 +2027,15 @@ fn close_inner(cmd: &CloseCommand, root: &Path) -> Result<Envelope, Refusal> {
 
     let verify_cmd = format!(
         "fmine-verify cert {} --inputs-dir {}",
-        cert_path.display(),
-        inputs_dir.display()
+        command_word(&cert_path.to_string_lossy()),
+        command_word(&inputs_dir.to_string_lossy())
     );
-    let att_json = match &cert.attestation {
-        AttestationStatus::DraftUnreviewed => "{\"status\":\"draft_unreviewed\"}".to_string(),
-        AttestationStatus::ReviewedAgainst {
-            reviewer_role,
-            against_digest_hex,
-        } => format!(
-            "{{\"status\":\"reviewed_against\",\"reviewer_role\":{},\"against_digest_hex\":{}}}",
-            quote(reviewer_role),
-            quote(against_digest_hex)
-        ),
-    };
+    let att_json = attestation_json(&cert.attestation);
+    let replay_cmd = format!(
+        "fmine recon run --replay-close {} --expected-cert-digest {}",
+        command_word(&out_dir.to_string_lossy()),
+        fmt_cert.certificate_digest.to_hex()
+    );
     let source_json = worksheet_input::source_json(&anchor, text.len());
     let core = posterior_core_json(&eval, &source_json);
     let payload = format!(
@@ -1867,10 +2052,16 @@ fn close_inner(cmd: &CloseCommand, root: &Path) -> Result<Envelope, Refusal> {
     let mut env = Envelope::ok(
         CLOSE_VERB,
         payload,
-        vec![NextAction::new(
-            verify_cmd,
-            "Verify sealed FMT-CERT-1 certificate and input closure offline with fmine-verify",
-        )],
+        vec![
+            NextAction::new(
+                verify_cmd,
+                "Verify sealed FMT-CERT-1 certificate and input closure offline with fmine-verify",
+            ),
+            NextAction::new(
+                replay_cmd,
+                "Recompute this close from the copied worksheet and compare both records",
+            ),
+        ],
     );
     env.rendered_markdown = Some(markdown);
     Ok(env)

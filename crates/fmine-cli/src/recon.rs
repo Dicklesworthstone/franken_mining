@@ -21,7 +21,7 @@ use fmine_units::{ExactQty, UnitsError};
 use crate::worksheet_input::markdown_cell;
 use crate::{Envelope, json_string as quote, worksheet_input};
 
-pub(super) const USAGE: &str = "recon run --input <worksheet.toml>";
+pub(super) const USAGE: &str = "recon run --input <worksheet.toml> [--code-revision <rev>] | recon run --replay-close <dir> [--expected-cert-digest <hex>]";
 pub(super) use posterior::{
     CLOSE_USAGE, CLOSE_VERB, CloseCommand, ROBOT_DOCS_JSON, execute_close, parse_close,
 };
@@ -355,12 +355,17 @@ fn screen(doc: &TomlDoc, anchor: &SourceAnchor, bytes: usize) -> Result<Envelope
     Ok(env)
 }
 
-pub(super) fn execute(input: &Path, root: &Path) -> Envelope {
+pub(super) fn execute(input: &Path, root: &Path, revision: Option<&str>) -> Envelope {
     let result = worksheet_input::read(&root.join(input), "reconciliation worksheet", 1024 * 1024)
         .and_then(|(text, source)| {
             let doc = parse_subset(&text).map_err(|e| input_error(e.to_string()))?;
             match label(&doc.top, "schema")? {
-                posterior::POSTERIOR_SCHEMA => posterior::run_posterior(&text, &source, input),
+                posterior::POSTERIOR_SCHEMA => {
+                    posterior::run_posterior(&text, &source, input, revision)
+                }
+                _ if revision.is_some() => Err(input_error(
+                    "--code-revision requires a posterior reconciliation worksheet",
+                )),
                 pack::SCHEMA => pack::run(&doc, &source, text.len(), root),
                 _ => {
                     let mut env = screen(&doc, &source, text.len())?;

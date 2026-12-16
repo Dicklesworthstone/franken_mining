@@ -5,7 +5,9 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 
-use fmine_recon::certificate::{AttestationStatus, ReconciliationCertificate};
+use fmine_recon::certificate::{
+    AttestationStatus, ReconciliationCertificate, ReconciliationCertificateRequest,
+};
 use fmine_verify::run_cli as run_verify_cli;
 
 struct TempDirGuard(PathBuf);
@@ -239,6 +241,27 @@ cost_usd = "10000"
     assert!(stale.contains("FMINE-REF-505") && !close_dir.exists());
     let (closed, code) = close("multi.toml");
     assert_eq!(code, 0, "{closed}");
+    let digest = extract_json_str(&closed, "fmt_cert_digest").unwrap();
+    let (replayed, code) = fmine_cli::run(
+        &[
+            "recon",
+            "run",
+            "--replay-close",
+            close_dir.to_str().unwrap(),
+            "--expected-cert-digest",
+            &digest,
+            "--json",
+        ]
+        .map(str::to_owned),
+        &root,
+    );
+    assert_eq!(code, 0, "{replayed}");
+    assert_eq!(
+        extract_json_str(&replayed, "review_target_digest"),
+        Some(review)
+    );
+    assert!(replayed.contains(r#""status":"reviewed_against""#));
+    assert!(replayed.contains(r#""reviewer_identity_verified":false"#));
     let md = fs::read_to_string(close_dir.join("recon_certificate.md")).unwrap();
     assert!(md.contains(r"b\_gc 44.5%, b\_mill 59.9%"), "{md}");
     let raw = fs::read(close_dir.join("recon_certificate.rcrt")).unwrap();
@@ -262,6 +285,7 @@ cost_usd = "10000"
         assert!((pair.net_voi_usd.value() - 353_375.92).abs() < 0.005);
         let row = format!(r#""determined_contrast":"{formula}","separating_measurement":"{id}""#);
         assert!(multi.contains(&row) && closed.contains(&row));
+        assert!(replayed.contains(&row));
         let md_formula = format!(r"+0.7071\*{prefix}\_gc -0.7071\*{prefix}\_mill");
         let md_id = id.replace('_', r"\_");
         assert!(
@@ -282,6 +306,285 @@ cost_usd = "10000"
     );
     assert_eq!(code, 0, "{result}");
     assert!(result.contains("\"status\":\"verified\""));
+}
+
+#[test]
+fn review_is_bound_to_the_previewed_revision_without_editing_the_worksheet() {
+    let root = workspace_root();
+    let work = std::env::temp_dir().join(format!("fmine_rev_{}", std::process::id()));
+    fs::create_dir(&work).unwrap();
+    let _guard = TempDirGuard(work.clone());
+    let path = work.join("period close.toml");
+    let bytes = include_bytes!("../../../tests/recon/posterior_gb24.toml");
+    fs::write(&path, bytes).unwrap();
+    let run = |args: &[&str]| {
+        fmine_cli::run(
+            &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(),
+            &root,
+        )
+    };
+    let preview = |label: &str| {
+        run(&[
+            "recon",
+            "run",
+            "--input",
+            path.to_str().unwrap(),
+            "--code-revision",
+            label,
+            "--json",
+        ])
+    };
+    let (out, code) = preview("build A");
+    assert_eq!(code, 0, "{out}");
+    assert!(out.contains("period close.toml' --code-revision 'build A'"));
+    let review = extract_json_str(&out, "review_target_digest").unwrap();
+    let (other, code) = preview("build B");
+    assert_eq!(code, 0, "{other}");
+    assert_ne!(
+        review,
+        extract_json_str(&other, "review_target_digest").unwrap()
+    );
+    assert_eq!(
+        extract_json_str(&out, "linear_digest_blake3"),
+        extract_json_str(&other, "linear_digest_blake3")
+    );
+    let dir = work.join("sealed close");
+    let close = |label: &str| {
+        run(&[
+            "recon",
+            "close",
+            "--input",
+            path.to_str().unwrap(),
+            "--code-revision",
+            label,
+            "--out-dir",
+            dir.to_str().unwrap(),
+            "--reviewer-role",
+            "Synthetic reviewer",
+            "--against-digest",
+            &review,
+            "--json",
+        ])
+    };
+    let (stale, code) = close("build B");
+    assert_eq!(code, 8, "{stale}");
+    assert!(!dir.exists());
+    let (ok, code) = close("build A");
+    assert_eq!(code, 0, "{ok}");
+    assert!(ok.contains("sealed close' --expected-cert-digest"));
+    let (again, code) = run(&[
+        "recon",
+        "run",
+        "--replay-close",
+        dir.to_str().unwrap(),
+        "--json",
+    ]);
+    assert_eq!(code, 0, "{again}");
+    assert_eq!(
+        extract_json_str(&again, "review_target_digest"),
+        Some(review)
+    );
+    assert_eq!(
+        extract_json_str(&again, "code_revision").as_deref(),
+        Some("build A")
+    );
+    assert_eq!(fs::read(path).unwrap().as_slice(), bytes);
+    assert_ne!(
+        run(&[
+            "recon",
+            "run",
+            "--input",
+            "tests/recon/gold_pack.toml",
+            "--code-revision",
+            "build A",
+            "--json"
+        ])
+        .1,
+        0
+    );
+    assert_eq!(
+        run(&[
+            "recon",
+            "run",
+            "--replay-close",
+            ".",
+            "--code-revision",
+            "build A",
+            "--json"
+        ])
+        .1,
+        2
+    );
+}
+
+#[test]
+fn portable_close_recomputes_the_worksheet_even_when_both_records_agree() {
+    let root = workspace_root();
+    let work = std::env::temp_dir().join(format!("fmine_replay_{}", std::process::id()));
+    fs::create_dir(&work).unwrap();
+    let _guard = TempDirGuard(work.clone());
+    let issued = work.join("issued");
+    let (close, code) = fmine_cli::run(
+        &[
+            "recon",
+            "close",
+            "--input",
+            "tests/recon/posterior_gb24.toml",
+            "--out-dir",
+            issued.to_str().unwrap(),
+            "--allow-draft",
+            "--code-revision",
+            "synthetic-revision",
+            "--json",
+        ]
+        .map(str::to_owned),
+        &root,
+    );
+    assert_eq!(code, 0, "{close}");
+    let pin = extract_json_str(&close, "fmt_cert_digest").unwrap();
+    assert!(
+        close.contains("--replay-close")
+            && close.contains(&format!("--expected-cert-digest {pin}"))
+    );
+    let raw = fs::read(issued.join("recon_certificate.rcrt")).unwrap();
+    let cert = ReconciliationCertificate::from_bytes(&raw).unwrap();
+    let fmt = fs::read(issued.join("recon_certificate.cert")).unwrap();
+    let locator = &cert.inputs[0].locator;
+    let input = fs::read(issued.join("inputs").join(locator)).unwrap();
+    // The recipient has only the records and the copied input. The original
+    // worksheet path, the Markdown report and the issuer's workspace are absent.
+    let copy = |name: &str, rcrt: &[u8], outer: &[u8], worksheet: &[u8]| {
+        let dir = work.join(name);
+        fs::create_dir_all(dir.join("inputs")).unwrap();
+        fs::write(dir.join("recon_certificate.rcrt"), rcrt).unwrap();
+        fs::write(dir.join("recon_certificate.cert"), outer).unwrap();
+        fs::write(dir.join("inputs").join(locator), worksheet).unwrap();
+        dir
+    };
+    let replay = |dir: &Path, extra: &[&str]| {
+        let mut args = vec!["recon", "run", "--replay-close", "."];
+        args.extend_from_slice(extra);
+        fmine_cli::run(
+            &args.into_iter().map(str::to_owned).collect::<Vec<_>>(),
+            dir,
+        )
+    };
+    let dir = copy("portable close", &raw, &fmt, &input);
+    let args = ["--expected-cert-digest", pin.as_str(), "--json"];
+    let (out, code) = replay(&dir, &args);
+    assert_eq!(code, 0, "{out}");
+    assert_eq!(replay(&dir, &args).0, out);
+    assert!(out.contains(
+        r#""integrity":"verified","calculation":"reproduced","expected_cert_digest":"matched""#
+    ));
+    assert!(out.contains(r#""status":"draft_unreviewed""#));
+    assert!(out.contains(r#""recorded_code_revision":"synthetic-revision""#));
+    assert_eq!(extract_json_str(&out, "fmt_cert_digest"), Some(pin));
+    let (md, code) = replay(&dir, &["--format", "markdown"]);
+    assert_eq!(code, 0, "{md}");
+    assert!(md.contains("No independent certificate digest was supplied"));
+    assert!(md.contains(r"mill\_stopped\_belt\_audit") && md.contains("FMINE-REF-104"));
+    assert_eq!(fs::read_dir(&dir).unwrap().count(), 3);
+    assert_eq!(fs::read(dir.join("recon_certificate.rcrt")).unwrap(), raw);
+    assert_eq!(fs::read(dir.join("recon_certificate.cert")).unwrap(), fmt);
+    assert_eq!(fs::read(dir.join("inputs").join(locator)).unwrap(), input);
+    let incomplete = work.join("incomplete");
+    fs::create_dir_all(incomplete.join("inputs")).unwrap();
+    fs::write(incomplete.join("recon_certificate.rcrt"), &raw).unwrap();
+    fs::write(incomplete.join("recon_certificate.cert"), &fmt).unwrap();
+    let (missing, code) = replay(&incomplete, &["--json"]);
+    assert_eq!(code, 5, "{missing}");
+    assert!(missing.contains("FMINE-REF-506") && !missing.contains("reproduced"));
+    assert!(
+        fs::read_dir(incomplete.join("inputs"))
+            .unwrap()
+            .next()
+            .is_none()
+    );
+    let refused = |dir: &Path, args: &[&str], reason: &str| {
+        let (out, code) = replay(dir, args);
+        assert_eq!(code, 8, "{out}");
+        assert!(
+            out.contains("FMINE-REF-505") && out.contains(reason),
+            "{out}"
+        );
+        assert!(!out.contains("reproduced"));
+    };
+    refused(
+        &dir,
+        &["--expected-cert-digest", &"0".repeat(64), "--json"],
+        "different close",
+    );
+    refused(
+        &dir,
+        &["--expected-cert-digest", "bad", "--json"],
+        "64 hexadecimal",
+    );
+    let mut changed = input.clone();
+    changed.push(b'\n');
+    refused(
+        &copy("changed", &raw, &fmt, &changed),
+        &["--json"],
+        "worksheet SHA-256",
+    );
+    let mut broken = raw.clone();
+    broken[0] ^= 1;
+    refused(
+        &copy("broken", &broken, &fmt, &input),
+        &["--json"],
+        "invalid RCRT",
+    );
+
+    // A valid pair of newly sealed records can still disagree with the worksheet.
+    let mut request = ReconciliationCertificateRequest {
+        period_id: cert.period_id.clone(),
+        site_id: cert.site_id.clone(),
+        evidence_cut_id: cert.evidence_cut_id.clone(),
+        error_model_version: cert.error_model_version.clone(),
+        code_revision: cert.code_revision.clone(),
+        determinism_class: cert.determinism_class,
+        seed_root: cert.seed_root,
+        ledger_anchor: cert.ledger_anchor.clone(),
+        inputs: cert.inputs.clone(),
+        parity_notes: cert.parity_notes.clone(),
+        balance: cert.balance.clone(),
+        posteriors: cert.posteriors.clone(),
+        identifiability: cert.identifiability.clone(),
+        forecast_scores: cert.forecast_scores.clone(),
+        attestation: AttestationStatus::ReviewedAgainst {
+            reviewer_role: "Synthetic reviewer".into(),
+            against_digest_hex: "0".repeat(64),
+        },
+        require_admitted_balance: true,
+    };
+    let stale = ReconciliationCertificate::build(request.clone()).unwrap();
+    let stale_fmt = stale.to_fmt_cert_1().unwrap().to_bytes().unwrap();
+    refused(
+        &copy("swapped", &raw, &stale_fmt, &input),
+        &["--json"],
+        "FMT-CERT-1 does not match",
+    );
+    refused(
+        &copy("stale", &stale.to_bytes(), &stale_fmt, &input),
+        &["--json"],
+        "recorded review",
+    );
+    request.attestation = AttestationStatus::DraftUnreviewed;
+    request.identifiability.refused_pairs[0].net_voi_usd = fmine_units::Qty::new(1.0);
+    let altered = ReconciliationCertificate::build(request).unwrap();
+    let altered_fmt = altered.to_fmt_cert_1().unwrap().to_bytes().unwrap();
+    let wrong = copy("arithmetic", &altered.to_bytes(), &altered_fmt, &input);
+    let (_, code) = run_verify_cli(
+        &[
+            "cert",
+            wrong.join("recon_certificate.cert").to_str().unwrap(),
+            "--inputs-dir",
+            wrong.join("inputs").to_str().unwrap(),
+        ]
+        .map(str::to_owned),
+    );
+    assert_eq!(code, 0, "the independent file integrity check must succeed");
+    refused(&wrong, &["--json"], "recalculated close differs");
 }
 
 #[test]

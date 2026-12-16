@@ -90,6 +90,24 @@ net value under the worksheet’s assumed exposure. The original attribution rem
 (`FMINE-REF-104`). These are conditional estimates. A site would need its own costs, precision
 estimates and independent measurements before drawing conclusions.
 
+### Can a second reviewer reproduce the close?
+
+**DESIGN.** To label the calculation with a build revision, use the same `--code-revision`
+on the worksheet preview and close. The review target changes if you change the label.
+
+Give the reviewer the two certificate files and the `inputs/` directory from
+`recon close`. The reviewer can move them together and run the calculation again offline.
+
+```sh
+fmine recon run --replay-close ./close --format markdown
+```
+
+To check which close arrived, retain the original `fmt_cert_digest` separately and pass
+it with `--expected-cert-digest`. Replay refits the copied worksheet and checks the balance,
+audit choice and review target against the sealed records. A changed report cannot supply a
+result. A draft stays a draft. Reproducing the calculation establishes neither who reviewed
+it nor whether the site's measurements were accurate.
+
 ### Can the plant reproduce recovery from the lab records available at close?
 
 **FACT (synthetic example).** A controller and a metallurgist can compare three monthly statements

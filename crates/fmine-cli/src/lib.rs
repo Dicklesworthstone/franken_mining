@@ -135,7 +135,9 @@ pub enum CliCommand {
     /// Account or reconcile declared elemental inventory with original observations retained.
     Plant(plant::Command),
     /// Compare planned and observed dry tonnes, grade and contained metal on matched material, or run posterior reconciliation.
-    ReconRun(PathBuf),
+    ReconRun(PathBuf, Option<String>),
+    /// Recompute a portable period close without issuing a new certificate.
+    ReconReplay(PathBuf, Option<String>),
     /// Seal an attested Touchstone ReconciliationCertificate and offline-verifiable FMT-CERT-1.
     ReconClose(recon::CloseCommand),
     /// Refit historical reconciliation bias forecasts and score separately pinned outcomes.
@@ -1684,14 +1686,27 @@ pub fn parse_args(
             "plan schedule" => CliCommand::PlanSchedule(schedule::parse(&words)?),
             "plant" => CliCommand::Plant(plant::parse(&words)?),
             "recon run" => match &words[..] {
-                [group, verb, flag, path]
+                [group, verb, flag, path, rest @ ..]
                     if group == "recon"
                         && verb == "run"
-                        && flag == "--input"
                         && !path.trim().is_empty()
                         && !path.starts_with("--") =>
                 {
-                    CliCommand::ReconRun(PathBuf::from(path))
+                    match (flag.as_str(), rest) {
+                        ("--input", []) => CliCommand::ReconRun(path.into(), None),
+                        ("--input", [key, revision])
+                            if key == "--code-revision"
+                                && !revision.trim().is_empty()
+                                && !revision.starts_with("--") =>
+                        {
+                            CliCommand::ReconRun(path.into(), Some(revision.clone()))
+                        }
+                        ("--replay-close", []) => CliCommand::ReconReplay(path.into(), None),
+                        ("--replay-close", [key, digest]) if key == "--expected-cert-digest" => {
+                            CliCommand::ReconReplay(path.into(), Some(digest.clone()))
+                        }
+                        _ => return Err(recon::USAGE.to_owned()),
+                    }
                 }
                 _ => return Err(recon::USAGE.to_owned()),
             },
@@ -3211,7 +3226,12 @@ fn execute_command_with_counts(
         CliCommand::PlanSchedule(command) => schedule::execute(command, workspace_root),
         CliCommand::PlanOmf(command) => schedule::omf::execute(command, workspace_root),
         CliCommand::Plant(command) => plant::execute(command, workspace_root),
-        CliCommand::ReconRun(path) => recon::execute(path, workspace_root),
+        CliCommand::ReconRun(path, revision) => {
+            recon::execute(path, workspace_root, revision.as_deref())
+        }
+        CliCommand::ReconReplay(dir, expected) => {
+            recon::posterior::execute_replay(&workspace_root.join(dir), expected.as_deref())
+        }
         CliCommand::ReconClose(command) => recon::execute_close(command, workspace_root),
         CliCommand::ReconHindcast(command) => recon::hindcast::execute(command, workspace_root),
         CliCommand::HtmlClaims(command) => html::execute(command, workspace_root),

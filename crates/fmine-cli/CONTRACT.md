@@ -265,8 +265,23 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   `review_target_digest` without writing files. `recon close --input <recon-posterior.toml> --out-dir <dir>` enforces `INV-005`
   (`FMINE-REF-101` gross-error gate), `G-TOUCH-4` (`FMINE-REF-107`), human digest attestation (`FMINE-REF-505`
   on stale `--against-digest` unless `--allow-draft`), append-only non-overwrite, and seals canonical
-  `recon_certificate.rcrt` + `recon_certificate.cert` (`FMT-CERT-1`) + `inputs/<locator>` verified offline
-  by `fmine-verify cert --inputs-dir`.
+  `recon_certificate.rcrt` + `recon_certificate.cert` (`FMT-CERT-1`) + `inputs/<locator>`.
+  `fmine-verify cert <cert> --inputs-dir <dir>` checks the outer certificate and copied input hashes.
+
+  DESIGN (bd-7ehc.5). `recon run --replay-close <dir> [--expected-cert-digest <hex>]` checks the two
+  binary records and the single copied worksheet, then refits with the current evaluator and enforces
+  the close gates. It derives the draft review target before restoring the recorded attestation and
+  comparing every byte of the rebuilt RCRT. No Markdown, original input path or issuer workspace is
+  needed. The optional digest is the separately retained `fmt_cert_digest` of the final close. Without
+  it a coherent replacement bundle could also replay. `fmine.recon-replay-result.v1` includes the
+  recomputed findings and separate integrity, calculation and digest comparison results. A mismatch
+  returns `FMINE-REF-505`. A missing file returns `FMINE-REF-506`. The code revision and reviewer role
+  are recorded labels. Replay neither authenticates them nor writes a new close.
+
+  DESIGN (bd-7ehc.6). For a posterior worksheet, supply the same optional `--code-revision <rev>`
+  on `recon run --input` and `recon close`. This label overrides the worksheet value and is part of the
+  digest reviewed before close. A different label requires a new review even for identical worksheet
+  bytes. Replay takes the recorded revision from the certificate and accepts no override.
 
   DESIGN (bd-7ehc.3). Each posterior `[[voi_candidate]]` needs an explicit worksheet `unit_error_value_usd`
   (zero is allowed). For each refused pair, `selection` is `lowest_cost` or `lowest_cost_nonpositive_net`
