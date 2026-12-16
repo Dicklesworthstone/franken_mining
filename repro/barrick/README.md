@@ -177,9 +177,14 @@ that adds up cannot establish what caused the change.
 - **FACT (E877).** Veladero reports recovery as `n/a`. Its comparison uses total cash costs, signed
   sustaining adjustments and sales volume. A range containing zero leaves the direction uncertain.
   Search **Hemlo 2025Q3 vintage:2024Q3** for a refusal where the site header omits the ownership share.
-- **DESIGN.** The checker reads only original same-quarter gold-site pairs through the cutoff. It checks
-  the input Claims and cells, exact rates and gaps, signed contributions, closure and rounding ranges
-  before exporting. It recounts other scopes without independently checking their arithmetic.
+- **FACT (E878).** On **AISC changes**, expand the excluded copper comparisons and select **Zaldívar**.
+  Each comparison shows both original worksheet titles and workbook hashes. Copper sales cannot
+  supply the gold ounces needed for this rate. The seven Zaldívar comparisons through 2026Q3
+  carry `FMINE-REF-105` and stay outside the 98 gold-site comparisons.
+- **DESIGN.** The checker reads the original same-quarter site populations through the cutoff.
+  For gold it checks input Claims and cells, exact rates and gaps, signed contributions, closure
+  and rounding ranges. For copper it checks each exclusion against the two source worksheets.
+  It recounts company and regional rows without independently checking their arithmetic.
   The `gold_aisc` summary is separate from visible and hidden worksheet findings.
 - **FACT (E860, E877, E878).** The standalone historical census retains its earlier Kibali refusal. For
   `Barrick_Q3_2026_AISC.xlsx`, sheet `Q3 2026`, the registered check uses operating non-controlling

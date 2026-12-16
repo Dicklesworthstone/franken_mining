@@ -709,11 +709,23 @@ fn assure_public_pre_emission_citation_gate_refuses_injected_uncited_numbers() {
         c_findings.len(),
         c_findings.first()
     );
-    let c_bad_count = c_out.replacen("\"count\":10,", "\"count\":999,", 1);
-    assert_ne!(
-        c_bad_count, c_out,
-        "synthetic challenges must have count:10"
-    );
+    // The original ten Q1 packets remain. Zero Q2 sales block all three per-ounce rates.
+    let envelope = fmine_io::omf::json::parse(c_out.as_bytes()).unwrap();
+    let payload = envelope.get("payload").unwrap();
+    let packets = payload.get("packets").unwrap().as_array().unwrap();
+    let mut blocked = Vec::new();
+    for packet in packets {
+        if packet.get("subject").unwrap().as_str() == Some("Zero Site") {
+            assert_eq!(packet.get("kind").unwrap().as_str(), Some("input_refused"));
+            blocked.push(packet.get("family").unwrap().as_str().unwrap());
+        }
+    }
+    blocked.sort_unstable();
+    assert_eq!(blocked, ["aisc_per_oz", "cos_per_oz", "tcc_per_oz"]);
+    assert_eq!(packets.len(), 10 + blocked.len());
+    let count = format!("\"count\":{},\"packets\":", packets.len());
+    let c_bad_count = c_out.replacen(&count, "\"count\":999,\"packets\":", 1);
+    assert_ne!(c_bad_count, c_out);
     assert!(
         fmine_public::citation::uncited(&c_bad_count)
             .iter()
@@ -728,21 +740,18 @@ fn assure_public_pre_emission_citation_gate_refuses_injected_uncited_numbers() {
         "injected rogue number in challenge envelope must fail"
     );
     let bad_sha = "f".repeat(64);
-    let src_pos = c_out
-        .find("\"sources\":[{")
-        .expect("challenge envelope must include sources manifest");
-    let sha_key_pos = c_out[src_pos..]
-        .find("\"sha256\":\"")
-        .map(|o| src_pos + o + "\"sha256\":\"".len())
-        .expect("source sha256 field");
-    let mut c_bad_sha = c_out.clone();
-    c_bad_sha.replace_range(sha_key_pos..sha_key_pos + 64, &bad_sha);
-    assert!(
-        fmine_public::citation::uncited(&c_bad_sha)
-            .iter()
-            .any(|f| f.kind == "source_digest_mismatch"),
-        "tampered challenge sources[0].sha256 must fail with source_digest_mismatch"
-    );
+    for source in ["Synthetic_AISC.xlsx", "2031_aisc.xlsx"] {
+        let key = format!("\"file\":\"{source}\",\"sha256\":\"");
+        let start = c_out.find(&key).expect("challenge source manifest") + key.len();
+        let mut c_bad_sha = c_out.clone();
+        c_bad_sha.replace_range(start..start + 64, &bad_sha);
+        assert!(
+            fmine_public::citation::uncited(&c_bad_sha)
+                .iter()
+                .any(|f| f.kind == "source_digest_mismatch"),
+            "tampered digest of {source} must fail with source_digest_mismatch"
+        );
+    }
 
     // PO-ADIT-1 envelope contract on refused assure call: all four INV-002 false flags + required envelope fields.
     let (bad_code, bad_out, _) = run_fmine(&["assure", "public", "--issuer", "unknown_issuer_xyz"]);

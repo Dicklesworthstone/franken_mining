@@ -354,6 +354,10 @@ fn render_report_public_m0_synthetic_byte_identical_and_salted_workspace_refusal
     let (cli, _) = fmine_cli::invoke(&args, &tmp.0);
     assert_eq!(cli.exit_code, 0);
     assert_eq!(cli.rendered_markdown.as_deref(), Some(md.as_str()));
+    let (assurance, _) = fmine_cli::invoke(&argv(&["assure", "public", "--synthetic"]), &tmp.0);
+    assert_eq!(assurance.exit_code, 0);
+    assert!(md.contains(assurance.anchor_id.as_deref().unwrap()));
+    assert!(md.contains(assurance.certificate.as_deref().unwrap()));
     assert!(md.contains("AISC discrepancies"));
     assert!(md.contains("AISC undecidable identities"));
     assert!(md.contains("No gate verdict"));
@@ -390,6 +394,27 @@ fn render_report_public_m0_synthetic_byte_identical_and_salted_workspace_refusal
     let salt_err = run_render_report(&salted_ws.0, &pub_cmd)
         .expect_err("salted workspace must refuse public-m0 --issuer");
     assert_eq!(salt_err.code, RefusalCode::MnpiWall301.as_str());
+
+    let demo = parse_render_report_args(&argv(&[
+        "public-m0",
+        "--synthetic",
+        "--out",
+        "demo.md",
+        "--meta-out",
+        "demo.json",
+    ]))
+    .unwrap();
+    for marker in ["salted", "invalid"] {
+        fs::write(
+            salted_ws.0.join("review-packet.toml"),
+            format!("packet = \"{marker}\"\n"),
+        )
+        .unwrap();
+        let err = run_render_report(&salted_ws.0, &demo).unwrap_err();
+        assert_eq!(err.code, RefusalCode::MnpiWall301.as_str());
+        assert!(!salted_ws.0.join("demo.md").exists());
+        assert!(!salted_ws.0.join("demo.json").exists());
+    }
 }
 
 #[test]

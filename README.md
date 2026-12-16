@@ -398,7 +398,22 @@ card (§34.5).
 
 ## Explain an AISC change between selected quarters
 
-DESIGN (BD-333). Select two original quarterly releases to inspect the source-bound cost bridge:
+**FACT (synthetic example, [BD-333](crates/xtask/tests/public_waterfall.rs)).** Two sites show the
+same USD 300 increase per ounce sold. What can a reviewer explain at each site? Try this without
+downloading any filings.
+
+```sh
+fmine assure public --synthetic --json |
+  jq -r '.payload.waterfall.pairs[] | [.subject, .kind, (.total_delta.exact // .refusal.code)] | @tsv'
+```
+
+Lmdi Site has enough evidence for six effects. Heap Site publishes no recovery rate, so the
+breakdown uses signed cost lines and sales volume. Basis Site has conflicting ownership shares
+and Zero Site reports zero sales. Both return a refusal. Inspect `.payload.waterfall.pairs` for
+the original cells, intervals and separate printed-rate gaps.
+
+**DESIGN (BD-333).** With the [registered Barrick workbooks](repro/barrick/README.md), select
+two releases to inspect a site's cost change.
 
 ```bash
 cargo run -p fmine-cli -- metrics waterfall --issuer barrick \

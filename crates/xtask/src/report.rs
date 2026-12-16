@@ -26,7 +26,7 @@ use fmine_evidence::{
     EpistemicStatus, EvidenceClass, KnowledgeState, KuKind, Refusal, RefusalCode,
 };
 use fmine_public::sources::load_issuer_profile;
-use fmine_public::{refuse_if_salted, run_public_assurance, run_synthetic_assurance};
+use fmine_public::{refuse_if_salted, run_public_assurance, synthetic::demo_assurance};
 use fmine_registry::toml_subset::{TomlDoc, TomlRow, TomlValue, parse_subset};
 pub use fmine_report::public_m0::build_m0_report_spec;
 use fmine_report::{
@@ -821,10 +821,10 @@ pub fn run_render_report(
             meta_out,
             json,
         } => {
+            refuse_if_salted(workspace_root)?;
             let assurance = if *synthetic {
-                run_synthetic_assurance(&[])?
+                demo_assurance()?
             } else {
-                refuse_if_salted(workspace_root)?;
                 let issuer_name = issuer
                     .as_deref()
                     .ok_or_else(|| domain_err("public-m0 requires --issuer or --synthetic"))?;
