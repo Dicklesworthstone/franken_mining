@@ -230,7 +230,12 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
 
     let root = workspace();
     let selection = ["--synthetic"];
-    let envelope = original(&root, &selection);
+    let baseline = || fmine_cli::synthetic_baseline(&root);
+    let envelope = baseline();
+    assert_eq!(
+        envelope.anchor_id.as_deref(),
+        Some("anc_47273a1403976978879c1757896d225d")
+    );
     let current = envelope.to_json();
     let data = payload(&envelope);
     let ledger = data.get("identity_ledger").expect("identity ledger");
@@ -238,7 +243,7 @@ fn visible_counts_cite_their_records_and_legacy_reports_still_replay() {
         .get("instances")
         .and_then(Json::as_array)
         .expect("identity records");
-    let mut old_envelope = original(&root, &selection);
+    let mut old_envelope = baseline();
     let old_report = fmine_public::run_synthetic_assurance(&[]).expect("synthetic sources");
     let current_projection = old_report.to_json();
     let cli_appendices = envelope
@@ -977,6 +982,19 @@ fn registered_replay_keeps_the_callers_scope_and_checks_selected_workbooks() {
 #[test]
 fn builtin_replay_and_saved_fields_cannot_replace_the_selected_source() {
     let root = workspace();
+    let old = fmine_cli::synthetic_baseline(&root);
+    let historical = replay(&root, &old.to_json(), &["--synthetic"]);
+    assert_eq!(historical.exit_code, 0);
+    assert_eq!(
+        payload(&historical)
+            .get("section_support")
+            .unwrap()
+            .get("mine_stats")
+            .unwrap()
+            .get("status")
+            .and_then(Json::as_str),
+        Some("absent")
+    );
     let synthetic = original(&root, &["--synthetic"]);
     let submitted = payload(&synthetic);
     let records = submitted
@@ -984,14 +1002,24 @@ fn builtin_replay_and_saved_fields_cannot_replace_the_selected_source() {
         .and_then(|s| s.get("records"))
         .and_then(Json::as_array)
         .expect("record census");
-    assert!(records.is_empty());
+    assert_eq!(records.len(), 48);
     let saved = synthetic.to_json();
+    let swapped = saved.replacen(
+        synthetic.anchor_id.as_deref().expect("demo anchor"),
+        "anc_47273a1403976978879c1757896d225d",
+        1,
+    );
+    let mismatch = replay(&root, &swapped, &["--synthetic"]);
+    assert_eq!(
+        mismatch.refusal.expect("cross-version mismatch").code,
+        "FMINE-REF-505"
+    );
     let builtin = replay(&root, &saved, &["--synthetic"]);
     assert_eq!(builtin.exit_code, 0, "{}", builtin.to_json());
     let data = payload(&builtin);
     let scope = data.get("section_support").expect("replayed scope");
     assert_eq!(scope.get("gate_verdict"), Some(&Json::Null));
-    for key in ["workbooks", "aisc"] {
+    for key in ["workbooks", "aisc", "mine_stats"] {
         assert_eq!(
             scope
                 .get(key)
@@ -1001,13 +1029,6 @@ fn builtin_replay_and_saved_fields_cannot_replace_the_selected_source() {
             "{key}: {scope:?}"
         );
     }
-    assert_eq!(
-        scope
-            .get("mine_stats")
-            .and_then(|s| s.get("status"))
-            .and_then(Json::as_str),
-        Some("absent")
-    );
     assert_eq!(
         scope
             .get("company")

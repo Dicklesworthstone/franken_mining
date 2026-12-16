@@ -43,6 +43,7 @@ use crate::sources::{
     IssuerProfile, RegisteredMissingFact, RegisteredReconstruction, RegisteredShare, SourceKind,
     registry_path,
 };
+use crate::{Lane, PublicAssuranceReport, Refusal, assess, citation, load_synthetic};
 
 /// The issuer name reserved for the synthetic lane: a run under it is never gate-eligible.
 pub const SYNTHETIC_ISSUER: &str = "synthetic";
@@ -444,6 +445,162 @@ pub fn synthetic_workbooks(
 
 /// A later synthetic Mine Stats vintage (2030Q2) with a title and nothing else.
 pub const SYNTHETIC_LATER_STATS_FILE: &str = "Synthetic_Q2_Mine_Stats.xlsx";
+
+/// DESIGN (BD-333). Each Q2 site moves one column between years. Only its name joins the releases.
+pub const BRIDGE_SITES: [&str; 4] = ["Lmdi Site", "Heap Site", "Zero Site", "Basis Site"];
+
+#[must_use]
+pub fn demo_profile() -> IssuerProfile {
+    let mut profile = synthetic_profile();
+    for site in BRIDGE_SITES {
+        profile.subjects.push(site.into());
+        profile.shares.push(RegisteredShare {
+            subject: site.into(),
+            label: site.into(),
+            num: 1,
+            den: 2,
+            evidence: "synthetic declared share".into(),
+        });
+    }
+    profile
+}
+
+/// Q2 cost table, summary and physical inputs shared with the workbook perturbation tests.
+#[must_use]
+pub fn bridge_sheets(year: u16) -> (Vec<MinimalSheet>, Vec<MinimalSheet>) {
+    let later = year == 2031;
+    let (tcc, capex, produced, rate) = if later {
+        (75., 15., 60., 1501.)
+    } else {
+        (50., 10., 50., 1201.)
+    };
+    let cash_rate = 1000. * tcc / produced;
+    let mut cost = vec![
+        t(
+            "A1",
+            "Reconciliation of gold cost of sales to total cash costs and all-in sustaining costs",
+        ),
+        t("A20", SYNTHETIC_SHARE_FOOTNOTE),
+        t("A4", "Cost of sales applicable to gold production"),
+        t("A5", "Non-controlling interests"),
+        t("A6", "Total cash costs"),
+        t("A7", "Minesite sustaining"),
+        t("A8", "All-in sustaining costs"),
+        t("A9", "Ounces sold (000s ounces, attributable basis)"),
+        t("A10", "Cost of sales per ounce"),
+        t("A11", "Total cash costs per ounce"),
+        t("A12", "All-in sustaining costs per ounce"),
+    ];
+    let quarter = "For the three months ended June 30,";
+    let mut physical = vec![
+        t("A1", "Mine Statistics (Gold)"),
+        t("A3", quarter),
+        t("A4", "Tonnes processed (thousands)"),
+        t("A5", "Average grade (grams per tonne)"),
+        t("A6", "Processed"),
+        t("A7", "Recovery rate (percent)"),
+        t("A8", "Production (thousands of ounces)"),
+        t("A9", "Sales (thousands of ounces)"),
+        t("A10", "Cost of sales per ounce ($/oz)"),
+        t("A11", "Costs per ounce"),
+        t("A12", "Total cash costs"),
+        t("A13", "All-in sustaining costs"),
+    ];
+    let mut summary = vec![
+        t("A1", "Summary of Operations"),
+        t("A3", quarter),
+        n("B3", year.into()),
+        t("B4", "Gold produced (000s oz 100%)"),
+        t("C4", "Gold produced (000s oz attributable)"),
+        t("D4", "Gold sold (000s oz attributable)"),
+        t("E4", "Cost of sales ($/oz)"),
+        t("F4", "Total cash costs ($/oz)"),
+        t("G4", "All-in sustaining costs ($/oz)"),
+    ];
+    let columns = if later { "CEGI" } else { "BDFH" };
+    for (i, (site, col)) in BRIDGE_SITES.into_iter().zip(columns.chars()).enumerate() {
+        let sold = if later && site == "Zero Site" {
+            0.
+        } else {
+            produced
+        };
+        let share = if later && site == "Basis Site" {
+            75
+        } else {
+            50
+        };
+        cost.push(t(&format!("{col}2"), site));
+        let amounts = [
+            2. * tcc,
+            -tcc,
+            tcc,
+            capex,
+            tcc + capex,
+            sold,
+            cash_rate,
+            cash_rate,
+            rate,
+        ];
+        for (row, value) in (4..).zip(amounts) {
+            cost.push(n(&format!("{col}{row}"), value));
+        }
+        let recovery = format!("{col}7");
+        physical.extend([
+            t(&format!("{col}2"), &format!("{site} ({share}%)")),
+            n(&format!("{col}3"), year.into()),
+            n(&format!("{col}4"), if later { 1200. } else { 1000. }),
+            styled(&format!("{col}6"), "2.00", 1),
+            if site == "Heap Site" {
+                t(&recovery, "n/a")
+            } else {
+                styled(&recovery, "0.8", 2)
+            },
+            n(&format!("{col}8"), produced),
+            n(&format!("{col}9"), sold),
+            n(&format!("{col}10"), cash_rate),
+            n(&format!("{col}12"), cash_rate),
+            n(&format!("{col}13"), rate),
+        ]);
+        let row = i + 5;
+        summary.push(t(&format!("A{row}"), &format!("{site} (50%)")));
+        let values = [2. * produced, produced, sold, cash_rate, cash_rate, rate];
+        for (letter, value) in "BCDEFG".chars().zip(values) {
+            summary.push(n(&format!("{letter}{row}"), value));
+        }
+    }
+    let sheet = |name: &str, cells| MinimalSheet {
+        name: name.into(),
+        hidden: false,
+        cells,
+    };
+    (
+        vec![sheet(&format!("Q2 {year}"), cost)],
+        vec![sheet("QTD", summary), sheet("Minestats1", physical)],
+    )
+}
+
+/// The built-in demo keeps the original Q1 controls and adds two original Q2 releases.
+/// # Errors
+/// Refuses unreadable workbooks and any uncited number before returning the report.
+pub fn demo_assurance() -> Result<PublicAssuranceReport, Refusal> {
+    let mut files = synthetic_workbooks(&[]);
+    let styles = MinimalStyles {
+        num_fmts: vec![(164, "0;(0);\"—\"".into())],
+        xfs: vec![0, 2, 9, 164],
+    };
+    for (year, period, aisc, stats) in [
+        (2030, "2030Q2", "2030_aisc.xlsx", "2030_stats.xlsx"),
+        (2031, "2031Q2", "2031_aisc.xlsx", "2031_stats.xlsx"),
+    ] {
+        let (cost, physical) = bridge_sheets(year);
+        let book = |sheets: &[MinimalSheet]| build_minimal_xlsx_styled(sheets, Some(&styles));
+        files.push((aisc, SourceKind::AiscReconciliation, period, book(&cost)));
+        files.push((stats, SourceKind::MineStats, period, book(&physical)));
+    }
+    let report = assess(&demo_profile(), Lane::Synthetic, load_synthetic(files)?);
+    citation::validate_report(&report)?;
+    Ok(report)
+}
 
 /// Writes a synthetic issuer workspace under `ws`, so the registry-and-digest path of
 /// `fmine assure public --issuer synthetic --workspace <ws>` runs end to end on invented numbers. The issuer

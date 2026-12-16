@@ -297,9 +297,9 @@ mod tests {
         assert_eq!((env.exit_code, env.status), (0, "ok"));
         let json = env.to_json();
         let instances = json_objects(&json, "instances");
-        // The walk must reach the 40 state-(i) instances, or the loop below passes on nothing.
+        // Original Q1 population plus eight five-identity columns less three refused rates.
         let reproduced = instances.iter().filter(|i| i.contains(STATE_I)).count();
-        assert_eq!(reproduced, 40, "{json}");
+        assert_eq!(reproduced, 40 + 8 * 5 - 3);
         // 2 + 1 + 2 in the visible scope, and the one the hidden sheet `Q4 2029` holds.
         let exceptions = json_objects(&json, "exceptions");
         assert_eq!(exceptions.len(), 6, "{json}");
@@ -1220,7 +1220,7 @@ mod tests {
 
     #[test]
     fn test_certificate_is_state_root_for_reports() {
-        let report = fmine_public::run_synthetic_assurance(&[]).expect("synthetic run");
+        let report = fmine_public::synthetic::demo_assurance().expect("synthetic run");
         let env = envelope_for(&["assure", "public", "--synthetic"]);
         assert_eq!(
             env.certificate,

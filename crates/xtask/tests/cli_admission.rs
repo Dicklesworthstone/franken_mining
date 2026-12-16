@@ -819,20 +819,35 @@ mod tests {
             .get("identity_ledger")
             .and_then(|value| value.get("totals"))
             .expect("totals");
-        for (state, count) in [
-            ("i", 40),
-            ("ii", 2),
-            ("iii", 1),
-            ("iv", 2),
-            ("v", 5),
-            ("np", 5),
+        let rows = payload.get("instances").and_then(Json::as_array).unwrap();
+        // Each Q2 release contributes five identities per site. The three per-ounce
+        // identities at Zero Site in the second release refuse a zero denominator.
+        assert_eq!(rows.len(), 55 + 2 * 4 * 5);
+        for (state, original, added) in [
+            ("i", 40, 37),
+            ("ii", 2, 0),
+            ("iii", 1, 0),
+            ("iv", 2, 0),
+            ("v", 5, 3),
+            ("np", 5, 0),
         ] {
+            let baseline = rows
+                .iter()
+                .filter(|row| {
+                    row.get("at")
+                        .and_then(Json::as_str)
+                        .is_some_and(|s| s.starts_with("Synthetic_AISC.xlsx:"))
+                        && row.get("state").and_then(Json::as_str) == Some(state)
+                })
+                .count();
+            assert_eq!(baseline as u64, original, "{state}");
             assert_eq!(
                 totals
                     .get(state)
                     .and_then(|value| value.get("v"))
                     .and_then(Json::u64),
-                Some(count)
+                Some(original + added),
+                "{state}"
             );
         }
         // The next actions sit in the envelope, not the payload.

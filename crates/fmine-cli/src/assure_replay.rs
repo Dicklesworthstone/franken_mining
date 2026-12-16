@@ -236,13 +236,26 @@ fn execute_selected(
         (false, _, false, true) => AssuranceCountFormat::LegacyDiagnostics,
         (false, _, false, false) => AssuranceCountFormat::LegacyGroups,
     };
-    let (mut current, drafts) = if let Some(format) = verify_packets {
-        match crate::load_public_summary(issuer, through, root)
-            .and_then(|(report, _)| crate::challenge_with_packets(&report))
-        {
-            Ok((env, packets)) => (env, Some((format, packets))),
+    // The v1 anchor only selects a built-in revision. Rebuild its inputs and compare the
+    // entire receipt below, including the certificate, even for reordered JSON.
+    let baseline = issuer.is_none()
+        && saved.get("anchor_id").and_then(Json::as_str)
+            == Some("anc_47273a1403976978879c1757896d225d");
+    let (mut current, drafts) = if challenges {
+        let report = if baseline {
+            fmine_public::run_synthetic_assurance(&[])
+        } else {
+            crate::load_public_summary(issuer, through, root).map(|(report, _)| report)
+        };
+        match report.and_then(|report| crate::challenge_with_packets(&report)) {
+            Ok((env, packets)) => (env, verify_packets.map(|format| (format, packets))),
             Err(refusal) => return Envelope::refused(VERB, refusal, to_doctor()),
         }
+    } else if baseline {
+        (
+            crate::synthetic_baseline_with_counts(root, count_format),
+            None,
+        )
     } else {
         (
             execute_command_with_counts(command, root, count_format),

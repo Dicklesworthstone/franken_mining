@@ -351,7 +351,7 @@ fn public_cli_markdown_uses_the_report_without_changing_the_json_receipt() {
     let (json, _) = fmine_cli::invoke(&args("json"), &root);
     let (markdown, format) = fmine_cli::invoke(&args("markdown"), &root);
     assert_eq!(json.exit_code, 0);
-    let source_report = run_synthetic_assurance(&[]).expect("same synthetic source report");
+    let source_report = synthetic::demo_assurance().expect("same synthetic source report");
     let comparisons = assure_report::consolidation_json(&source_report);
     assert!(
         json.to_json()
@@ -365,6 +365,19 @@ fn public_cli_markdown_uses_the_report_without_changing_the_json_receipt() {
     assert!(rendered.starts_with("# Public assurance — synthetic\n"));
     assert!(rendered.contains("## AISC component comparisons"));
     assert!(rendered.contains("## Cross-vintage identity accounting"));
+    let bridges = rendered
+        .split_once("## Descriptive AISC bridges")
+        .unwrap()
+        .1;
+    for name in synthetic::BRIDGE_SITES {
+        assert_eq!(
+            bridges
+                .matches(&format!("{name} / 2030Q2 to 2031Q2"))
+                .count(),
+            1
+        );
+    }
+    assert!(bridges.contains("FMINE-REF-104") && bridges.contains("FMINE-REF-105"));
     assert_eq!(rendered, markdown.rendered_markdown.unwrap());
     assert!(!rendered.starts_with("# fmine"));
     let table_args = ["check", "tables", "--synthetic"].map(str::to_string);

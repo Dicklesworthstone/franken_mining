@@ -1471,7 +1471,10 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     cost-definition assumption. Earliest publication and amendment status are unverified.
   - `assure public --issuer <issuer> [--through YYYYQn]`: the gate-eligible run over the filings in
     `registries/sources/<issuer>.toml`, optionally only those at or before a quarter;
-  - `assure public --synthetic`: the known-answer run, never gate-eligible;
+  - DESIGN (bd-kr93.2). `assure public --synthetic` reads the original Q1 controls plus
+    2030Q2 and 2031Q2 workbooks. The JSON waterfall includes one factor decomposition, one
+    signed additive fallback and two refusals. Claim inspection, tables and the Markdown review
+    use the same synthetic data. No synthetic run is gate-eligible.
   - either assurance selector with `--format markdown`: a human-readable report from the same typed
     assurance result (BD-072), retaining all selected Claim vintages and exact printed tokens, all five
     identity states, visible evidence-challenge packets, consistency findings and source hashes.
@@ -1486,6 +1489,9 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     replayed anchor and certificate. A mismatch returns FMINE-REF-505 with its first JSON path.
     Replay recomputes historical issuer-consistency, hidden-scope, one-cell, rounding, group, workbook
     census and visible-ledger count projections in the combinations emitted by prior versions.
+    With explicit `--synthetic`, the former anchor `anc_47273a1403976978879c1757896d225d`
+    selects the frozen single-quarter inputs for both assurance and challenge replay.
+    It grants no match by itself. Replay reconstructs the entire envelope from built-in workbooks.
     Source refusals pass through. Replay gives reproducibility against current inputs and code.
     DESIGN (bd-3sbi). Only a full match emits `section_support`. Its paths refer to the submitted
     envelope bound by `submitted_sha256`. Workbook and hidden identity counts retain their original

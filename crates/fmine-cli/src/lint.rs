@@ -122,7 +122,7 @@ pub(super) fn execute(
                 fmine_public::assess(profile, lane, sources)
             })
         }
-        None => fmine_public::run_synthetic_assurance(&[]),
+        None => fmine_public::synthetic::demo_assurance(),
     };
     let snapshot = match snapshot {
         Ok(snapshot) => snapshot,

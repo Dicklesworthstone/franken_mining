@@ -15,7 +15,7 @@ use fmine_public::transcribe::{
     CutoffAppendix, check_docs, load_cutoff_appendix,
     load_transcription_quantities_for_period_as_of,
 };
-use fmine_public::{PublicAssuranceReport, run_public_assurance, run_synthetic_assurance};
+use fmine_public::{PublicAssuranceReport, run_public_assurance, synthetic};
 use fmine_registry::metrics::MetricRegistry;
 use fmine_registry::sources::is_date;
 use fmine_registry::table_identities::parse_table_identities;
@@ -94,7 +94,7 @@ pub(super) fn execute(
             }
         }),
         None if through.is_none() && definitions.is_none() => fmine_public::refuse_if_salted(root)
-            .and_then(|()| run_synthetic_assurance(&[]))
+            .and_then(|()| synthetic::demo_assurance())
             .map(|r| workbook_envelope(&r)),
         None => {
             return Envelope::usage_error("check tables", "source selectors require --issuer");

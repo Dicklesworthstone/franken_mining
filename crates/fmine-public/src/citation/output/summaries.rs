@@ -1958,6 +1958,12 @@ impl<'a> Audit<'a> {
         let from_q = pair.get("from").and_then(Json::as_str);
         let to_q = pair.get("to").and_then(Json::as_str);
 
+        // AISC operand refusals embed a full locator, including spaces in names like "Q2 2030".
+        // Require the same Claim in the pair and in the cited failing identity before tokenizing.
+        if kind == "refused" && text.contains("operand_state_") && !text.contains(" anchored ") {
+            return verified_aisc_operand(self.root, pair, text).is_some();
+        }
+
         // Strip strictly validated `period 0` / `period 1` recovery labels before tokenizing.
         let cleaned = text
             .replace(
@@ -1992,6 +1998,49 @@ impl<'a> Audit<'a> {
         }
         true
     }
+}
+
+fn verified_aisc_operand<'a>(root: &'a Json, pair: &Json, text: &str) -> Option<&'a Json> {
+    let code = fmine_evidence::RefusalCode::NonIdentifiableAttribution104;
+    let refusal = pair.get("refusal")?;
+    let (state, detail) = text
+        .strip_prefix(code.spec().summary)?
+        .strip_prefix(": operand_state_")?
+        .split_once(": ")?;
+    let (at, family) = detail.rsplit_once(" in ")?;
+    if refusal.get("code")?.as_str()? != code.as_str()
+        || refusal.get("what")?.as_str()? != text
+        || !matches!(state, "iii" | "v")
+        || !crate::aisc::IdentityFamily::ALL
+            .iter()
+            .any(|f| f.as_str() == family)
+    {
+        return None;
+    }
+    let subject = pair.get("subject")?.as_str()?;
+    let periods = [pair.get("from")?, pair.get("to")?];
+    let input = pair.get("inputs")?.as_array()?.iter().find(|input| {
+        input.get("at").and_then(Json::as_str) == Some(at)
+            && input.get("subject").and_then(Json::as_str) == Some(subject)
+            && input.get("period").is_some_and(|p| periods.contains(&p))
+    })?;
+    let id = input.get("claim_id")?.as_str()?;
+    let sha = input.get("sha256")?.as_str()?;
+    root.get("instances")?.as_array()?.iter().find(|row| {
+        row.get("state").and_then(Json::as_str) == Some(state)
+            && row.get("family").and_then(Json::as_str) == Some(family)
+            && row
+                .get("cited")
+                .and_then(|c| c.get("operands"))
+                .and_then(Json::as_array)
+                .is_some_and(|ops| {
+                    ops.iter().any(|op| {
+                        op.get("at").and_then(Json::as_str) == Some(at)
+                            && op.get("claim_id").and_then(Json::as_str) == Some(id)
+                            && op.get("sha256").and_then(Json::as_str) == Some(sha)
+                    })
+                })
+    })
 }
 
 fn is_verified_rr_series_reason(series: &Json, text: &str) -> bool {

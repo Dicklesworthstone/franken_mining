@@ -2880,8 +2880,8 @@ pub fn run_barrick_m0_assurance(root: &Path) -> Result<PublicAssuranceReport, Re
     run_public_assurance(&sources::load_issuer_profile(root, "barrick")?, root)
 }
 
-/// `fmine assure public --synthetic`: the known-answer run over invented workbooks, with optional edits to
-/// the synthetic AISC table (perturbation tests).
+/// Frozen Q1 workbook controls for receipt replay and perturbation tests. The CLI's multi-release
+/// fixture is [`synthetic::demo_assurance`].
 pub fn run_synthetic_assurance(
     edits: &[(String, fmine_io::xlsx::MinimalCell)],
 ) -> Result<PublicAssuranceReport, Refusal> {

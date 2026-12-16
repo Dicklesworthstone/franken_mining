@@ -879,7 +879,7 @@ The public lane of M0 (`fmine assure public`).
 - `synthetic::{synthetic_aisc_cells, synthetic_hidden_cells, synthetic_workbooks, synthetic_stats_workbook,
   synthetic_share_label_cells, synthetic_profile, write_issuer_workspace, SYNTHETIC_ISSUER, SYNTHETIC_SUBJECTS,
   SYNTHETIC_SHARES, SYNTHETIC_SHARE_FOOTNOTE, SYNTHETIC_STATED_QUOTE, SYNTHETIC_HIDDEN_SHEET,
-  SYNTHETIC_LATER_STATS_FILE}`
+  SYNTHETIC_LATER_STATS_FILE, demo_assurance, demo_profile, bridge_sheets, BRIDGE_SITES}`
 - `live::{CheckKind, LiveCheck, LiveReport, Loader, prove_files}` (BD-338.S1): the file half of the
   live-dependency proof. For each registered file, the cases are absent, zero bytes and a foreign xlsx, each in
   its own scratch workspace. Each must refuse "1 of n registered", naming only that file under "missing" or
@@ -941,7 +941,8 @@ The public lane of M0 (`fmine assure public`).
       `range_hi` (`aisc.rate_interval`, rounded outward).
   - **Payload:** every exception record carries `cited`, and an issuer discrepancy's certificate cites printed,
     component sum and residual. The top-level `instances` array holds one `{"at","family","state","cited"}`
-    record per counted instance: 55 synthetic (column N, bd-jg43.3) and 2,595 real.
+    record per counted instance. The frozen synthetic Q1 control has 55 (column N, bd-jg43.3).
+    The CLI demo adds 40 across two Q2 releases (bd-kr93.2). The historical real count was 2,595.
     The visible instance total, state totals and family-by-state counts use `ledger.instance_count` selectors
     over that array. Saved-report replay can recompute the older integer projection and compare every field.
     Each refused or not-published group count uses `identity_ledger.<section>[<index>].instances` to select
@@ -1186,8 +1187,15 @@ The public lane of M0 (`fmine assure public`).
     sustaining cell does not change TCC arithmetic. Standalone TCC-only and copper layouts remain outside
     this adapter's accepted source grammar.
   - Cross-crate checks live in `xtask/tests/public_waterfall.rs`; the independent reader and high-precision
-    known answers are in `repro/barrick/waterfall_census.py`. The existing synthetic CLI profile has no
-    year-on-year source pair; the four-outcome synthetic bridge fixture is an integration test.
+    known answers are in `repro/barrick/waterfall_census.py` (E877). For the later E860 adjustment
+    see E878 and `repro/barrick/check_assurance.py`.
+  - FACT (BD-333.S2, `xtask/tests/public_waterfall.rs`). `synthetic::demo_assurance` retains the
+    Q1 controls and reads two original Q2 releases with reordered columns. The printed change of
+    300 USD/oz closes for Lmdi Site and Heap Site. The latter lacks recovery and uses signed lines
+    plus volume. Zero Site has a refused sales operand and Basis Site has conflicting ownership.
+    The six-workbook synthetic state root is
+    `1a2c8b1b163e7bb11e59ec54e676cbc2e30272bb5de4b5bbafed86310cff59dd`.
+    `run_synthetic_assurance` retains the single-quarter oracle and cell-edit surface.
   - DESIGN (BD-064/BD-333): explicit-period selections also admit gold region and `Total Gold`
     accounting bridges. The same original-release AISC/TCC columns supply signed costs, selected
     component lines, attributable thousand ounces sold and independently printed rates. Both endpoints

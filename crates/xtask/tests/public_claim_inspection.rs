@@ -277,7 +277,7 @@ fn test_cli_claim_show_resolves_public_source_claim() {
 
 #[test]
 fn test_claim_show_reads_reported_claims_and_refuses_invented_ids() {
-    let report = run_synthetic_assurance(&[]).expect("synthetic report");
+    let report = fmine_public::synthetic::demo_assurance().expect("synthetic report");
     for is_numeric in [false, true] {
         let cell = report
             .public_claims

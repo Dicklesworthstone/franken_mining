@@ -22,7 +22,7 @@ use fmine_public::{
     Lane, LoadedSource, PublicAssuranceReport, assess, load_registered_sources, synthetic,
 };
 
-const SITES: [&str; 4] = ["Lmdi Site", "Heap Site", "Zero Site", "Basis Site"];
+use synthetic::BRIDGE_SITES as SITES;
 
 #[path = "../testdata/public_waterfall_period_tests.rs"]
 mod periods;
@@ -41,174 +41,11 @@ fn styled(raw: &str, xf: u32) -> MinimalCell {
 }
 
 fn aisc(year: u16) -> Vec<MinimalSheet> {
-    let mut cells = vec![
-        (
-            "A1".to_string(),
-            text(
-                "Reconciliation of gold cost of sales to total cash costs and all-in sustaining costs",
-            ),
-        ),
-        ("A20".to_string(), text(synthetic::SYNTHETIC_SHARE_FOOTNOTE)),
-    ];
-    for (row, label) in [
-        (4, "Cost of sales applicable to gold production"),
-        (5, "Non-controlling interests"),
-        (6, "Total cash costs"),
-        (7, "Minesite sustaining"),
-        (8, "All-in sustaining costs"),
-        (9, "Ounces sold (000s ounces, attributable basis)"),
-        (10, "Cost of sales per ounce"),
-        (11, "Total cash costs per ounce"),
-        (12, "All-in sustaining costs per ounce"),
-    ] {
-        cells.push((format!("A{row}"), text(label)));
-    }
-    for (i, site) in SITES.iter().enumerate() {
-        let col = col_index_to_letters(2 + 2 * i as u32 + u32::from(year == 2031));
-        cells.push((format!("{col}2"), text(site)));
-        let later = year == 2031;
-        let (tcc, sustaining, sold, rate) = if later {
-            (75, 15, 60, 1501)
-        } else {
-            (50, 10, 50, 1201)
-        };
-        for (row, value) in [
-            (4, 2 * tcc),
-            (5, -tcc),
-            (6, tcc),
-            (7, sustaining),
-            (8, tcc + sustaining),
-            (
-                9,
-                if later && *site == "Zero Site" {
-                    0
-                } else {
-                    sold
-                },
-            ),
-            (10, 1000 * tcc / sold),
-            (11, 1000 * tcc / sold),
-            (12, rate),
-        ] {
-            cells.push((format!("{col}{row}"), number(value)));
-        }
-    }
-    vec![MinimalSheet {
-        name: format!("Q2 {year}"),
-        hidden: false,
-        cells,
-    }]
+    synthetic::bridge_sheets(year).0
 }
 
 fn stats(year: u16) -> Vec<MinimalSheet> {
-    let mut site_cells = vec![
-        ("A1".to_string(), text("Mine Statistics (Gold)")),
-        (
-            "A3".to_string(),
-            text("For the three months ended June 30,"),
-        ),
-    ];
-    for (row, label) in [
-        (4, "Tonnes processed (thousands)"),
-        (5, "Average grade (grams per tonne)"),
-        (6, "Processed"),
-        (7, "Recovery rate (percent)"),
-        (8, "Production (thousands of ounces)"),
-        (9, "Sales (thousands of ounces)"),
-        (10, "Cost of sales per ounce ($/oz)"),
-        (11, "Costs per ounce"),
-        (12, "Total cash costs"),
-        (13, "All-in sustaining costs"),
-    ] {
-        site_cells.push((format!("A{row}"), text(label)));
-    }
-    let mut summary = vec![
-        ("A1".to_string(), text("Summary of Operations")),
-        (
-            "A3".to_string(),
-            text("For the three months ended June 30,"),
-        ),
-        ("B3".to_string(), number(i64::from(year))),
-    ];
-    for (i, header) in [
-        "Gold produced (000s oz 100%)",
-        "Gold produced (000s oz attributable)",
-        "Gold sold (000s oz attributable)",
-        "Cost of sales ($/oz)",
-        "Total cash costs ($/oz)",
-        "All-in sustaining costs ($/oz)",
-    ]
-    .iter()
-    .enumerate()
-    {
-        summary.push((
-            format!("{}4", col_index_to_letters(2 + i as u32)),
-            text(header),
-        ));
-    }
-    for (i, site) in SITES.iter().enumerate() {
-        let later = year == 2031;
-        let col = col_index_to_letters(2 + 2 * i as u32 + u32::from(later));
-        let (produced, cost_rate, rate) = if later {
-            (60, 1250, 1501)
-        } else {
-            (50, 1000, 1201)
-        };
-        let sold = if later && *site == "Zero Site" {
-            0
-        } else {
-            produced
-        };
-        let share = if later && *site == "Basis Site" {
-            75
-        } else {
-            50
-        };
-        for (row, value) in [
-            (2, text(&format!("{site} ({share}%)"))),
-            (3, number(i64::from(year))),
-            (4, number(if later { 1200 } else { 1000 })),
-            (6, styled("2.00", 1)),
-            (
-                7,
-                if *site == "Heap Site" {
-                    text("n/a")
-                } else {
-                    styled("0.8", 2)
-                },
-            ),
-            (8, number(produced)),
-            (9, number(sold)),
-            (10, number(cost_rate)),
-            (12, number(cost_rate)),
-            (13, number(rate)),
-        ] {
-            site_cells.push((format!("{col}{row}"), value));
-        }
-        let row = 5 + i;
-        summary.push((format!("A{row}"), text(&format!("{site} (50%)"))));
-        for (k, value) in [2 * produced, produced, sold, cost_rate, cost_rate, rate]
-            .into_iter()
-            .enumerate()
-        {
-            summary.push((
-                format!("{}{row}", col_index_to_letters(2 + k as u32)),
-                number(value),
-            ));
-        }
-    }
-    vec![
-        MinimalSheet {
-            name: "QTD".to_string(),
-            hidden: false,
-            cells: summary,
-        },
-        MinimalSheet {
-            name: "Minestats1".to_string(),
-            hidden: false,
-            cells: site_cells,
-        },
-    ]
+    synthetic::bridge_sheets(year).1
 }
 
 fn fixture(
@@ -236,9 +73,10 @@ fn fixture(
     };
     let mut sources = Vec::new();
     for year in [2030, 2031] {
+        let (cost, physical) = synthetic::bridge_sheets(year);
         for (kind, suffix, mut sheets) in [
-            (SourceKind::AiscReconciliation, "aisc", aisc(year)),
-            (SourceKind::MineStats, "stats", stats(year)),
+            (SourceKind::AiscReconciliation, "aisc", cost),
+            (SourceKind::MineStats, "stats", physical),
         ] {
             let file = format!("{year}_{suffix}.xlsx");
             edit(&file, &mut sheets);
@@ -1265,9 +1103,17 @@ fn test_synthetic_four_seeded_outcomes_and_exact_gap() {
     assert_eq!(site(w, "Heap Site").kind(), "additive_fallback");
     assert_eq!(site(w, "Zero Site").kind(), "refused");
     assert_eq!(site(w, "Basis Site").kind(), "refused");
+    for (name, code) in [
+        ("Zero Site", "FMINE-REF-104"),
+        ("Basis Site", "FMINE-REF-105"),
+    ] {
+        assert_eq!(site(w, name).outcome.as_ref().unwrap_err().code, code);
+    }
     for name in ["Lmdi Site", "Heap Site"] {
         let b = bridge(w, name);
         let g = b.gap();
+        assert_eq!(g.printed_aisc_0, Rat::from_integer(1201));
+        assert_eq!(g.printed_aisc_1, Rat::from_integer(1501));
         assert_eq!(g.total_delta, Rat::from_integer(300));
         assert_eq!(g.printed_rate_gap_0, Rat::from_integer(1));
         assert_eq!(g.printed_rate_gap_1, Rat::from_integer(1));
@@ -1306,6 +1152,40 @@ fn test_synthetic_four_seeded_outcomes_and_exact_gap() {
             Rat::new(1375, 3).unwrap()
         ]
     );
+}
+
+#[test]
+fn synthetic_cli_emits_cited_bridges_and_binds_the_refused_sales_cell() {
+    let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let args = ["assure", "public", "--synthetic"].map(str::to_owned);
+    let (env, _) = fmine_cli::invoke(&args, &root);
+    assert_eq!(env.exit_code, 0, "{:?}", env.refusal);
+    let actual = env.to_json();
+    let expected = run(|_, _| {}).waterfall.to_json();
+    assert!(actual.contains(&format!(r#""waterfall":{expected}"#)));
+    assert!(expected.contains(r#""descriptive_only":true,"identifying":false"#));
+    assert!(fmine_public::citation::uncited(&actual).is_empty());
+
+    // Change both the explanation and its copy in the refusal. Neither is a citation.
+    for (from, to) in [
+        (
+            "operand_state_v: 2031_aisc.xlsx:Q2 2031!G9",
+            "operand_state_v: 2030_aisc.xlsx:Q2 2030!F9",
+        ),
+        ("2031!G9 in cos_per_oz", "2031!C9 in cos_per_oz"),
+        ("operand_state_v:", "operand_state_iii:"),
+        ("2031!G9 in cos_per_oz", "2031!G9 in cos_per_oz 42"),
+    ] {
+        let tampered = actual.replace(from, to);
+        assert!(tampered != actual, "{from}");
+        assert!(
+            fmine_public::citation::uncited(&tampered)
+                .iter()
+                .any(|finding| finding.path.ends_with(".reason")
+                    && finding.kind == "number_in_prose"),
+            "{to}"
+        );
+    }
 }
 
 #[test]

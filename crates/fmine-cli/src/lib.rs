@@ -86,7 +86,7 @@ use fmine_metrics::cutoff;
 use fmine_public::sources::{
     is_issuer_name, is_through_bound, load_issuer_profile, registered_issuers, registry_path,
 };
-use fmine_public::{AssuranceCountFormat, run_public_assurance, run_synthetic_assurance};
+use fmine_public::{AssuranceCountFormat, run_public_assurance, synthetic};
 
 /// Output serialization format (`BD-111`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2965,6 +2965,20 @@ pub fn enforce_cited_assurance_envelope(envelope: Envelope) -> Envelope {
     )
 }
 
+/// Recreate the frozen one-quarter receipt with cited counts. Historical formats are replay-only.
+pub fn synthetic_baseline(root: &Path) -> Envelope {
+    synthetic_baseline_with_counts(root, AssuranceCountFormat::Cited)
+}
+
+fn synthetic_baseline_with_counts(root: &Path, counts: AssuranceCountFormat) -> Envelope {
+    match fmine_public::refuse_if_salted(root)
+        .and_then(|()| fmine_public::run_synthetic_assurance(&[]))
+    {
+        Ok(mut r) => report_envelope_with_counts(&mut r, None, None, None, counts, None),
+        Err(refusal) => Envelope::refused("assure public", refusal, to_doctor()),
+    }
+}
+
 fn load_public_summary(
     issuer: Option<&str>,
     through: Option<&str>,
@@ -2978,7 +2992,7 @@ fn load_public_summary(
 > {
     fmine_public::refuse_if_salted(root)?;
     let Some(name) = issuer else {
-        return run_synthetic_assurance(&[]).map(|r| (r, None));
+        return synthetic::demo_assurance().map(|r| (r, None));
     };
     let mut profile = load_issuer_profile(root, name)?;
     if let Some(bound) = through {
@@ -3659,8 +3673,7 @@ fn execute_command_with_counts(
             } else if *synthetic {
                 Some((
                     "--synthetic".to_string(),
-                    run_synthetic_assurance(&[])
-                        .map(|report| (report, fmine_public::synthetic::synthetic_profile())),
+                    synthetic::demo_assurance().map(|report| (report, synthetic::demo_profile())),
                 ))
             } else {
                 None
@@ -4156,14 +4169,14 @@ fn inspect_public_claim(id: &str, root: &Path, view: ClaimView) -> Envelope {
             actions(),
         );
     }
-    if let Ok(report) = run_synthetic_assurance(&[])
+    if let Ok(report) = synthetic::demo_assurance()
         && let Some(cell) = report
             .public_claims
             .cells
             .values()
             .find(|cell| cell.claim.claim_id.to_string() == id)
     {
-        return found(cell, &fmine_public::synthetic::synthetic_profile(), true);
+        return found(cell, &synthetic::demo_profile(), true);
     }
     let mut input_errors = Vec::new();
     let mut source_failure = None;

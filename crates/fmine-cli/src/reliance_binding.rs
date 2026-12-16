@@ -236,7 +236,7 @@ fn snapshot(root: &Path, issuer: Option<&str>, through: Option<&str>) -> Result<
     }
     let mut inputs = Inputs::new();
     let Some(issuer) = issuer else {
-        let report = fmine_public::run_synthetic_assurance(&[])?;
+        let report = fmine_public::synthetic::demo_assurance()?;
         for s in &report.sources {
             bind(
                 &mut inputs,
