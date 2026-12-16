@@ -647,7 +647,14 @@ fn gold_replay_checks_claim_binding_without_rewriting_legacy_outcomes() {
                     .contains(r#""locator":"gold_pack.toml 2024Q1 F2_metal_au@v1 line 15""#)
             );
             assert!(assessment(&saved).contains(r#""ratio":"5/6""#));
-            let report = journal.report(digest_field(assessment(&saved), "digest"));
+            let digest = digest_field(assessment(&saved), "digest");
+            let later = gold_outcome(1).replace(
+                "vintage = \"original\"",
+                "vintage = \"later\"\nsupersedes = 1",
+            );
+            let updated = journal.append(&later, "2026-01-06T00:00:00Z");
+            assert!(updated.contains(r#""previous_claim_id":null,"previous_delivered_au_kg":"1080/1","previous_ratio":"5/6","changes":[]"#));
+            let report = journal.report(digest);
             assert_eq!(assessment(&report.payload_json), assessment(&saved));
         } else {
             let refusal = result.refusal.expect("invalid claim binding");
@@ -662,6 +669,137 @@ fn gold_replay_checks_claim_binding_without_rewriting_legacy_outcomes() {
             }
         }
     }
+}
+
+#[test]
+fn gold_restatements_distinguish_offsetting_inputs_printed_changes_and_new_bytes() {
+    use fmine_io::omf::json::{Json, parse};
+    let mut journal = gold_journal();
+    journal.append(&gold_forecast(1, "0.8", "1.1"), "2023-12-02T00:00:00Z");
+    journal.append(&gold_cohort("q1"), "2023-12-03T00:00:00Z");
+    journal.append(&gold_outcome(1), "2026-01-03T00:00:00Z");
+    let offset = GOLD_PACK
+        .replacen(
+            "grade_control_au_kg = 1200",
+            "grade_control_au_kg = 1180",
+            1,
+        )
+        .replacen("opening_au_kg = 100", "opening_au_kg = 120", 1);
+    let printed = offset.replacen("0.8333", "0.84", 1);
+    for (i, contents) in [offset, printed.clone(), format!("{printed}\n")]
+        .iter()
+        .enumerate()
+    {
+        fs::write(journal.root.join("gold_pack.toml"), contents).expect("revision");
+        let revision = gold_outcome(1).replace(
+            "vintage = \"original\"",
+            &format!("vintage = \"v{}\"\nsupersedes = {}", i + 2, i + 1),
+        );
+        let at = format!("2026-01-0{}T00:00:00Z", i + 4);
+        if i == 1 {
+            let stale = journal.request(&revision.replace("supersedes = 2", "supersedes = 1"));
+            journal.refuse(&stale, &at);
+        }
+        journal.append(&revision, &at);
+    }
+    let replay = inspect_gold(&journal);
+    let doc = parse(replay.payload_json.as_bytes()).expect("reopened");
+    let events = doc
+        .get("source_admissions")
+        .and_then(Json::as_array)
+        .expect("events");
+    assert_eq!(events.len(), 4);
+    let evidence = |i: usize| events[i].get("evidence").expect("admission");
+    let root = |i| {
+        evidence(i)
+            .get("f2_claims")
+            .and_then(|g| g.get("root"))
+            .expect("root")
+    };
+    assert!(evidence(0).get("f2_revision").is_none());
+    for (i, expected) in [
+        r#"[{"field":"grade_control_au_kg","before":"1200/1","after":"1180/1"},{"field":"opening_au_kg","before":"100/1","after":"120/1"}]"#,
+        r#"[{"field":"pack_f2_ratio","before":"8333/10000","after":"21/25"}]"#,
+        "[]",
+    ].iter().enumerate() {
+        let current = evidence(i+1);
+        let prior = current.get("f2_revision").expect("revision detail");
+        assert_eq!(prior.get("supersedes"), events[i].get("event_seq"));
+        assert_eq!(prior.get("previous_claim_id"), Some(root(i)));
+        assert_ne!(root(i), root(i+1));
+        assert_eq!(prior.get("previous_worksheet_sha256"), evidence(i).get("worksheet_sha256"));
+        assert_eq!(prior.get("changes"), Some(&parse(expected.as_bytes()).expect("changes")));
+        assert_eq!(current.get("ratio").and_then(Json::as_str), Some("5/6"));
+        assert_eq!(current.get("reproduced").and_then(Json::as_bool), Some(i == 0));
+    }
+    let md = replay.rendered_markdown.expect("review");
+    assert!(md.contains("Grade control (kg Au) changed from 1200 to 1180"));
+    assert!(md.contains("Printed F2 (comparison only) changed from 8333/10000 to 21/25"));
+    assert!(md.contains("four mass inputs and printed F2 are unchanged"));
+}
+
+#[test]
+fn gold_first_alarm_is_actionable_once_across_successive_assessment_cuts() {
+    use fmine_io::omf::json::{Json, parse};
+    let mut journal = gold_journal();
+    for q in 1..=4 {
+        let (lo, hi) = if q == 4 {
+            ("0.95", "1.05")
+        } else {
+            ("1.02", "1.08")
+        };
+        journal.append(
+            &gold_forecast(q, lo, hi),
+            &format!("2023-12-0{}T00:00:00Z", q + 1),
+        );
+    }
+    journal.append(&gold_cohort("q1,q2,q3,q4"), "2023-12-06T00:00:00Z");
+    // INFERENCE. With miss probability 1/5, integrating the likelihood over
+    // a uniform prior gives 5^n / (n+1) for n misses, then 125/16 with one hit.
+    for (i, expected) in [2.5, 25.0 / 3.0, 125.0 / 4.0, 125.0 / 16.0]
+        .into_iter()
+        .enumerate()
+    {
+        let at = |hour| format!("2026-01-0{}T0{hour}:00:00Z", i + 3);
+        journal.append(&gold_outcome(i + 1), &at(0));
+        let saved = journal.assess(&at(1));
+        let doc = parse(assessment(&saved).as_bytes()).expect("assessment");
+        let monitor = doc.get("coverage_monitor").expect("monitor");
+        assert!(
+            (monitor.get("e_value").and_then(Json::f64).expect("e-value") - expected).abs() < 1e-10
+        );
+        assert_eq!(monitor.get("alarmed").and_then(Json::as_bool), Some(i >= 2));
+        let digest = digest_field(assessment(&saved), "digest");
+        let request = open(&format!("cut-{i}"), digest).replace("\"cusum\"", "\"coverage\"");
+        if i == 2 {
+            let opened = journal.append(&request, &at(2));
+            assert!(opened.contains(&format!(r#""assessment_digest":"{digest}""#)));
+        } else {
+            let command = journal.request(&request);
+            let refusal = journal
+                .refuse(&command, &at(2))
+                .refusal
+                .expect("refused opening");
+            let reason = if i < 2 {
+                "no retained alarm"
+            } else {
+                "already has an investigation case"
+            };
+            assert!(refusal.what.contains(reason), "{refusal:?}");
+        }
+    }
+    let view = inspect_gold(&journal);
+    let doc = parse(view.payload_json.as_bytes()).expect("replay");
+    let cases = doc
+        .get("investigations")
+        .and_then(Json::as_array)
+        .expect("cases");
+    assert_eq!(cases.len(), 1);
+    assert_eq!(cases[0].get("id").and_then(Json::as_str), Some("cut-2"));
+    assert!(
+        view.payload_json
+            .contains(r#""observed_site_quarters":4,"first_crossings":1,"pending_reviews":1"#)
+    );
 }
 
 #[test]
@@ -759,6 +897,19 @@ fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
         let digest = digest_field(assessment(&saved), "digest");
         let request = open("original-f2", digest).replace("\"cusum\"", "\"coverage\"");
         let Some(kind) = review else {
+            // INFERENCE. Four hits yield (1/5) / (4/5)^4 = 125/256.
+            let control = parse(assessment(&saved).as_bytes()).expect("control");
+            let monitor = control.get("coverage_monitor").expect("control monitor");
+            assert_eq!(monitor.get("hits").and_then(Json::u64), Some(4));
+            assert!(
+                (monitor
+                    .get("e_value")
+                    .and_then(Json::f64)
+                    .expect("control e-value")
+                    - 125.0 / 256.0)
+                    .abs()
+                    < 1e-10
+            );
             let quiet = inspect_gold(&journal).payload_json;
             assert!(
                 quiet.contains(
@@ -915,6 +1066,22 @@ fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
             .and_then(Json::as_str)
             .expect("corrected root");
         assert_ne!(new_root, root_id(2));
+        let revision = corrected
+            .get("source_admission")
+            .and_then(|a| a.get("f2_revision"))
+            .expect("revision");
+        assert_eq!(revision.get("previous_claim_id"), graph(2).get("root"));
+        assert_eq!(
+            revision.get("previous_ratio").and_then(Json::as_str),
+            Some("1/1")
+        );
+        assert_eq!(
+            revision.get("changes"),
+            Some(
+                &parse(br#"[{"field":"mill_feed_au_kg","before":"1050/1","after":"2205/2"}]"#)
+                    .expect("mill change")
+            )
+        );
         let original = &latest
             .get("coverage_monitor")
             .and_then(|m| m.get("observations"))
@@ -959,6 +1126,7 @@ fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
         assert!(md.contains("Grade control 1200 + opening 100 − closing 220 = 1080 delivered"));
         assert!(md.contains("Mill feed 900 / delivery 1080 = **5/6**"));
         assert!(md.contains(&format!("F2 Claim {}", root_id(2))));
+        assert!(!md.contains("Compared with event"));
         assert!(
             !md.contains("**21/20**"),
             "later evidence leaked into saved report"

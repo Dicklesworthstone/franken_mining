@@ -73,8 +73,9 @@ pub(super) struct Target {
 
 #[derive(Debug)]
 pub(super) struct Admission {
-    opening: ExactQty,
-    closing: ExactQty,
+    balance: pack::Balance,
+    printed: ExactQty,
+    worksheet: Digest32,
     evidence: String,
     pub markdown: String,
     pub claim: Option<fmine_claim::ClaimId>,
@@ -84,6 +85,65 @@ pub(super) struct Admission {
 impl Admission {
     pub fn json(&self) -> String {
         self.evidence.clone()
+    }
+
+    /// DESIGN (bd-7ehc.2). Compare the declared numbers, not the content-addressed
+    /// IDs. An edit to another quarter also changes the digest of this worksheet.
+    fn revision(&self, seq: u64, new: &pack::CheckedQuarter<'_>) -> (String, String) {
+        let (a, b) = (&self.balance, &new.balance);
+        let mut changes = Vec::new();
+        let mut md = format!(
+            "\nCompared with event {seq} (worksheet SHA-256 {}), delivery {} → {} kg Au, F2 {} → {}.\n",
+            self.worksheet,
+            kg(a.delivered),
+            kg(b.delivered),
+            fraction(self.ratio),
+            fraction(new.f2)
+        );
+        for (key, label, old, current) in [
+            ("grade_control_au_kg", "Grade control (kg Au)", a.gc, b.gc),
+            (
+                "opening_au_kg",
+                "Opening stock (kg Au)",
+                a.opening,
+                b.opening,
+            ),
+            (
+                "closing_au_kg",
+                "Closing stock (kg Au)",
+                a.closing,
+                b.closing,
+            ),
+            ("mill_feed_au_kg", "Mill feed (kg Au)", a.mill, b.mill),
+            (
+                "pack_f2_ratio",
+                "Printed F2 (comparison only)",
+                self.printed,
+                new.pack_f2,
+            ),
+        ] {
+            if old != current {
+                changes.push(format!(
+                    r#"{{"field":"{key}","before":"{}","after":"{}"}}"#,
+                    fraction(old),
+                    fraction(current),
+                ));
+                let _ = writeln!(md, "- {label} changed from {} to {}.", kg(old), kg(current));
+            }
+        }
+        if changes.is_empty() {
+            md.push_str("The four mass inputs and printed F2 are unchanged for this quarter.\n");
+        }
+        let json = format!(
+            r#","f2_revision":{{"supersedes":{seq},"previous_worksheet_sha256":"{}","previous_claim_id":{},"previous_delivered_au_kg":"{}","previous_ratio":"{}","changes":[{}]}}"#,
+            self.worksheet,
+            self.claim
+                .map_or_else(|| "null".into(), |id| js(&id.to_string())),
+            fraction(a.delivered),
+            fraction(self.ratio),
+            changes.join(","),
+        );
+        (json, md)
     }
 }
 
@@ -463,8 +523,8 @@ pub(super) fn observe(
     for ((other, _), prior) in &state.gold_admissions {
         let adjacent = &state.gold_targets[other];
         if adjacent.cohort == target.cohort
-            && ((adjacent.quarter.next() == b.quarter && prior.closing != b.opening)
-                || (b.quarter.next() == adjacent.quarter && b.closing != prior.opening))
+            && ((adjacent.quarter.next() == b.quarter && prior.balance.closing != b.opening)
+                || (b.quarter.next() == adjacent.quarter && b.closing != prior.balance.opening))
         {
             return Err(mismatch("gold stock balance breaks across admitted packs"));
         }
@@ -514,6 +574,15 @@ pub(super) fn observe(
                 .map_err(|_| invalid("supersedes requires a positive outcome sequence"))?,
         },
     };
+    if with_claim && let OutcomeKind::Restated { supersedes, .. } = &kind {
+        let prior = state
+            .gold_admissions
+            .get(&(id, *supersedes))
+            .ok_or_else(|| absent("missing prior gold admission for restatement"))?;
+        let (revision, detail) = prior.revision(*supersedes, &selected);
+        graph.push_str(&revision);
+        trace.push_str(&detail);
+    }
     let seq = state.ledger.append_outcome(id, available, upper, kind)?;
     let exact = |v| js(&fraction(v));
     let evidence = format!(
@@ -560,8 +629,9 @@ pub(super) fn observe(
     state.gold_admissions.insert(
         (id, seq),
         Admission {
-            opening: b.opening,
-            closing: b.closing,
+            balance: selected.balance,
+            printed: selected.pack_f2,
+            worksheet: hash,
             evidence,
             markdown,
             claim,

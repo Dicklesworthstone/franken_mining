@@ -243,6 +243,11 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   `trigger.at_first_crossing.original_f2` item to `source_admissions` by `forecast_id`
   and `event_seq`. The list ends at the original crossing. Older v20 outcomes replay
   with their original citations and a null Claim link in this list.
+  A v21 restatement's `f2_revision` compares the selected quarter with the exact event it
+  supersedes. It lists changes to the four masses and the printed comparator, even if
+  they cancel in the ratio. An empty list means those five values stayed the same.
+  Changes elsewhere in the worksheet may still change its digest and every Claim ID.
+  This comparison does not establish a cause or approve a correction.
   Both versions retain hex-encoded evidence within 64 KiB per operation. Replay reads no
   mutable registry or worksheet. Source declarations, availability and host clocks remain
   unverified. The invented historical example in `xtask/tests/forecast_investigations.rs`

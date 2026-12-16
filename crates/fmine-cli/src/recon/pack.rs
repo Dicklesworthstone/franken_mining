@@ -90,6 +90,7 @@ fn definitions<'a>(
     ])
 }
 
+#[derive(Debug)]
 pub(crate) struct Balance {
     pub quarter: Quarter,
     model: ExactQty,
