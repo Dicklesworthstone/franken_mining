@@ -64,6 +64,28 @@ SHA-256 hashes and cell locations. Run `fmine recon run --input gold_matched.tom
 with the matching factor registry. This replays the worksheet arithmetic. Checking the mapping
 also requires the source CSVs. No site data, analyst time savings or operating results are implied.
 
+### Did the next quarter open at the previous close?
+
+**FACT (separate synthetic example).** Expand **Can three matching ratios hide a stock discrepancy?**
+Choose **Check quarter alone**. All three ratios agree because both opening and closing stock
+read 280 kg. **Check against prior close** catches the change from 100 kg in I9 of the earlier
+balance to 280 kg in H2 of the new one. It withholds the comparison. **Try 100 kg opening**
+uses a separate copy with only H2 changed. Grade control plus opening stock less closing stock
+now gives 820 kg expected. The mill reports 1,000 kg. Check both surveys and mill records
+before assigning a cause. Neither opening figure is independently verified.
+
+**DESIGN.** To repeat offline, keep the previous CSV pair as the baseline. Set both expected
+quarters to `2026Q1` and select one of the two opening files with the shared report. A gap
+between submissions requires the missing quarters. For a rolling revision, the check uses the
+quarter immediately before the new window when present. A complete replacement starting at
+the beginning of the kept history has no earlier balance to check.
+
+**DESIGN.** The matched worksheet contains only the submitted window. After a successful
+stock check, **Download with the preceding quarter** adds one row of context. Keep both sets
+of CSVs. Run `fmine recon run --input gold_carry.toml --json` to check continuity. The CLI
+counts that additional quarter in its totals. In the example, four of six ratios agree across
+both quarters and one of three agrees in the new quarter alone.
+
 ### Can a mine-to-mill result of 100% hide a 180 kg discrepancy?
 
 **DESIGN.** In the [mine review](web/src/review.ts), choose **Synthetic case · Find the 180 kg gap**.

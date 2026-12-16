@@ -1,6 +1,6 @@
 import { decision, holdbacks, pocketResult, score } from "../reconciliation";
 import { goldFinding, nextGoldQuarter } from "../gold";
-import { compareExports, fingerprint, goldRevision, sampleWindow } from "../gold-exports";
+import { carryGold, compareExports, fingerprint, goldRevision, sampleWindow } from "../gold-exports";
 
 const mix = document.querySelector<HTMLInputElement>("#mix")!;
 const panel = document.querySelector<HTMLElement>("#decision")!;
@@ -144,6 +144,10 @@ function setupComparison() {
   const clear = document.getElementById("pair-clear")!;
   const hashes = document.getElementById("pair-digests")!;
   const download = document.querySelector<HTMLAnchorElement>("#pair-download")!;
+  const stockDownload = document.querySelector<HTMLAnchorElement>("#stock-download")!;
+  const stockReplay = document.getElementById("stock-replay")!;
+  const stock = document.getElementById("pair-stock")!;
+  const conflict = document.getElementById("pair-conflict")!;
   const start = document.querySelector<HTMLInputElement>("#pair-first");
   const end = document.querySelector<HTMLInputElement>("#pair-last");
   const pin = document.getElementById("pair-pin");
@@ -155,12 +159,16 @@ function setupComparison() {
   let pinned: Submission | undefined;
   let selectedWindow: { first: string; last: string } | undefined;
   let version = 0;
-  function reset(active: boolean) {
+  function reset(active: boolean, expected?: typeof selectedWindow) {
     version++;
-    selectedWindow = undefined;
+    selectedWindow = expected;
     comparison = undefined;
     revisions.clear();
     revision.hidden = priorHash.hidden = true;
+    stockReplay.hidden = stock.hidden = conflict.hidden = true;
+    stock.textContent = conflict.textContent = "";
+    stockDownload.removeAttribute("href");
+    status.removeAttribute("data-refused");
     summary.textContent = priorHash.textContent = document.getElementById("pair-edits")!.textContent = "";
     if (pin) pin.hidden = true;
     if (!active) {
@@ -187,7 +195,7 @@ function setupComparison() {
   end?.addEventListener("input", invalidateWindow);
   window.addEventListener("pageshow", () => requestAnimationFrame(invalidateWindow));
   window.addEventListener("beforeprint", invalidateWindow);
-  function showRevision(data: Submission, prior: Submission, name: string) {
+  function showRevision(data: Submission, prior: Submission, name: string, carry: Awaited<ReturnType<typeof carryGold>>) {
     const diff = goldRevision(prior, data);
     revisions = diff.changes;
     const coverage = (label: string, periods: string[]) => periods.length ? ` ${label} ${periods.join(", ")}.` : "";
@@ -195,40 +203,73 @@ function setupComparison() {
       ? `${diff.balanceChanges}/${diff.shared * 5} balance values and ${diff.reportedChanges}/${diff.shared * 3} reported ratios changed. ` +
         `${diff.noLongerFlagged} no longer flagged, ${diff.stillFlagged} still flagged, ${diff.newlyFlagged} newly flagged.`
       : "No input values changed.";
-    summary.textContent = `Against ${name} · ` + (diff.shared
-      ? `${diff.shared} shared quarter${diff.shared === 1 ? "" : "s"}. ${counts}` : "No shared quarters. No revision comparison possible.") +
-      coverage("Added", diff.added) + coverage("Outside this window", diff.omitted);
+    const revisionText = diff.shared
+      ? `${diff.shared} shared quarter${diff.shared === 1 ? "" : "s"}. ${counts}` +
+        coverage("Added", diff.added) + coverage("Outside this window", diff.omitted)
+      : carry ? "Opening stock matches the prior close." : "No shared quarters. No revision comparison possible.";
+    summary.textContent = `Against ${name} · ${revisionText}`;
     priorHash.textContent = `Baseline worksheet SHA-256 ${prior.hash}`;
+    if (carry) {
+      summary.textContent += ` Balance files · Kept ${carry.close} → submitted ${carry.open}.`;
+      stock.textContent = "Totals here cover the selected window. The stock replay also counts the preceding quarter.";
+      stockDownload.href = "data:text/plain;charset=utf-8," + encodeURIComponent(carry.text);
+      priorHash.textContent += `\ngold_carry.toml SHA-256 ${carry.hash}`;
+      stock.hidden = stockReplay.hidden = false;
+    }
     revision.hidden = priorHash.hidden = false;
   }
   const sample = (name: string) => new Blob([embedded(`a[download="${name}.csv"]`)]);
-  const captions = { initial: "Sample CSVs", revised: "Sample with G5 at 100%", next: "Next sample close", local: "Selected CSVs" };
+  const captions = { initial: "Sample CSVs", revised: "Sample with G5 at 100%", next: "Next sample close",
+    local: "Selected CSVs", alone: "Quarter alone", check: "Stock comparison", aligned: "Opening at 100 kg" };
   async function load(files: Blob[], view: keyof typeof captions) {
-    const current = reset(true);
-    if (view === "local") selectedWindow = { first: start!.value, last: end!.value };
+    const current = reset(true, view === "local" ? { first: start!.value, last: end!.value } : undefined);
     status.textContent = "Matching quarters…";
+    let stockSources = "";
     try {
       const localBaseline = selectedWindow && pinned;
-      const expected = view === "next" ? { ...sampleWindow, last: "2026Q1" } : selectedWindow ?? sampleWindow;
-      const baselineReport = view === "next" ? "revised" : "reported";
+      const stockCase = view === "check" || view === "aligned";
+      const expected = stockCase || view === "alone" ? { first: "2026Q1", last: "2026Q1" }
+        : view === "next" ? { ...sampleWindow, last: "2026Q1" } : selectedWindow ?? sampleWindow;
+      const baselineReport = view === "next" || stockCase ? "revised" : "reported";
       const [data, prior] = await Promise.all([
         compareExports(files, original, expected),
-        view === "initial" ? undefined : localBaseline ??
+        view === "initial" || view === "alone" ? undefined : localBaseline ??
           compareExports([sample("balance"), sample(baselineReport)], original, sampleWindow),
       ]);
       if (current !== version) return;
+      let carry: Awaited<ReturnType<typeof carryGold>>;
+      if (prior && (localBaseline || stockCase)) {
+        stockSources = `SHA-256 · Kept balance CSV ${prior.balanceHash}\nSubmitted balance CSV ${data.balanceHash}`;
+        carry = await carryGold(prior, data);
+        stockSources = "";
+        if (current !== version) return;
+      }
       invalidateWindow();
       if (current !== version) return;
       const { entries } = data;
-      if (prior) showRevision(data, prior, localBaseline ? "kept files" : view === "next" ? "corrected sample" : "original sample");
+      const name = localBaseline ? "kept files" : baselineReport === "revised" ? "corrected sample" : "original sample";
+      if (prior) showRevision(data, prior, name, carry);
+      if (!carry && (view === "alone" || view === "local")) {
+        stock.textContent = `Opening stock for ${expected.first} has not been checked against a preceding close.`;
+        stock.hidden = false;
+      }
       if (pin) pin.hidden = !selectedWindow;
       const factors = entries.flatMap(e => e.result.factors);
       const mismatches = factors.filter(f => !f.matches).length;
       const reviews = entries.filter(e => e.result.review).length;
       const offsets = entries.filter(e => e.result.masked).length;
-      status.textContent = `${captions[view]} · Expected ${entries[0]!.q.period} to ${entries.at(-1)!.q.period} · ` +
-        `${entries.length} matched · ${factors.length - mismatches}/${factors.length} ratios agree. ` +
-        `${reviews} of ${entries.length} quarters flagged, including ${offsets} with offsetting deviations.`;
+      const matches = `${factors.length - mismatches}/${factors.length} ratios agree.`;
+      document.getElementById("pair-controls")!.hidden = entries.length === 1;
+      if (entries.length === 1) {
+        const gap = entries[0]!.result.residual;
+        const message = gap === 0 ? "Mill feed balances." :
+          `Mill feed is ${Math.abs(gap).toLocaleString("en-US")} kg ${gap > 0 ? "above" : "below"} expected delivery.`;
+        status.textContent = `${captions[view]} · ${expected.first} · ${matches} ${message}`;
+      } else {
+        status.textContent = `${captions[view]} · Expected ${expected.first} to ${expected.last} · ` +
+          `${entries.length} matched · ${matches} ` +
+          `${reviews} of ${entries.length} quarters flagged, including ${offsets} with offsetting deviations.`;
+      }
       let first = -1;
       for (const [index, { q, result }] of entries.entries()) {
         const cues = result.factors.flatMap((f, i) => f.matches ? [] : [`F${i + 1} mismatch`]);
@@ -245,7 +286,12 @@ function setupComparison() {
       paired.hidden = false;
     } catch (error) {
       if (current !== version) return;
-      reset(true);
+      invalidateWindow();
+      if (current !== version) return;
+      reset(true, selectedWindow);
+      status.setAttribute("data-refused", "");
+      conflict.textContent = stockSources;
+      conflict.hidden = !stockSources;
       status.textContent = "No comparison. " + (error instanceof TypeError || error instanceof DOMException
         ? "Check that both CSV files are readable UTF-8." : error instanceof Error ? error.message : "Check both files.");
     }
@@ -275,6 +321,10 @@ function setupComparison() {
     load([sample("balance"), sample("revised")], "revised"));
   document.getElementById("pair-follow")!.addEventListener("click", () =>
     load([sample("next-balance"), sample("next-reported")], "next"));
+  for (const view of ["alone", "check", "aligned"] as const) {
+    document.getElementById("stock-" + view)!.addEventListener("click", () =>
+      load([sample(view === "aligned" ? "opening-100" : "opening-280"), sample("quarter-reported")], view));
+  }
   csvFiles?.addEventListener("change", () => {
     const files = [...(csvFiles.files ?? [])];
     csvFiles.value = "";

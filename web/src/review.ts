@@ -188,6 +188,11 @@ function exportExercise(rows: GoldQuarter[], offline: boolean) {
   // last quarter's reporting error on a different row alongside a new exception.
   const next = goldTemplates([...rows, { ...rows[0]!, period: "2026Q1",
     opening_au_kg: rows.at(-1)!.closing_au_kg, pack_f2_ratio: "1" }]);
+  // DESIGN. Separate exercise. Keep the reported figures fixed while changing
+  // only the opening observation. A standalone report can agree on every ratio.
+  const isolated = { ...rows[4]!, period: "2026Q1", opening_au_kg: 280, closing_au_kg: 280, pack_f2_ratio: "1" };
+  const single = goldTemplates([isolated]);
+  const carried = goldTemplates([{ ...isolated, opening_au_kg: rows.at(-1)!.closing_au_kg }]);
   return `<div class="screen" id="gold-import" hidden data-interactive>
     <h3>Do the two spreadsheets agree?</h3>
     <p>The files list quarters in opposite orders. Correct one reported figure. Did the correction survive the next close?</p>
@@ -197,6 +202,20 @@ function exportExercise(rows: GoldQuarter[], offline: boolean) {
       <button class="btn" type="button" id="pair-follow">Check next close</button>
       <button type="button" class="btn" id="pair-clear" hidden>Return to original example</button>
     </div>
+    <details id="stock-exercise"><summary>Can three matching ratios hide a stock discrepancy?</summary>
+      <p>In this separate 2026Q1 example, the new balance opens and closes at 280 kg. Check the quarter on its own,
+      then compare it with the corrected sample’s 2025Q4 close. The last step changes only the opening figure in a separate copy.</p>
+      <div class="actions">
+        <button class="btn" type="button" id="stock-alone">Check quarter alone</button>
+        <button class="btn" type="button" id="stock-check">Check against prior close</button>
+        <button class="btn" type="button" id="stock-aligned">Try 100 kg opening</button>
+      </div>
+      <div class="actions">
+        <a download="opening-280.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(single.balance)}">Opening at 280 kg ↓</a>
+        <a download="opening-100.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(carried.balance)}">Opening at 100 kg ↓</a>
+        <a download="quarter-reported.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(single.reported)}">Shared report ↓</a>
+      </div>
+    </details>
     <details><summary>${offline ? "Edit and recheck the two CSV files" : "Inspect the sample files or repeat offline"}</summary>
       <div class="actions">
         <a download="balance.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(balance)}">Balance CSV ↓</a>
@@ -212,18 +231,20 @@ function exportExercise(rows: GoldQuarter[], offline: boolean) {
         <label>First quarter<input id="pair-first" value="${sampleWindow.first}" autocomplete="off" spellcheck="false"></label>
         <label>Last quarter<input id="pair-last" value="${sampleWindow.last}" autocomplete="off" spellcheck="false"></label>
       </div>
-      <p id="pair-reference">Local files are compared with the original sample. After matching a pair, you can keep it as the baseline for the next comparison.</p>
+      <p id="pair-reference">Local files are compared with the original sample. Keep a pair as the baseline to check the next opening against its prior close.</p>
       <label>Compare two local CSVs<input type="file" id="pair-files" multiple accept=".csv" autocomplete="off"></label>`
       : `<p>Only the built-in examples run here. To change other measurements, <a href="/mine-review.html" download="FrankenMining-review.html">save the offline review</a> and open it locally. Use invented data only.</p>`}
     </details>
   </div>
   <p role="status" id="pair-status" hidden></p>
+  <small id="pair-conflict" hidden></small>
   <div id="paired" hidden>
     <div id="pair-revision" hidden>
       <strong id="pair-summary"></strong>
       <p id="pair-edits"></p>
     </div>
-    <div class="actions screen">
+    <p id="pair-stock" class="note" hidden></p>
+    <div class="actions screen" id="pair-controls">
       <label for="pair-period">Inspect a matched quarter</label>
       <select id="pair-period" autocomplete="off"></select>
       <button class="btn" type="button" id="pair-next" hidden>Next exception →</button>
@@ -234,6 +255,10 @@ function exportExercise(rows: GoldQuarter[], offline: boolean) {
     <p id="pair-source"></p>
     <a id="pair-download" class="screen" download="gold_matched.toml">Download matched worksheet</a>
     <code class="screen">fmine recon run --input gold_matched.toml --json</code>
+    <div class="screen" id="stock-replay" hidden>
+      <a download="gold_carry.toml" id="stock-download">Download with the preceding quarter</a>
+      <code>fmine recon run --input gold_carry.toml --json</code>
+    </div>
     <small id="pair-digests"></small>
     <small id="pair-prior" hidden></small>
     ${offline ? '<button class="btn screen" type="button" id="pair-pin" hidden>Keep these files as baseline</button>' : ""}

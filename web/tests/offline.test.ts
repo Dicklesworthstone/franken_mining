@@ -225,6 +225,85 @@ test("a kept close exposes a reversed correction and changed amounts after a fai
   });
 }, 30000);
 
+test("the kept stock check survives a failed submission and replays just the preceding quarter", async () => {
+  await offline(async page => {
+    await page.setViewportSize({ width: 320, height: 780 });
+    await page.locator("#stock-exercise summary").click();
+    await page.getByText("Edit and recheck the two CSV files").click();
+    const status = page.locator("#pair-status");
+    const prior = page.locator("#pair-prior");
+    const rejected = page.locator("#pair-conflict");
+    const combined = page.locator("#stock-download");
+    const submitted = page.locator("#pair-download");
+    const inputs = page.locator("#pair-files");
+    const digest = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
+    async function save(name: string) {
+      const [file] = await Promise.all([page.waitForEvent("download"), page.locator(`a[download="${name}"]`).click()]);
+      expect(file.suggestedFilename()).toBe(name);
+      return { name, mimeType: "text/csv", buffer: Buffer.from(await Bun.file(await file.path()).arrayBuffer()) };
+    }
+    async function print() {
+      const result = Bun.spawnSync(["pdftotext", "-layout", "-", "-"], { stdin: await page.pdf({ format: "A4" }) });
+      expect(result.exitCode).toBe(0);
+      const pages = result.stdout.toString().split("\f").filter(s => s.trim());
+      expect(pages).toHaveLength(1);
+      return pages[0]!.replace(/\s/g, "");
+    }
+    const old = await save("balance.csv"), oldReport = await save("revised.csv");
+    const wrong = await save("opening-280.csv"), aligned = await save("opening-100.csv");
+    const report = await save("quarter-reported.csv");
+    expect(wrong.buffer.toString().replace(",280,280,", ",100,280,")).toBe(aligned.buffer.toString());
+    await inputs.setInputFiles([oldReport, old]);
+    await status.filter({ hasText: "24/24" }).waitFor();
+    const kept = await save("gold_matched.toml");
+    await page.locator("#pair-pin").click();
+    await page.locator("#pair-first").fill("2026Q1");
+    await page.locator("#pair-last").fill("2026Q1");
+    await page.locator("#gold-only").check();
+    await inputs.setInputFiles([wrong, report]);
+    await status.filter({ hasText: "Stock differs by 180 kg" }).waitFor();
+    expect(await status.innerText()).toContain("Kept 2025Q4 close I9 · 100 kg. Submitted 2026Q1 opening H2 · 280 kg");
+    expect(await combined.getAttribute("href")).toBeNull();
+    expect(await submitted.getAttribute("href")).toBeNull();
+    expect(await page.locator("#gold").evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
+    const refusal = await print();
+    for (const evidence of ["Nocomparison", "I9·100kg", "H2·280kg", digest(old.buffer), digest(wrong.buffer)])
+      expect(refusal).toContain(evidence);
+    expect(refusal).not.toContain("24/24");
+    await inputs.setInputFiles([report, aligned]);
+    await status.filter({ hasText: "1/3 ratios agree" }).waitFor();
+    expect(await status.innerText()).toContain("Mill feed is 180 kg above expected delivery");
+    expect(await page.locator("#pair-controls").isVisible()).toBeFalse();
+    expect(await rejected.textContent()).toBe("");
+    expect(await page.locator("#pair-summary").innerText()).toContain("2025Q4 close I9 · 100 kg → submitted 2026Q1 opening H2 · 100 kg");
+    expect(await page.locator("#pair-result").innerText()).toContain("+180 kg");
+    expect(await page.locator("#gold").evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
+    const one = await save("gold_matched.toml"), both = await save("gold_carry.toml");
+    expect(one.buffer.toString()).not.toContain("2025Q4");
+    expect(both.buffer.toString().match(/period = ".*"/g)).toEqual(['period = "2025Q4"', 'period = "2026Q1"']);
+    for (const file of [kept, old, oldReport, one, aligned, report])
+      expect(both.buffer.toString()).toContain(digest(file.buffer));
+    const printed = await print();
+    for (const evidence of ["1/3ratiosagree", "+180kg", digest(kept.buffer), digest(one.buffer), digest(both.buffer)])
+      expect(printed).toContain(evidence);
+    expect(printed).not.toContain(digest(wrong.buffer));
+    await inputs.setInputFiles([wrong, report]);
+    await status.filter({ hasText: "Stock differs" }).waitFor();
+    expect(await combined.getAttribute("href")).toBeNull();
+    expect(await submitted.getAttribute("href")).toBeNull();
+    expect(await prior.textContent()).toBe("");
+    expect(await page.locator("#pair-result").textContent()).toBe("");
+    await page.locator("#pair-last").fill("2026Q2");
+    expect(await rejected.textContent()).toBe("");
+    await page.locator("#pair-clear").click();
+    await page.locator("#pair-last").fill("2026Q1");
+    await inputs.setInputFiles([wrong, report]);
+    await status.filter({ hasText: "3/3 ratios agree" }).waitFor();
+    expect(await page.locator("#pair-stock").innerText()).toContain("has not been checked");
+    expect(await combined.getAttribute("href")).toBeNull();
+  });
+}, 30000);
+
 test("the downloaded gold review separates offsets and pack errors on screen and paper", async () => {
   await offline(async page => {
     const period = page.getByLabel("Inspect a quarter");

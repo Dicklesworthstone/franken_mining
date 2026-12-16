@@ -105,7 +105,10 @@
 #pair-edits { color: var(--life-2); white-space: pre-line }
 #pair-action { color: var(--life-2); font-weight: 650 }
 #pair-source { font: .85rem/1.5 var(--mono); color: var(--soft) }
-#pair-digests, #pair-prior { white-space: pre-line; font: .73rem/1.5 var(--mono) }
+#pair-digests, #pair-prior, #pair-conflict { white-space: pre-line; font: .73rem/1.5 var(--mono); overflow-wrap: anywhere }
+#pair-status[data-refused] { padding-inline-start: .8rem; border-inline-start: 3px solid var(--coral) }
+#stock-exercise { scroll-margin-top: 5rem }
+#stock-replay code { margin-top: .5rem }
 #gold > small { font: .73rem/1.5 var(--mono) }
 #gold-trial fieldset { margin-top: 1rem }
 .gold-inputs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .8rem; align-items: end }
