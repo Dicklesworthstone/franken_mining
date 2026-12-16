@@ -7,7 +7,9 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
 - **Layer:** V
 - **Subsystem:** Bullion
 - **LOC budget:** 15,000 planned / 17,000 ceiling
-- **Allowed Module Families:** `["automaton", "client", "cost_activity", "erp_match", "merkle_fold", "mirror", "outbox", "token", "trunk_guard"]`
+- **Allowed Module Families:** `["aisc_january", "automaton", "client", "cost_activity", "erp_match", "merkle_fold", "mirror", "outbox", "token", "trunk_guard"]`
+- DESIGN (bd-ucir). `aisc_january` supplies synthetic example data only under the opt-in
+  `synthetic-aisc` feature used by the verifier's development dependency.
 
 ## 2. Inputs
 - Validated `BookRow` entries from `fmine_registry::books::BooksRegistry` (`franken_accounting/registries/books.toml`, `schema_version = 1`).
@@ -78,6 +80,14 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
   positive integer ounces as ASCII digits. `export_to` creates a new directory, private on
   Unix, and writes the certificate last. Interrupted writes may leave an incomplete directory.
   The separately retained certificate digest binds every file. The result authorizes no posting.
+- DESIGN (bd-ucir). `export_calendar_draft` and `export_calendar_draft_to` take an independently
+  pinned, unposted FA Original for an explicit calendar year. They match the book, trunk
+  snapshot, plan digests, date, fiscal period and idempotency key. This profile admits
+  one dimensionless USD leg per account and compares its debits and credits with the fold.
+  Its subject is `internal-aisc-calendar-draft-v1`. The custodian pins the entire FA rendering
+  including the legs and binary plan. The bridge checks the plan and certificate hashes
+  but does not decode a native FA journal or certify a posting. The synthetic January
+  capture uses a separate whole-ounce assumption and provides no metal-posting evidence.
 - DESIGN (BD-215). `ExternalPostIntent::check_commit_receipt` checks the trusted finance runner's
   exit status and NDJSON acknowledgement against the exact admitted Original plan. It rehashes
   the binary plan and its framed certificate, then checks the receipt's entry identity, both

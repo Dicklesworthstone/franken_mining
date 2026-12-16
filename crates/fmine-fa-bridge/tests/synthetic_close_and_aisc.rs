@@ -11,6 +11,8 @@
 
 #![allow(clippy::expect_used, clippy::unwrap_used)]
 
+mod aisc_january;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::os::unix::fs::PermissionsExt as _;
@@ -21,9 +23,7 @@ use fmine_claim::{Claim, Confidentiality, Representation, SpatialSupport};
 use fmine_core::{Digest32, anchor::SourceAnchor, hash::sha256};
 use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState, KuKind};
 use fmine_fa_bridge::client::{ActivityExpectation, FaDaemon, replay_certified_activity};
-use fmine_fa_bridge::cost_activity::{
-    AccountCostMap, AccountCostTreatment, evaluate_certified_activity,
-};
+use fmine_fa_bridge::cost_activity::evaluate_certified_activity;
 use fmine_fa_bridge::{
     AutomatonMode, BookRow, FaPeriodState, FoldGranularity, FoldSlotRequest, InProcessErpBook,
     LedgerOfRecord, MAX_DETAIL_ROWS, MAX_SUMMARY_LEGS, MatchState, MirrorPeriodRequest,
@@ -33,6 +33,7 @@ use fmine_fa_bridge::{
     fold_slot, ingest_raw_extract, issue_token, match_period, plan_mirror_period,
     plan_mirror_reextract, plan_trunk_post, verify_folded_batch,
 };
+use fmine_fa_bridge::{client, cost_activity};
 use fmine_metrics::definitions::bundled_registry;
 use fmine_metrics::definitions::claims::{self, CostInput, CostValue, Scope};
 use fmine_metrics::guidance::{Ownership, Period};
@@ -507,8 +508,6 @@ fn test_gate_post_01_three_sites_three_months_synthetic_close() {
 /// exact cross-variant bridge closure across 3 consecutive months.
 #[test]
 fn test_gate_bull_02_synthetic_fa_book_reproduces_aisc_variants_to_one_cent() {
-    use AccountCostTreatment::{Exclude, Map};
-
     let registry = bundled_registry().expect("bundled metrics registry");
     let native_book = [0xA5_u8; 16];
     let book_hex = "a5".repeat(16);
@@ -685,84 +684,7 @@ fn test_gate_bull_02_synthetic_fa_book_reproduces_aisc_variants_to_one_cent() {
             .expect("certified FA replay succeeds");
         assert_eq!(activity.rows().len(), 11);
 
-        let map = AccountCostMap::new(
-            native_book,
-            period,
-            [
-                (
-                    "6100",
-                    Map {
-                        item: "on_site_mining_costs",
-                        positive_side: PostingSide::Debit,
-                    },
-                ),
-                (
-                    "6200",
-                    Map {
-                        item: "on_site_general_and_administrative",
-                        positive_side: PostingSide::Debit,
-                    },
-                ),
-                (
-                    "6300",
-                    Map {
-                        item: "royalties_and_production_taxes",
-                        positive_side: PostingSide::Debit,
-                    },
-                ),
-                (
-                    "6400",
-                    Map {
-                        item: "third_party_smelting_refining_transport",
-                        positive_side: PostingSide::Debit,
-                    },
-                ),
-                (
-                    "6500",
-                    Map {
-                        item: "capital_expenditure_sustaining",
-                        positive_side: PostingSide::Debit,
-                    },
-                ),
-                (
-                    "6600",
-                    Map {
-                        item: "capitalised_stripping_and_underground_development_sustaining",
-                        positive_side: PostingSide::Debit,
-                    },
-                ),
-                (
-                    "6700",
-                    Map {
-                        item: "lease_payments",
-                        positive_side: PostingSide::Debit,
-                    },
-                ),
-                (
-                    "4900",
-                    Map {
-                        item: "by_product_credits",
-                        positive_side: PostingSide::Credit,
-                    },
-                ),
-                (
-                    "7100",
-                    Map {
-                        item: "capital_expenditure_non_sustaining",
-                        positive_side: PostingSide::Debit,
-                    },
-                ),
-                (
-                    "7200",
-                    Map {
-                        item: "exploration_and_study_non_sustaining",
-                        positive_side: PostingSide::Debit,
-                    },
-                ),
-                ("2100", Exclude),
-            ],
-        )
-        .unwrap();
+        let map = aisc_january::cost_map(native_book, period);
 
         let scope = Scope {
             issuer: "synthetic".into(),
@@ -856,6 +778,68 @@ fn test_gate_bull_02_synthetic_fa_book_reproduces_aisc_variants_to_one_cent() {
         let aic_cents = byprod_aisc_cents + nonsust_cents;
 
         let expected_byprod = ExactQty::new(byprod_aisc_cents, 100 * sold_oz).unwrap();
+        if month_num == 1 {
+            aisc_january::review(|draft| {
+                // A plan must never enter the retained trial-balance path.
+                assert!(draft.export("test-revision").is_err());
+                let packet = draft.export_calendar_draft("test-revision").unwrap();
+                let hashes: Vec<_> = packet.files.values().map(|file| sha256(file)).collect();
+                let root = fmine_object::merkle::fanout16_root(&hashes);
+                let expected = format!(
+                    "aisc@wgc-2018|{root}|USD/oz-sold|{}/{}",
+                    expected_byprod.num(),
+                    expected_byprod.den()
+                );
+                assert_eq!(
+                    packet.certificate.output_digest,
+                    sha256(expected.as_bytes())
+                );
+                assert_eq!(packet.files["sold.oz"], sold_oz.to_string().as_bytes());
+                let mut movements = draft.movements.to_vec();
+                movements[0].lines[0]
+                    .dimensions
+                    .push(fmine_fa_bridge::DimensionTag {
+                        kind_id: 1,
+                        key: "area".into(),
+                        value: "north".into(),
+                    });
+                let scoped = fmine_fa_bridge::cost_activity::audit::AiscReview {
+                    movements: &movements,
+                    ..draft
+                };
+                assert!(scoped.export_calendar_draft("test-revision").is_err());
+                let mut changed = draft.reply.to_vec();
+                let date = changed
+                    .windows(10)
+                    .position(|w| w == b"2027-01-31")
+                    .unwrap();
+                changed[date + 9] = b'0';
+                let mut altered = fmine_fa_bridge::cost_activity::audit::AiscReview {
+                    reply: &changed,
+                    ..draft
+                };
+                assert_eq!(
+                    altered
+                        .export_calendar_draft("test-revision")
+                        .err()
+                        .unwrap()
+                        .code,
+                    "FMINE-REF-505"
+                );
+                altered.reply_sha256 = sha256(&changed);
+                assert_eq!(
+                    altered
+                        .export_calendar_draft("test-revision")
+                        .err()
+                        .unwrap()
+                        .code,
+                    "FMINE-REF-105"
+                );
+                let mut wrong = draft;
+                wrong.expected.known_at += 1;
+                assert!(wrong.export_calendar_draft("test-revision").is_err());
+            });
+        }
         let expected_2013 = ExactQty::new(byprod_2013_cents, 100 * sold_oz).unwrap();
         let expected_gross = ExactQty::new(gross_aisc_cents, 100 * sold_oz).unwrap();
         let expected_coprod = expected_gross.checked_mul(gold_share).unwrap();

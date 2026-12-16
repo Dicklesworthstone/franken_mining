@@ -1,0 +1,15 @@
+# FACT (bd-ucir). A single unposted FA Original, synthetic January FY2027-P01, USD only.
+# inputs_digest covers the compact sorted JSON intent file. outputs_digest covers the
+# retained plan including the final LF. A fresh book can have different native identifiers.
+# The independent cost calculation is in synthetic_close_and_aisc.rs. FA supplies no ounces.
+# Original invocation below. The script now resolves ./fa beside itself and checks its hash
+# before running. For a new synthetic book, use python3 -I aisc_month.py - in that directory.
+oracle = "franken_accounting fa-cli post --dry-run, immutable Git tree 45538b7c8b086b7aac89a4373a6ffd767a99e914"
+version = "41363acbed08ddb42dacf397cc21c2f130f629a2, fa binary sha256 11b291fc1f57ac029ce44e405402377f396b08b9badf541a828852725e84ebf2"
+platform = "Linux x86_64, Python 3.14.4"
+inputs_digest = "sha256:6b1548845a5b8935e027f8905349117af3bca65a8a836b8804c64f0cd22783dd"
+outputs_digest = "sha256:7cfbe17f457d19a11000640769bfe6c667632aa2f98c3b8c1da6ffd984e6e4ff"
+command = "python3 -I aisc_month.py ./fa - (retain the single FA_MONTH_CAPTURE payload with LF)"
+captured_by = "Coding agent implementing bd-ucir, using a separate FA build with no FrankenMining producer"
+date = "2026-12-16"
+licence = "Synthetic example generated for this repository. No site material or FA source code included."

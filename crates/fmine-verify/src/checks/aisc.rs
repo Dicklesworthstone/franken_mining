@@ -59,6 +59,7 @@ fn leg<'a>(d: &mut Decoder<'a>) -> Check<Leg<'a>> {
 const OVERFLOW: Invalid = Invalid("exact cents overflow");
 #[derive(Default)]
 struct Fold<'a> {
+    dimensioned: bool,
     totals: BTreeMap<&'a str, [i128; 2]>,
     movements: BTreeSet<&'a str>,
     trace: String,
@@ -100,6 +101,7 @@ impl<'a> Fold<'a> {
             last = root;
             let start = bytes.len() - 4 - d.remaining();
             let k = leg(&mut d)?;
+            self.dimensioned |= !k.2.is_empty();
             let key_bytes = &bytes[start..bytes.len() - 4 - d.remaining()];
             wire += k.2.len() * 20;
             require(wire <= 8192, "external detail exceeds 8 KiB")?;
@@ -195,13 +197,25 @@ impl<'a> Fold<'a> {
 
 type Files = BTreeMap<String, Vec<u8>>;
 
-fn check_inputs(dir: &Path, expected: Digest32) -> Result<(Certificate, Files), VerifyError> {
-    let invalid = |detail: &str| VerifyError::Tamper {
+const DRAFT: &str = "internal-aisc-calendar-draft-v1";
+fn source_name(cert: &Certificate) -> &'static str {
+    if cert.subject_kind == DRAFT {
+        "draft.json"
+    } else {
+        "activity.json"
+    }
+}
+
+fn invalid(detail: &str) -> VerifyError {
+    VerifyError::Tamper {
         kind: "aisc inputs",
         detail: detail.into(),
-    };
+    }
+}
+
+fn reader(dir: &Path) -> impl FnMut(&str) -> Result<Vec<u8>, VerifyError> + '_ {
     let mut remaining = 64 * 1024 * 1024;
-    let mut read = |name: &str| {
+    move |name: &str| {
         use std::io::Read;
         let path = dir.join(name);
         let missing = |e: std::io::Error| VerifyError::MissingOrUnreadable {
@@ -224,10 +238,17 @@ fn check_inputs(dir: &Path, expected: Digest32) -> Result<(Certificate, Files), 
             .checked_sub(bytes.len() as u64)
             .ok_or_else(|| invalid("bundle too large"))?;
         Ok(bytes)
-    };
+    }
+}
+
+fn check_inputs(dir: &Path, expected: Digest32) -> Result<(Certificate, Files), VerifyError> {
+    let mut read = reader(dir);
     let cert = verify_certificate_bytes(&read("certificate.fmne")?)?;
     if cert.certificate_digest != expected
-        || cert.subject_kind != "internal-aisc-full-gold-sold-v1"
+        || !matches!(
+            cert.subject_kind.as_str(),
+            "internal-aisc-full-gold-sold-v1" | DRAFT
+        )
         || cert.format_version != 1
         || cert.determinism_class != DeterminismClass::Exact
         || cert.seed_root != 0
@@ -239,7 +260,7 @@ fn check_inputs(dir: &Path, expected: Digest32) -> Result<(Certificate, Files), 
         ));
     }
     let parts = cert.inputs.len() - 4;
-    let names = ["activity.json", "map.fmne"]
+    let names = [source_name(&cert), "map.fmne"]
         .into_iter()
         .map(String::from)
         .chain((0..parts).map(|i| format!("post-{i:04}.fmne")))
@@ -258,7 +279,12 @@ fn check_inputs(dir: &Path, expected: Digest32) -> Result<(Certificate, Files), 
     Ok((cert, files))
 }
 
-fn replay(cert: &Certificate, files: &Files) -> Check<String> {
+struct Replay {
+    issuer: String,
+    details: String,
+}
+
+fn replay(cert: &Certificate, files: &Files) -> Check<Replay> {
     let mut d = Decoder::open_frame(&files["profile.fmne"], *b"ASCP", 1, 1)?;
     let book = ident(&mut d, 32)?;
     let issuer = d.get_str(512)?;
@@ -311,9 +337,14 @@ fn replay(cert: &Certificate, files: &Files) -> Check<String> {
     rule.put_str(tag);
     rule.put_u8(1);
     let mut map = Decoder::open_frame(&files["map.fmne"], *b"ACMP", 1, 1)?;
+    let native_period = if cert.subject_kind == DRAFT {
+        format!("FY{year:04}-P{number:02}")
+    } else {
+        month.to_owned()
+    };
     require(
         map.get_bytes(16)? == native
-            && map.get_str(7)? == month
+            && map.get_str(10)? == native_period
             && map.get_str(64)? == blake3_hash(&rule.finish()).to_hex(),
         "native book, month or declared Rule differs",
     )?;
@@ -347,12 +378,26 @@ fn replay(cert: &Certificate, files: &Files) -> Check<String> {
             date,
         )?;
     }
+    let draft = cert.subject_kind == DRAFT;
+    require(
+        !draft || (parts == 1 && !fold.dimensioned),
+        "expected one dimensionless FA draft",
+    )?;
     let mut cents = 0_i128;
     let mut accounts = String::new();
+    let row_field = if cert.subject_kind == DRAFT {
+        "draft_leg"
+    } else {
+        "activity_row"
+    };
     let mut items = BTreeMap::new();
     for row in 0..d.get_u64()? {
         let account = ident(&mut d, 64)?;
         let [debit, credit] = fold.totals.remove(account).unwrap_or_default();
+        require(
+            !draft || ((debit == 0) != (credit == 0)),
+            "expected one draft leg per account",
+        )?;
         require(
             d.get_i128()? == debit && d.get_i128()? == credit,
             "posting totals differ from activity",
@@ -387,7 +432,7 @@ fn replay(cert: &Certificate, files: &Files) -> Check<String> {
         let item = escape_json(item);
         let _ = write!(
             accounts,
-            r#"{{"account":"{account}","activity_row":{row},"item":"{item}","treatment":"{treatment}","debit_cents":"{debit}","credit_cents":"{credit}","included_cents":"{signed}"}}"#
+            r#"{{"account":"{account}","{row_field}":{row},"item":"{item}","treatment":"{treatment}","debit_cents":"{debit}","credit_cents":"{credit}","included_cents":"{signed}"}}"#
         );
     }
     d.finish()?;
@@ -416,22 +461,139 @@ fn replay(cert: &Certificate, files: &Files) -> Check<String> {
     let issuer = escape_json(issuer);
     let revision = escape_json(&cert.code_revision);
     let certificate = cert.certificate_digest;
-    let activity_hash = sha256(&files["activity.json"]);
+    let activity_hash = sha256(&files[source_name(cert)]);
+    let hash_field = if cert.subject_kind == DRAFT {
+        "draft_sha256"
+    } else {
+        "activity_sha256"
+    };
     let mapping_hash = sha256(&files["map.fmne"]);
     let lines = fold.trace;
     let basis = escape_json(basis);
     let sold_hash = sha256(&files["sold.oz"]);
-    Ok(format!(
-        r#"{{"status":"verified","kind":"aisc","integrity":"verified","arithmetic":"verified","confidentiality":"internal","issuer":"{issuer}","code_revision":"{revision}","certificate_digest":"{certificate}","book":"{book}","site":"{site}","month":"{month}","ownership":"full","basis":"{basis}","definition":"{definition}","definition_tag":"{tag}","fa_certificate":"{fa_cert}","activity_sha256":"{activity_hash}","map_sha256":"{mapping_hash}","known_at":{known_at},"metric_receipt":"{metric}","cas_root":"{root}","parts":{parts},"numerator_usd_cents":"{cents}","sold_oz":"{ounces}","sold_claim":"{sold_claim}","sold_source":"{source}","sold_locator":"{locator}","sold_sha256":"{sold_hash}","usd_per_oz_sold":"{rate}","output_digest":"{output}","accounts":[{accounts}],"lines":[{lines}],"no_claim":"Arithmetic under the supplied account treatments. No FA authentication, ledger completeness, posting or review authority."}}"#
-    ))
+    let details = format!(
+        r#""integrity":"verified","arithmetic":"verified","confidentiality":"internal","issuer":"{issuer}","code_revision":"{revision}","certificate_digest":"{certificate}","book":"{book}","site":"{site}","month":"{month}","ownership":"full","basis":"{basis}","definition":"{definition}","definition_tag":"{tag}","fa_certificate":"{fa_cert}","{hash_field}":"{activity_hash}","map_sha256":"{mapping_hash}","known_at":{known_at},"metric_receipt":"{metric}","cas_root":"{root}","parts":{parts},"numerator_usd_cents":"{cents}","sold_oz":"{ounces}","sold_claim":"{sold_claim}","sold_source":"{source}","sold_locator":"{locator}","sold_sha256":"{sold_hash}","usd_per_oz_sold":"{rate}","output_digest":"{output}","accounts":[{accounts}],"lines":[{lines}],"no_claim":"Arithmetic under the supplied account treatments. No FA authentication, ledger completeness, posting or review authority.""#
+    );
+    Ok(Replay { issuer, details })
+}
+
+fn profile_difference(expected: &[u8], observed: &[u8]) -> Option<&'static str> {
+    let mut a = Decoder::open_frame(expected, *b"ASCP", 1, 1).ok()?;
+    let mut b = Decoder::open_frame(observed, *b"ASCP", 1, 1).ok()?;
+    for field in [
+        "book",
+        "issuer",
+        "site",
+        "month",
+        "basis",
+        "feed",
+        "date",
+        "definition",
+        "definition_tag",
+    ] {
+        if a.get_str(512).ok()? != b.get_str(512).ok()? {
+            return Some(field);
+        }
+    }
+    None
+}
+
+// Compare only the authenticated closure. The regenerated certificate must
+// never choose the expected names, hashes, revision or result.
+fn compare(
+    dir: &Path,
+    cert: &Certificate,
+    files: &Files,
+    fields: &str,
+) -> Result<(), (String, u8)> {
+    let mut read = reader(dir);
+    let header = cert
+        .to_bytes()
+        .map_err(|_| format_error(&invalid("certificate encoding")))?;
+    for (name, expected) in files
+        .iter()
+        .map(|(n, b)| (n.as_str(), b))
+        .chain([("certificate.fmne", &header)])
+    {
+        let report = |error: VerifyError, suffix: &str, observed: Option<Digest32>| {
+            let hash = observed.map_or_else(|| "null".to_owned(), |h| format!(r#""{h}""#));
+            crate::format_error_fields(
+                &error,
+                &format!(
+                    r#"{fields}"stage":"comparison","first_differing_path":"{name}{suffix}","expected_sha256":"{}","observed_sha256":{hash},"reference_arithmetic":"verified","#,
+                    sha256(expected)
+                ),
+            )
+        };
+        let actual = read(name).map_err(|mut e| {
+            // Do not copy the reviewer's local paths into a portable comparison.
+            if let VerifyError::MissingOrUnreadable { path, .. } = &mut e {
+                *path = name.into();
+            }
+            report(e, "", None)
+        })?;
+        if &actual == expected {
+            continue;
+        }
+        let hash = sha256(&actual);
+        let mut suffix = String::new();
+        let reason = match name {
+            "profile.fmne" => {
+                if let Some(field) = profile_difference(expected, &actual) {
+                    suffix = format!("/{field}");
+                }
+                "cost profile differs"
+            }
+            "certificate.fmne" => {
+                if let Ok(other) = verify_certificate_bytes(&actual) {
+                    if cert.code_revision != other.code_revision {
+                        suffix = "/code_revision".into();
+                    } else if cert.inputs != other.inputs {
+                        suffix = "/inputs".into();
+                    } else if cert.output_digest != other.output_digest {
+                        suffix = "/output_digest".into();
+                    }
+                }
+                "regenerated certificate differs"
+            }
+            "sold.oz" => "sold ounce denominator differs",
+            "map.fmne" => "approved mapping or Rule binding differs",
+            n if n.starts_with("post-") => {
+                if cert
+                    .inputs
+                    .iter()
+                    .any(|i| i.locator.starts_with("post-") && i.sha256 == hash)
+                {
+                    "repeated posting batch"
+                } else {
+                    "posting detail differs"
+                }
+            }
+            _ => "FA evidence differs",
+        };
+        return Err(report(invalid(reason), &suffix, Some(hash)));
+    }
+    Ok(())
 }
 
 pub(crate) fn run(args: &[String]) -> (String, u8) {
-    let [directory, pin] = args else {
-        return format_error(&VerifyError::Usage(
-            "expected: fmine-verify aisc <dir> <certificate-digest>".into(),
-        ));
+    let (directory, pin, candidate) = match args {
+        [directory, pin] => (directory, pin, None),
+        [directory, pin, flag, other] if flag == "--compare" => (directory, pin, Some(other)),
+        _ => return format_error(&VerifyError::Usage(
+            "expected: fmine-verify aisc <dir> <certificate-digest> [--compare <regenerated-dir>]"
+                .into(),
+        )),
     };
+    let command = if candidate.is_some() {
+        "fmine-verify aisc --compare"
+    } else {
+        "fmine-verify aisc"
+    };
+    let mut fields = format!(
+        r#""kind":"aisc","command":"{command}","receipt":"{}","flags":{{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false}},"live_metal_posting":false,"#,
+        escape_json(pin)
+    );
     let loaded =
         parse_digest32_hex(pin).and_then(|digest| check_inputs(Path::new(directory), digest));
     let (cert, files) = match loaded {
@@ -445,15 +607,39 @@ pub(crate) fn run(args: &[String]) -> (String, u8) {
             };
             return crate::format_error_fields(
                 &error,
-                &format!(r#""integrity":"{integrity}","arithmetic":"not_run","#),
+                &format!(
+                    r#"{fields}"stage":"integrity","integrity":"{integrity}","arithmetic":"not_run","#
+                ),
             );
         }
     };
+    let evidence = if cert.subject_kind == DRAFT {
+        "unposted_usd_dry_run"
+    } else {
+        "retained_activity"
+    };
+    let _ = write!(fields, r#""evidence":"{evidence}","#);
     match replay(&cert, &files) {
-        Ok(json) => (json, 0),
+        Ok(Replay { issuer, details }) => {
+            let stage = if let Some(other) = candidate {
+                let context = format!(r#"{fields}"reference_issuer":"{issuer}","#);
+                if let Err(result) = compare(Path::new(other), &cert, &files, &context) {
+                    return result;
+                }
+                "comparison"
+            } else {
+                "replay"
+            };
+            (
+                format!(
+                    r#"{{"status":"verified","exit_code":0,{fields}"stage":"{stage}","first_differing_path":null,{details}}}"#
+                ),
+                0,
+            )
+        }
         Err(Invalid(reason)) => (
             format!(
-                r#"{{"status":"refused","code":"FMINE-REF-505","exit_code":8,"integrity":"input_hashes_verified","arithmetic":"refused","detail":"{reason}"}}"#
+                r#"{{"status":"refused","code":"FMINE-REF-505","exit_code":8,{fields}"stage":"replay","integrity":"input_hashes_verified","arithmetic":"refused","detail":"{reason}"}}"#
             ),
             8,
         ),

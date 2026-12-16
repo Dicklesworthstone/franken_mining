@@ -206,16 +206,6 @@ pub fn replay_certified_activity<'a>(
         ],
         &[],
     )?;
-    checked_activity(exit, response, expected)
-}
-
-// A retained response may also be replayed for internal arithmetic review.
-// Keep construction private to the bridge. Offline replay confers no FA authority.
-pub(crate) fn checked_activity<'a>(
-    exit: i64,
-    response: Vec<u8>,
-    expected: ActivityExpectation<'a>,
-) -> Result<CertifiedActivity<'a>, FaClientError> {
     let rows = certified_activity_rows(exit, &response, expected)?;
     Ok(CertifiedActivity {
         scope: expected,
@@ -224,7 +214,7 @@ pub(crate) fn checked_activity<'a>(
     })
 }
 
-fn certified_activity_rows(
+pub(crate) fn certified_activity_rows(
     exit: i64,
     response: &[u8],
     expected: ActivityExpectation<'_>,
@@ -308,6 +298,68 @@ fn certified_activity_rows(
         ));
     }
     Ok(activity)
+}
+
+/// DESIGN (bd-ucir). One pinned, unposted USD Original with one leg per
+/// account. The external SHA-256 covers both the rendering and the binary plan.
+pub(crate) fn draft_rows(
+    response: &[u8],
+    expected: ActivityExpectation<'_>,
+    date: &str,
+    key: &str,
+) -> Result<Vec<ActivityRow>, FaClientError> {
+    let envelope = plan_reply(0, response, expected.period, key)?;
+    let data = reply_data(&envelope)?;
+    let (_, certificate) = checked_post_plan_digests(data)?;
+    let mismatch = || FaClientError::Protocol("not a matching, balanced monthly USD draft");
+    let effective = format!("period:{}", expected.period);
+    if certificate != expected.certificate
+        || trunk_head(&envelope, &expected.native_book)? != expected.known_at
+        || envelope
+            .get("coordinate")
+            .and_then(|c| text(c, "effective"))
+            != Some(effective.as_str())
+        || data.get("snapshot_seq").and_then(Json::u64) != Some(expected.known_at)
+        || text(data, "effective_date") != Some(date)
+        || text(data, "class") != Some("Original")
+    {
+        return Err(mismatch());
+    }
+    let legs = data
+        .get("legs")
+        .and_then(Json::as_array)
+        .ok_or_else(mismatch)?;
+    let mut seen = BTreeSet::new();
+    let mut net = 0_i128;
+    let mut rows = Vec::new();
+    for (i, leg) in legs.iter().enumerate() {
+        let account = text(leg, "account").ok_or_else(mismatch)?;
+        let cents = usd_cents(leg, "amount")?;
+        if cents <= 0
+            || account.is_empty()
+            || !seen.insert(account)
+            || leg.get("ordinal").and_then(Json::u64) != Some(i as u64)
+            || !matches!(leg.get("dimensions").and_then(Json::as_array), Some([]))
+        {
+            return Err(mismatch());
+        }
+        let (debit, credit) = match text(leg, "side") {
+            Some("debit") => (cents, 0),
+            Some("credit") => (0, cents),
+            _ => return Err(mismatch()),
+        };
+        net = net.checked_add(debit - credit).ok_or_else(mismatch)?;
+        rows.push(ActivityRow {
+            account: account.to_owned(),
+            account_type: "unposted".into(),
+            debit_usd_cents: debit,
+            credit_usd_cents: credit,
+        });
+    }
+    if rows.is_empty() || net != 0 {
+        return Err(mismatch());
+    }
+    Ok(rows)
 }
 
 fn usd_cents(row: &Json, field: &str) -> Result<i128, FaClientError> {

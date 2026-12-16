@@ -1,35 +1,31 @@
-//! Synthetic March close for offline replay. The trial balance is invented.
+//! Synthetic March trial balance (invented) or pinned January FA draft for offline replay.
 //! Determinism: Exact
 
-use fmine_claim::{Claim, Confidentiality, Representation, SpatialSupport};
-use fmine_core::{Digest32, anchor::SourceAnchor, sha256};
-use fmine_evidence::{EpistemicStatus, EvidenceClass, KnowledgeState, KuKind};
+pub use fmine_fa_bridge::aisc_january as january;
+
+use fmine_claim::Confidentiality;
+use fmine_core::{Digest32, sha256};
 use fmine_fa_bridge::{
     BookRow, FoldGranularity, FoldSlotRequest, LedgerOfRecord, PostingSide, SourceLine,
     SourceMovement,
     client::ActivityExpectation,
     cost_activity::{AccountCostMap, AccountCostTreatment, audit::AiscReview},
 };
-use fmine_metrics::{
-    definitions::{
-        bundled_registry,
-        claims::{self, CostInput, CostValue, Scope},
-    },
-    guidance::{Ownership, Period},
-};
-use fmine_units::ExactQty;
 
 #[cfg(not(test))]
 fn main() -> Result<(), String> {
     let args: Vec<_> = std::env::args().skip(1).collect();
-    let [directory, revision] = args.as_slice() else {
-        return Err("expected a new directory and a code revision".into());
-    };
-    let pin = review_with(
-        "BOOK",
-        |_| {},
-        |review| review.export_to(revision, std::path::Path::new(directory)),
-    )
+    let pin = match args.as_slice() {
+        [directory, revision] => review_with(
+            "BOOK",
+            |_| {},
+            |review| review.export_to(revision, std::path::Path::new(directory)),
+        ),
+        [directory, revision, flag] if flag == "--draft" => january::review(|review| {
+            review.export_calendar_draft_to(revision, std::path::Path::new(directory))
+        }),
+        _ => return Err("expected a new directory and a code revision [--draft]".into()),
+    }
     .map_err(|e| e.what)?;
     println!("{pin}");
     Ok(())
@@ -42,59 +38,7 @@ pub fn review_with<T>(
     change: impl FnOnce(&mut [SourceMovement]),
     run: impl FnOnce(AiscReview<'_>) -> T,
 ) -> T {
-    let definition = "aisc@wgc-2018";
-    let registry = bundled_registry().expect("bundled gold definitions");
-    let input = |value| {
-        let x = CostInput {
-            scope: Scope {
-                issuer: "synthetic".into(),
-                subject: "SITE".into(),
-                ownership: Ownership::Full,
-                period: Period {
-                    year: 2026,
-                    first_month: 3,
-                    last_month: 3,
-                },
-                basis: "USD accrual".into(),
-            },
-            value,
-        };
-        let tag = x.canonical_tag();
-        let add = x.additivity();
-        let anchor = match x.value {
-            CostValue::SoldOunces(_) => {
-                SourceAnchor::new("sold.oz", sha256(b"100").0, "whole gold ounces sold")
-            }
-            _ => SourceAnchor::new(
-                "rule",
-                sha256(definition.as_bytes()).0,
-                "approved definition",
-            ),
-        };
-        Claim::new(
-            claims::INPUT_METRIC,
-            x,
-            &tag,
-            Representation::Deterministic,
-            SpatialSupport::PeriodAggregate,
-            add,
-            EvidenceClass::Assumed,
-            EpistemicStatus::KnownUnknown(KuKind::Parametric),
-            KnowledgeState::Known,
-            Confidentiality::internal(),
-            vec![],
-            vec![],
-            vec![anchor],
-        )
-    };
-    let claims = [
-        input(CostValue::Rule {
-            definition: definition.into(),
-            definition_tag: claims::definition_tag(&registry, definition).expect("gold AISC"),
-            complete: true,
-        }),
-        input(CostValue::SoldOunces(ExactQty::from_integer(100))),
-    ];
+    let claims = january::assumptions("SITE", 2026, 3, 100);
     let book = BookRow {
         book_id: book_id.into(),
         site: "SITE".into(),

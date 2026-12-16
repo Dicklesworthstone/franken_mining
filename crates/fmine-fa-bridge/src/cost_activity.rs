@@ -14,7 +14,7 @@ use fmine_metrics::definitions::claims::{self, CostInput, CostReceipt, CostValue
 use fmine_registry::metrics::MetricRegistry;
 use fmine_units::{Currency, Money};
 
-use crate::client::{ActivityRow, CertifiedActivity};
+use crate::client::{ActivityExpectation, ActivityRow, CertifiedActivity};
 use crate::merkle_fold::PostingSide;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -145,7 +145,50 @@ pub fn evaluate_certified_activity<'a>(
     inputs: &[Claim<CostInput>],
     activity_confidentiality: &Confidentiality,
 ) -> Result<CertifiedCostReceipt<'a>, Refusal> {
-    let actual = activity.scope();
+    let evaluated = evaluate_rows(
+        registry,
+        CostRows {
+            scope: activity.scope(),
+            rows: activity.rows(),
+            response: activity.response_bytes(),
+            draft: false,
+        },
+        mapping,
+        approved_mapping_sha256,
+        inputs,
+        activity_confidentiality,
+    )?;
+    Ok(CertifiedCostReceipt {
+        cost: evaluated.cost,
+        activity,
+        accounts: evaluated.accounts,
+        approved_mapping_bytes: evaluated.approved_mapping_bytes,
+    })
+}
+
+// A dry run can share exact account mapping, but can never become CertifiedActivity.
+struct CostRows<'a> {
+    scope: ActivityExpectation<'a>,
+    rows: &'a [ActivityRow],
+    response: &'a [u8],
+    draft: bool,
+}
+
+struct EvaluatedRows<'a> {
+    cost: CostReceipt,
+    accounts: Vec<AccountCostDecision<'a>>,
+    approved_mapping_bytes: Vec<u8>,
+}
+
+fn evaluate_rows<'a>(
+    registry: &MetricRegistry,
+    source: CostRows<'a>,
+    mapping: &AccountCostMap<'a>,
+    approved_mapping_sha256: Digest32,
+    inputs: &[Claim<CostInput>],
+    activity_confidentiality: &Confidentiality,
+) -> Result<EvaluatedRows<'a>, Refusal> {
+    let actual = source.scope;
     if actual.native_book != mapping.native_book || actual.period != mapping.fiscal_period {
         return Err(refuse(
             RefusalCode::BasisMismatch105,
@@ -164,7 +207,7 @@ pub fn evaluate_certified_activity<'a>(
     }) {
         return Err(refuse(
             RefusalCode::BasisMismatch105,
-            "certified activity supplies the entire cost population",
+            "the FA record supplies the entire cost population",
         ));
     }
     let Some((rule, definition)) = inputs.iter().find_map(|input| {
@@ -201,10 +244,15 @@ pub fn evaluate_certified_activity<'a>(
         }
     }
 
-    let activity_sha256 = sha256(activity.response_bytes());
-    let activity_uri = format!("fa:activity:{}", actual.certificate);
+    let activity_sha256 = sha256(source.response);
+    let (kind, field) = if source.draft {
+        ("dry-run", "legs")
+    } else {
+        ("activity", "rows")
+    };
+    let activity_uri = format!("fa:{kind}:{}", actual.certificate);
     let mapping_uri = format!("fmine:cost-account-map:{approved_mapping_sha256}");
-    let mut accounts = Vec::with_capacity(activity.rows().len());
+    let mut accounts = Vec::with_capacity(source.rows.len());
     let mut amounts: BTreeMap<&str, (i128, Vec<SourceAnchor>)> = BTreeMap::new();
     let overflow = || {
         refuse(
@@ -212,7 +260,7 @@ pub fn evaluate_certified_activity<'a>(
             "mapped USD exceeds exact Money",
         )
     };
-    for (index, row) in activity.rows().iter().enumerate() {
+    for (index, row) in source.rows.iter().enumerate() {
         let &treatment = mapping.rules.get(row.account.as_str()).ok_or_else(|| {
             refuse(
                 RefusalCode::BasisMismatch105,
@@ -237,7 +285,7 @@ pub fn evaluate_certified_activity<'a>(
         anchors.push(SourceAnchor::new(
             &activity_uri,
             activity_sha256.0,
-            format!("/data/rows/{index} account {}", row.account),
+            format!("/data/{field}/{index} account {}", row.account),
         ));
     }
 
@@ -277,9 +325,8 @@ pub fn evaluate_certified_activity<'a>(
             anchors,
         ));
     }
-    Ok(CertifiedCostReceipt {
+    Ok(EvaluatedRows {
         cost: claims::evaluate(registry, &admitted)?,
-        activity,
         accounts,
         approved_mapping_bytes,
     })

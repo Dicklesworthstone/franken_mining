@@ -28,7 +28,7 @@ fmine-cli = { path = "../fmine-cli" }
 fmine-crs = { path = "../fmine-crs" }
 fmine-drill = { path = "../fmine-drill" }
 fmine-explore = { path = "../fmine-explore" }
-fmine-fa-bridge = { path = "../fmine-fa-bridge" }
+fmine-fa-bridge = { path = "../fmine-fa-bridge", features = ["synthetic-aisc"] }
 fmine-flow = { path = "../fmine-flow" }
 fmine-gen = { path = "../fmine-gen" }
 fmine-geom = { path = "../fmine-geom" }

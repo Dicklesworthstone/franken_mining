@@ -18,7 +18,7 @@ fn packet(book_id: &str, change: impl FnOnce(&mut [SourceMovement])) -> AiscPack
     })
 }
 
-fn run(packet: &AiscPacket, pin: Digest32, case: &str, exit: i32) -> String {
+fn written(packet: &AiscPacket, case: &str) -> TempDir {
     let tmp = TempDir::new(case);
     for (name, bytes) in &packet.files {
         std::fs::write(tmp.path().join(name), bytes).unwrap();
@@ -28,9 +28,190 @@ fn run(packet: &AiscPacket, pin: Digest32, case: &str, exit: i32) -> String {
         packet.certificate.to_bytes().unwrap(),
     )
     .unwrap();
+    tmp
+}
+
+fn run(packet: &AiscPacket, pin: Digest32, case: &str, exit: i32) -> String {
+    let tmp = written(packet, case);
     let (actual, json) = run_bin(&["aisc", tmp.path().to_str().unwrap(), &pin.to_hex()]);
     assert_eq!(actual, exit, "{json}");
     json
+}
+
+fn compare(
+    reference: &std::path::Path,
+    pin: Digest32,
+    other: &std::path::Path,
+    exit: i32,
+) -> String {
+    let (actual, json) = run_bin(&[
+        "aisc",
+        reference.to_str().unwrap(),
+        &pin.to_hex(),
+        "--compare",
+        other.to_str().unwrap(),
+    ]);
+    assert_eq!(actual, exit, "{json}");
+    assert_eq!(json.lines().count(), 1);
+    for field in [
+        &format!(r#""receipt":"{pin}""#),
+        &format!(r#""exit_code":{exit}"#),
+        r#""command":"fmine-verify aisc --compare""#,
+        r#""stage":"comparison""#,
+        r#""execution_authorized":false"#,
+        r#""live_metal_posting":false"#,
+    ] {
+        assert!(json.contains(field), "{field} absent in {json}");
+    }
+    println!("\n{json}");
+    json
+}
+
+#[test]
+fn pinned_january_draft_replays_twice_and_matches_the_synthetic_close() {
+    let tmp = TempDir::new("aisc-january");
+    let a = tmp.path().join("reference");
+    let b = tmp.path().join("regenerated");
+    let export = |path: &std::path::Path| {
+        demo::january::review(|draft| {
+            draft
+                .export_calendar_draft_to("test-revision", path)
+                .unwrap()
+        })
+    };
+    let pin = export(&a);
+    assert_eq!(pin, export(&b));
+    let replay = |dir: &std::path::Path| {
+        let (exit, json) = run_bin(&["aisc", dir.to_str().unwrap(), &pin.to_hex()]);
+        assert_eq!(exit, 0, "{json}");
+        println!("\n{json}");
+        json
+    };
+    let replayed = replay(&a);
+    assert_eq!(replayed, replay(&b));
+    let compared = compare(&a, pin, &b, 0);
+    assert_eq!(compared, compare(&a, pin, &b, 0));
+    for json in [replayed, compared] {
+        for field in [
+            r#""first_differing_path":null"#,
+            r#""issuer":"synthetic""#,
+            r#""evidence":"unposted_usd_dry_run""#,
+            r#""live_metal_posting":false"#,
+            r#""month":"2027-01""#,
+            r#""parts":1"#,
+            r#""sold_oz":"10000""#,
+            r#""numerator_usd_cents":"1325000000""#,
+            r#""included_cents":"-85000000""#,
+            r#""usd_per_oz_sold":"1325/1""#,
+        ] {
+            assert!(json.contains(field), "{field} absent in {json}");
+        }
+        assert_eq!(json.matches(r#""mmr_root""#).count(), 11);
+        assert_eq!(json.matches(r#""draft_leg""#).count(), 11);
+        assert!(!json.contains("activity_row"));
+        assert_eq!(json.matches(r#""treatment":"excluded""#).count(), 2);
+    }
+}
+
+#[test]
+fn regenerated_batches_cannot_replace_the_trusted_month() {
+    let base = packet("BOOK", |_| {});
+    let pin = base.certificate.certificate_digest;
+    let reference = written(&base, "aisc-reference");
+    let check = |candidate: AiscPacket, case: &str, path: &str, detail: &str, exit| {
+        let other = written(&candidate, case);
+        let json = compare(reference.path(), pin, other.path(), exit);
+        assert!(json.contains(r#""reference_issuer":"synthetic""#));
+        assert!(json.contains(if exit == 5 {
+            "FMINE-REF-506"
+        } else {
+            "FMINE-REF-505"
+        }));
+        assert!(
+            json.contains(&format!(r#""first_differing_path":"{path}""#)),
+            "{json}"
+        );
+        assert!(json.contains(detail), "{json}");
+        let file = path.split('/').next().unwrap();
+        let digest = |dir: &TempDir| sha256(&std::fs::read(dir.path().join(file)).unwrap());
+        assert!(json.contains(&format!(r#""expected_sha256":"{}""#, digest(&reference))));
+        if exit == 5 {
+            assert!(json.contains(r#""observed_sha256":null"#));
+        } else {
+            assert!(json.contains(&format!(r#""observed_sha256":"{}""#, digest(&other))));
+        }
+    };
+    let part = "post-0001.fmne";
+    let swapped = packet("BOOK", |m| m[64].movement_id = "z00".into());
+    // The replacement independently reconciles to the same cents and ounces.
+    let ok = run(
+        &swapped,
+        swapped.certificate.certificate_digest,
+        "aisc-other",
+        0,
+    );
+    assert!(ok.contains(r#""usd_per_oz_sold":"150001/10000""#));
+    check(swapped, "aisc-swapped", part, "posting detail differs", 8);
+    let mut repeat = packet("BOOK", |_| {});
+    repeat
+        .files
+        .insert(part.into(), base.files["post-0000.fmne"].clone());
+    check(repeat, "aisc-duplicate", part, "repeated posting batch", 8);
+    let mut omit = packet("BOOK", |_| {});
+    omit.files.remove(part);
+    check(omit, "aisc-missing", part, "FMINE-REF-506", 5);
+    let mut denominator = packet("BOOK", |_| {});
+    denominator.files.insert("sold.oz".into(), b"101".to_vec());
+    check(
+        denominator,
+        "aisc-denominator",
+        "sold.oz",
+        "sold ounce denominator differs",
+        8,
+    );
+    for (old, new, path) in [
+        ("USD accrual", "USD payable", "profile.fmne/basis"),
+        ("aisc@wgc-2018", "aisc@wgc-2013", "profile.fmne/definition"),
+    ] {
+        let mut edited = packet("BOOK", |_| {});
+        let profile = edited.files.get_mut("profile.fmne").unwrap();
+        let offset = profile
+            .windows(old.len())
+            .position(|b| b == old.as_bytes())
+            .unwrap();
+        profile[offset..offset + old.len()].copy_from_slice(new.as_bytes());
+        let end = profile.len() - 4;
+        let crc = fmine_core::crc32c(&profile[..end]);
+        profile[end..].copy_from_slice(&crc.to_le_bytes());
+        check(edited, old, path, "cost profile differs", 8);
+    }
+    let revised = review_with("BOOK", |_| {}, |r| r.export("other-revision").unwrap());
+    check(
+        revised,
+        "aisc-other-rev",
+        "certificate.fmne/code_revision",
+        "regenerated certificate differs",
+        8,
+    );
+    let mut changed = packet("BOOK", |_| {});
+    let c = &base.certificate;
+    changed.certificate = Certificate::build(
+        &c.subject_kind,
+        &c.code_revision,
+        c.determinism_class,
+        0,
+        c.inputs.clone(),
+        sha256(b"wrong rate"),
+        None,
+    )
+    .unwrap();
+    check(
+        changed,
+        "aisc-other-output",
+        "certificate.fmne/output_digest",
+        "regenerated certificate differs",
+        8,
+    );
 }
 
 #[test]

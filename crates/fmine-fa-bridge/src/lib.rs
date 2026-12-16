@@ -2,6 +2,9 @@
 //!
 //! Determinism: Exact
 
+#[cfg(feature = "synthetic-aisc")]
+#[path = "../tests/aisc_january/mod.rs"]
+pub mod aisc_january;
 pub mod automaton;
 pub mod client;
 pub mod cost_activity;

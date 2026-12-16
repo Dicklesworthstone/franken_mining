@@ -24,6 +24,14 @@ Std-only offline auditor verifier (`BD-140`, `GOAL-024`, plan §33.6). Verifies 
     the custodian separately. The directory contains `certificate.fmne` (FMT-CERT-1),
     `post-NNNN.fmne` (FMT-POST-1, zero-based contiguous parts), `activity.json`,
     `map.fmne` (ACMP), `profile.fmne` (ASCP) and `sold.oz`. The total limit is 64 MiB.
+  - DESIGN (bd-ucir). The calendar draft subject uses `draft.json` in place of
+    `activity.json`. Its FA period `FYyyyy-Pmm` maps to calendar `yyyy-mm`. The
+    `unposted_usd_dry_run` label and `draft_leg` indices distinguish its evidence.
+    Optional `--compare <regenerated-directory>` replays the trusted reference first,
+    then compares the referenced files in name order and finally the certificate,
+    including the revision. A second directory has its own 64 MiB limit. Unreferenced
+    files in either directory are outside the comparison. A difference reports the
+    first path and both file hashes when available. Equality grants no posting authority.
   - `cert <file> [--inputs-dir <dir>]`: an `FMT-CERT-1` binary frame and optional directory containing the certificate's input closure;
   - `cas <cas-dir> <root-sha256-hex>`: a local `FMT-CAS-1` store directory and expected 64-hex-character Merkle root;
   - `synccert <file>`: an `FMNE` + `SCER` `SyncCert` frame;

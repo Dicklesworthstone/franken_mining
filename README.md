@@ -126,6 +126,24 @@ zero to AISC. Dividing $1,500.01 by 100 ounces sold gives exactly $15.0001 per o
 (`150001/10000`). Follow `accounts` to `lines` by account code and inspect the movement,
 ledger batch and Merkle root. The `sold_source` and `sold_locator` fields identify the denominator.
 
+**DESIGN.** To check a regenerated close, keep the first digest and compare two exports.
+This January example reads a [pinned FA dry run](fixtures/fmine-fa-bridge/aisc_jan_2027.json.capture.toml)
+from a synthetic USD book. You can run both exports offline.
+
+```sh
+review="$(mktemp -d)"
+revision="$(git rev-parse HEAD)"
+pin=$(cargo run --quiet -p fmine-verify --example aisc_review -- "$review/first" "$revision" --draft)
+cargo run --quiet -p fmine-verify --example aisc_review -- "$review/second" "$revision" --draft
+cargo run --quiet -p fmine-verify -- aisc "$review/first" "$pin" --compare "$review/second"
+```
+
+**INFERENCE (synthetic [January close](crates/fmine-fa-bridge/tests/synthetic_close_and_aisc.rs)).**
+Start with $16 million of debits. Exclude $1.9 million of non-sustaining costs and subtract
+the $850,000 by-product credit. The remaining $13.25 million divided by 10,000 ounces sold
+gives $1,325 per ounce. The ounces are a separate assumption. No metal or money was posted.
+The verifier reports `first_differing_path` even if a change leaves that rate intact.
+
 **DESIGN.** The recipient needs only `fmine-verify`, the directory and the trusted digest.
 Keep all three and the detailed output internal. A successful replay checks the supplied
 evidence and arithmetic. It does not authenticate the issuer, prove the book complete or

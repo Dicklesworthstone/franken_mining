@@ -16,8 +16,9 @@ use fmine_metrics::definitions::{
 use fmine_metrics::guidance::Ownership;
 use fmine_object::merkle::fanout16_root;
 
-use super::{AccountCostMap, AccountCostTreatment, evaluate_certified_activity};
-use crate::client::{ActivityExpectation, checked_activity};
+use super::{AccountCostMap, AccountCostTreatment, CostRows, evaluate_rows};
+use crate::client::{ActivityExpectation, certified_activity_rows, draft_rows};
+use crate::merkle_fold::build_idempotency_key;
 use crate::{
     BookRow, FoldSlotRequest, LedgerOfRecord, SourceMovement, encode_fmt_post_1, fold_slot,
 };
@@ -51,8 +52,21 @@ impl AiscReview<'_> {
     /// Write a fresh internal review directory. Publish the certificate last so
     /// interrupted exports cannot be mistaken for a complete review.
     pub fn export_to(&self, revision: &str, directory: &Path) -> Result<Digest32, Refusal> {
+        Self::write(self.export(revision)?, directory)
+    }
+
+    /// Explicit calendar-year convention: FA FYyyyy-Pmm covers calendar yyyy-mm.
+    /// Accept only an unposted, independently pinned Original plan.
+    pub fn export_calendar_draft_to(
+        &self,
+        revision: &str,
+        directory: &Path,
+    ) -> Result<Digest32, Refusal> {
+        Self::write(self.export_calendar_draft(revision)?, directory)
+    }
+
+    fn write(packet: AiscPacket, directory: &Path) -> Result<Digest32, Refusal> {
         use std::io::Write as _;
-        let packet = self.export(revision)?;
         let write_error = |e: std::io::Error| {
             Refusal::new(
                 RefusalCode::InputMissingOrUnreadable506,
@@ -85,6 +99,15 @@ impl AiscReview<'_> {
     /// Replay the retained trial balance and export only a closed population. The
     /// native reply remains evidence supplied by the caller, never a new FA attestation.
     pub fn export(&self, revision: &str) -> Result<AiscPacket, Refusal> {
+        self.packet(revision, false)
+    }
+
+    /// Same declared calendar and draft restrictions as `export_calendar_draft_to`.
+    pub fn export_calendar_draft(&self, revision: &str) -> Result<AiscPacket, Refusal> {
+        self.packet(revision, true)
+    }
+
+    fn packet(&self, revision: &str, draft: bool) -> Result<AiscPacket, Refusal> {
         let internal = Confidentiality::internal();
         if let Some(code) = self.classification.refusal_over(&internal) {
             return Err(Refusal::new(code, "AISC bundle exceeds Internal scope"));
@@ -99,22 +122,46 @@ impl AiscReview<'_> {
                 "FA reply changed",
             ));
         }
-        let activity = checked_activity(0, self.reply.to_vec(), self.expected)
-            .map_err(|_| mismatch("FA activity differs from the selected native coordinate"))?;
+        let slot = self.slot;
+        let rows = if draft {
+            let key = build_idempotency_key(
+                &slot.book_id,
+                &slot.slot_kind,
+                &slot.site_id,
+                &slot.family_or_step,
+                &slot.period,
+                slot.generation,
+            )?;
+            draft_rows(self.reply, self.expected, &slot.effective_date, &key)
+        } else {
+            certified_activity_rows(0, self.reply, self.expected)
+        }
+        .map_err(|_| {
+            mismatch("FA record differs from the selected native coordinate or profile")
+        })?;
         let registry = bundled_registry().map_err(|_| mismatch("missing metric registry"))?;
-        let receipt = evaluate_certified_activity(
+        let receipt = evaluate_rows(
             &registry,
-            &activity,
+            CostRows {
+                scope: self.expected,
+                rows: &rows,
+                response: self.reply,
+                draft,
+            },
             self.map,
             self.approved_map_sha256,
             self.claims,
             &internal,
         )?;
-        let result = receipt.cost().summary();
+        let result = receipt.cost.summary();
         let scope = &result.scope;
         let period = scope.period;
         let month = format!("{:04}-{:02}", period.year, period.first_month);
-        let slot = self.slot;
+        let native_period = if draft {
+            format!("FY{:04}-P{:02}", period.year, period.first_month)
+        } else {
+            month.clone()
+        };
         let native = self.expected;
         if self.book.ledger_of_record != LedgerOfRecord::Fa
             || self.book.book_id != slot.book_id
@@ -130,7 +177,7 @@ impl AiscReview<'_> {
             || slot.unit_decimals.get("USD") != Some(&2)
             || native.native_book == [0; 16]
             || native.certificate == Digest32([0; 32])
-            || native.period != month
+            || native.period != native_period
             || result.definition != "aisc@wgc-2018"
             || !result.declared_complete
             || result.unit != CostUnit::GoldOunceSold
@@ -165,6 +212,15 @@ impl AiscReview<'_> {
             ));
         }
         let folded = fold_slot(slot, self.movements)?;
+        if draft
+            && (folded.batches.len() != 1
+                || folded
+                    .total_folded_by_leg
+                    .keys()
+                    .any(|k| !k.dimensions.is_empty()))
+        {
+            return Err(mismatch("one dimensionless batch per FA draft is required"));
+        }
         let mut totals = BTreeMap::<&str, [i128; 2]>::new();
         for (leg, amount) in &folded.total_folded_by_leg {
             let value = &mut totals.entry(&leg.account).or_default()[usize::from(leg.side.tag())];
@@ -193,12 +249,12 @@ impl AiscReview<'_> {
         profile.put_fixed(&native.native_book);
         profile.put_u64(native.known_at);
         profile.put_fixed(native.certificate.as_bytes());
-        profile.put_str(receipt.cost().digest());
+        profile.put_str(receipt.cost.digest());
         profile.put_str(&sold.claim_id.to_string());
         profile.put_str(&source.artifact_path);
         profile.put_str(&source.locator);
-        profile.put_u64(receipt.accounts().len() as u64);
-        for decision in receipt.accounts() {
+        profile.put_u64(receipt.accounts.len() as u64);
+        for decision in &receipt.accounts {
             let row = decision.row;
             if row.account.len() > 64
                 || !row
@@ -239,8 +295,11 @@ impl AiscReview<'_> {
             return Err(mismatch("unmatched account or no admitted cost line"));
         }
         let mut files = BTreeMap::from([
-            ("activity.json".to_string(), self.reply.to_vec()),
-            ("map.fmne".into(), receipt.approved_mapping_bytes().to_vec()),
+            (
+                if draft { "draft.json" } else { "activity.json" }.to_string(),
+                self.reply.to_vec(),
+            ),
+            ("map.fmne".into(), receipt.approved_mapping_bytes),
             ("profile.fmne".into(), profile.finish()),
             ("sold.oz".into(), quantity),
         ]);
@@ -259,7 +318,11 @@ impl AiscReview<'_> {
             rate.den()
         );
         let certificate = Certificate::build(
-            "internal-aisc-full-gold-sold-v1",
+            if draft {
+                "internal-aisc-calendar-draft-v1"
+            } else {
+                "internal-aisc-full-gold-sold-v1"
+            },
             revision,
             DeterminismClass::Exact,
             0,
