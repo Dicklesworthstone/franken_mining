@@ -27,6 +27,7 @@ pub(crate) mod comparison;
 mod correction;
 mod cusum;
 mod diagnostics;
+pub(crate) mod gold;
 mod investigation;
 pub mod live;
 pub mod plant;
@@ -132,6 +133,10 @@ struct Replay {
     /// Optional scope interpretation is demanded only by new source-derived plant outcome operations.
     plant_outcome_scopes: BTreeMap<ObjectId, Result<plant::outcome::TargetScope, Refusal>>,
     plant_outcome_admissions: BTreeMap<(ObjectId, u64), plant::outcome::Admission>,
+    gold_targets: BTreeMap<ObjectId, gold::Target>,
+    gold_admissions: BTreeMap<(ObjectId, u64), gold::Admission>,
+    /// First bound checkpoint per consumed original observation, independent of later revisions.
+    gold_exposure: BTreeMap<ObjectId, gold::Exposure>,
     /// Prefix-verified raw/correction/corrected lineage, retained independently of later outcomes.
     correction_admissions: BTreeMap<ObjectId, correction::registration::Admission>,
     /// Source-bound technical-report assumptions; supplied outcomes cannot bypass their resolution rule.
@@ -484,15 +489,18 @@ impl Replay {
     }
 
     fn outcome_at(&mut self, row: Row<'_>, observed_ns: Option<i64>) -> Result<(), Refusal> {
-        if self
-            .assumption_admissions
-            .contains_key(&self.forecast_id(row.string("forecast")?)?)
-        {
+        let id = self.forecast_id(row.string("forecast")?)?;
+        if self.gold_targets.contains_key(&id) {
+            return Err(invalid(
+                "a quarterly gold forecast requires [[gold_outcome]] and its source pack",
+            ));
+        }
+        if self.assumption_admissions.contains_key(&id) {
             return Err(invalid(
                 "a report assumption requires forecast journal resolve-assumption; caller-supplied outcomes cannot replace its frozen source selector",
             ));
         }
-        if self.public_bound(self.forecast_id(row.string("forecast")?)?)? {
+        if self.public_bound(id)? {
             return Err(invalid(
                 "this forecast has a frozen public target; use forecast journal resolve or restate, not caller-supplied outcomes",
             ));
@@ -540,7 +548,7 @@ impl Replay {
             }
         };
         self.ledger.append_outcome(
-            self.forecast_id(row.string("forecast")?)?,
+            id,
             row.time("available_at")?,
             row.assigned_time("recorded_at", observed_ns)?,
             value,
@@ -571,6 +579,11 @@ impl Replay {
                     report.digest
                 ),
             ));
+        }
+        if expected.is_some()
+            && let Some(monitor) = &report.coverage_monitor
+        {
+            gold::record_exposure(self, monitor, report.digest);
         }
         self.checkpoints.push(Checkpoint {
             cohort: cohort.to_string(),
@@ -664,11 +677,10 @@ impl Replay {
                     .per_member
                     .iter()
                     .any(|member| member.selected_event.is_some_and(|(seq, _)| {
-                        self.source_admissions
-                            .contains_key(&(member.forecast_id, seq))
-                            || self
-                                .plant_outcome_admissions
-                                .contains_key(&(member.forecast_id, seq))
+                        let event = (member.forecast_id, seq);
+                        self.source_admissions.contains_key(&event)
+                            || self.plant_outcome_admissions.contains_key(&event)
+                            || self.gold_admissions.contains_key(&event)
                     }))
                 {
                     "per_member_admission_evidence"
@@ -793,6 +805,11 @@ impl Replay {
                         self.plant_outcome_admissions
                             .get(&(member.forecast_id, seq))
                             .map(|admission| admission.json().to_string())
+                    })
+                    .or_else(|| {
+                        self.gold_admissions
+                            .get(&(member.forecast_id, seq))
+                            .map(gold::Admission::json)
                     })
             })
             .unwrap_or_else(|| "null".to_string());

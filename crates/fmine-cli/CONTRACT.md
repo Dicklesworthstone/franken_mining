@@ -210,6 +210,39 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   result. Unsupported bases, unmatched streams, missing stock and nonpositive denominators
   refuse the worksheet. This supplies no fitted interval, calibration, attestation or close.
 
+- DESIGN (bd-1k70.2, §10.4 / §20.4). The live journal can score a quarterly F2 interval
+  directly from that worksheet. Use the existing `forecast journal register`, `freeze` and
+  `outcome` commands with `--journal`, the current `--head`, `--request` and `--trust-host-clock`.
+  Each request contains exactly one table. Registration and freeze must precede the first
+  instant of the relevant UTC calendar quarters, including clock uncertainty.
+  1. `[[gold_forecast]]` takes quoted `id`, `model_key`, `author_role`, `site`, `stream`,
+     `quarter` (YYYYQn), `lo`, `hi` and `nominal`. Use ratios, with 1 denoting 100%.
+     Registration retains the registry bytes. The forecast identity binds the registry SHA-256,
+     open-pit F2 metal Au v1 convention, project basis, site, stream and quarter.
+  2. `[[cohort]]` takes the usual name, members, alpha and coverage monitor fields. Set
+     `resolution_rule = "gold-pack-f2/v1"`, `eligible_sources = "gold-pack"` and
+     `monitor_support = "<site> / <stream> / project_100_pct / F2_metal_au@v1"`.
+     List consecutive quarters in `monitor_order` and supply `monitor_alarm_alpha` and
+     `monitor_conditional_null`. Each member belongs to one such cohort. Nominal coverage
+     must equal 1 − alpha. The conditional assumption remains unverified.
+  3. `[[gold_outcome]]` takes quoted `forecast`, `cohort`, `input` (pack path), `available_at`
+     and `vintage`. A correction needs a new vintage and integer `supersedes` event sequence.
+     Availability must follow the target quarter, cover the entire worksheet and precede
+     or equal the earliest possible writer time. Stock must join across adjacent admissions,
+     including retained revisions. Scoring uses the binary64 projection of exact mill feed
+     over stock-adjusted delivery. A printed mismatch remains visible. The original alarm
+     continues to use the first publication after a restatement.
+  Operation v20 retains hex-encoded evidence within 64 KiB per operation. Replay reads no
+  mutable registry or worksheet. Source declarations, availability and host clocks remain
+  unverified. The invented historical example in `xtask/tests/forecast_investigations.rs`
+  uses a synthetic clock. A current live writer refuses to backdate that exercise.
+  DESIGN (bd-1k70.3). Journal inspection groups the consumed original observations of
+  digest-bound assessments by site and quarter. Reassessments and overlapping streams
+  share the same site-quarter denominator. Each coverage monitor contributes at most
+  one first crossing. The logged rate counts explicit \`false_alarm_logged\` decisions
+  and reports pending reviews separately. The rate is unavailable without exposure.
+  It does not estimate a true false-alarm probability or verify reviewer identity.
+
 - DESIGN (BD-162, plan §20.9). `recon run --input <worksheet.toml>` supports `fmine.matched-cohorts.v1`
   screening and `fmine.recon-posterior.v1` Touchstone WLS, gross-error, F-factor (`G-TOUCH-4`), hierarchical
   bias, identifiability (`G-TOUCH-2`), and Measurement VOI runs. Only posterior runs emit a replay-stable

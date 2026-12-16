@@ -4,7 +4,7 @@
 //! reconciliation and certificate sealing.
 
 pub mod hindcast;
-mod pack;
+pub(crate) mod pack;
 pub mod posterior;
 
 use std::collections::BTreeSet;
@@ -83,7 +83,7 @@ fn quantity(fields: &[TomlField], key: &str) -> Result<ExactQty, Refusal> {
     }
 }
 
-fn fraction(q: ExactQty) -> String {
+pub(crate) fn fraction(q: ExactQty) -> String {
     format!("{}/{}", q.num(), q.den())
 }
 

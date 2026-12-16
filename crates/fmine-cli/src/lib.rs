@@ -4001,6 +4001,8 @@ fn execute_command_with_counts(
             payload.push_str(forecast::DISTRIBUTIONS_JSON);
             payload.push_str(",\"forecast_coverage_monitor\":");
             payload.push_str(forecast::COVERAGE_MONITOR_JSON);
+            payload.push_str(",\"forecast_gold\":");
+            payload.push_str(forecast::gold::ROBOT_DOCS_JSON);
             payload.push_str(",\"forecast_spatial_monitor\":");
             payload.push_str(spatial::ROBOT_DOCS_JSON);
             payload.push_str(",\"drill_desurvey\":");

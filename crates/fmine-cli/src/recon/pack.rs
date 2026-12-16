@@ -7,13 +7,13 @@ use fmine_flow::ffactors::{
     ExactPosteriorTriplet, FFactorDefinition, FFactorFamily, decompose_f3, format_exact_pct_4dp,
     parse_ffactor_registry,
 };
-use fmine_flow::r0_parity::{SitePackRow, run_r0_site_parity};
+use fmine_flow::r0_parity::{R0ParityReport, SitePackRow, run_r0_site_parity};
 use fmine_registry::toml_subset::TomlRow;
 
 use super::{
-    Digest32, Envelope, ExactQty, Path, Refusal, RefusalCode, SourceAnchor, TomlDoc, TomlField,
-    TomlValue, VERB, exceeds_tolerance, field, fraction, input_error, keys, label, markdown_cell,
-    physical, quantity, quote, worksheet_input,
+    Digest32, Envelope, ExactQty, Path, Refusal, RefusalCode, SourceAnchor, TomlDoc, TomlValue,
+    VERB, exceeds_tolerance, field, fraction, input_error, keys, label, markdown_cell, physical,
+    quantity, quote, worksheet_input,
 };
 
 pub(super) const SCHEMA: &str = "fmine.gold-pack.v1";
@@ -28,7 +28,7 @@ fn convention(detail: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::UndeclaredUnitBasisOrTz107, detail)
 }
 
-fn kg(q: ExactQty) -> String {
+pub(crate) fn kg(q: ExactQty) -> String {
     if q.den() == 1 {
         q.num().to_string()
     } else {
@@ -37,12 +37,11 @@ fn kg(q: ExactQty) -> String {
 }
 
 fn definitions<'a>(
-    top: &[TomlField],
+    requested_keys: [&str; 3],
     registry: &'a [FFactorDefinition],
 ) -> Result<[&'a FFactorDefinition; 3], Refusal> {
     use FFactorFamily::{F1, F2, F3};
-    let resolve = |key, family, numerator, denominator, support| {
-        let requested = label(top, key)?;
+    let resolve = |key, requested: &str, family, numerator, denominator, support| {
         registry
             .iter()
             .find(|d| {
@@ -64,24 +63,39 @@ fn definitions<'a>(
     Ok([
         resolve(
             "f1_key",
+            requested_keys[0],
             F1,
             "grade_control",
             "resource_model",
             "mined_polygon_period",
         )?,
-        resolve("f2_key", F2, "mill_feed", "grade_control", "plant_period")?,
-        resolve("f3_key", F3, "mill_feed", "resource_model", "plant_period")?,
+        resolve(
+            "f2_key",
+            requested_keys[1],
+            F2,
+            "mill_feed",
+            "grade_control",
+            "plant_period",
+        )?,
+        resolve(
+            "f3_key",
+            requested_keys[2],
+            F3,
+            "mill_feed",
+            "resource_model",
+            "plant_period",
+        )?,
     ])
 }
 
-struct Balance {
-    quarter: Quarter,
+pub(crate) struct Balance {
+    pub quarter: Quarter,
     model: ExactQty,
-    gc: ExactQty,
-    mill: ExactQty,
-    opening: ExactQty,
-    closing: ExactQty,
-    delivered: ExactQty,
+    pub gc: ExactQty,
+    pub mill: ExactQty,
+    pub opening: ExactQty,
+    pub closing: ExactQty,
+    pub delivered: ExactQty,
 }
 
 impl Balance {
@@ -154,13 +168,42 @@ impl Balance {
     }
 }
 
-pub(super) fn run(
-    doc: &TomlDoc,
-    source: &SourceAnchor,
-    bytes: usize,
-    root: &Path,
-) -> Result<Envelope, Refusal> {
+pub(crate) const GOLD_KEYS: [&str; 3] = ["F1_metal_au@v1", "F2_metal_au@v1", "F3_metal_au@v1"];
+
+pub(crate) fn forecast_registry(text: &str) -> Result<Vec<FFactorDefinition>, Refusal> {
+    let defs = parse_ffactor_registry(text).map_err(|e| e.to_refusal())?;
+    definitions(GOLD_KEYS, &defs)?;
+    Ok(defs)
+}
+
+pub(crate) struct CheckedQuarter {
+    pub balance: Balance,
+    pub line: usize,
+    pub f2: ExactQty,
+    pub pack_f2: ExactQty,
+    pub reproduced: bool,
+    report: R0ParityReport,
+    compensation: bool,
+}
+
+pub(crate) struct CheckedPack<'a> {
+    pub site: &'a str,
+    pub stream: &'a str,
+    pub rows: Vec<CheckedQuarter>,
+    pub keys: [&'a str; 3],
+    defs: [&'a FFactorDefinition; 3],
+    rounding: u32,
+}
+
+/// DESIGN. Both recon and journal replay consume the same exact R0 comparison.
+pub(crate) fn evaluate<'a>(
+    doc: &'a TomlDoc,
+    defs: &'a [FFactorDefinition],
+) -> Result<CheckedPack<'a>, Refusal> {
     let top = &doc.top;
+    if label(top, "schema")? != SCHEMA {
+        return Err(input_error("expected fmine.gold-pack.v1"));
+    }
     keys(
         top,
         &[
@@ -200,25 +243,16 @@ pub(super) fn run(
             ));
         }
     };
-    let (text, registry) = worksheet_input::read(
-        &root.join("registries/ffactors.toml"),
-        "factor registry",
-        1024 * 1024,
-    )?;
-    let defs = parse_ffactor_registry(&text).map_err(|e| e.to_refusal())?;
-    let [f1, f2, f3] = definitions(top, &defs)?;
+    let keys = [
+        label(top, "f1_key")?,
+        label(top, "f2_key")?,
+        label(top, "f3_key")?,
+    ];
+    let [f1, f2, f3] = definitions(keys, defs)?;
     let threshold = f3.mutual_comp_tol_bps;
-    let tolerance = ExactQty::new(i128::from(threshold), 10_000).map_err(physical)?;
-    let mut previous = None;
-    let mut quarters = Vec::new();
-    let mut matched = 0;
-    let mut masked = 0;
-    let mut reviews = 0;
-    let mut table = String::new();
-    let mut comparisons = String::new();
-    let exact = |q| quote(&fraction(q));
+    let mut rows = Vec::<CheckedQuarter>::new();
     for row in &doc.rows {
-        let b = Balance::read(row, previous.as_ref()).map_err(|mut e| {
+        let b = Balance::read(row, rows.last().map(|p| &p.balance)).map_err(|mut e| {
             e.what = format!("worksheet line {}: {}", row.line, e.what);
             e
         })?;
@@ -249,7 +283,7 @@ pub(super) fn run(
             entry(f2, b.mill, b.delivered, "pack_f2_ratio")?,
             entry(f3, b.mill, equivalent, "pack_f3_ratio")?,
         ];
-        let report = run_r0_site_parity(PROFILE, &defs, None, &pack).map_err(|e| e.to_refusal())?;
+        let report = run_r0_site_parity(PROFILE, defs, None, &pack).map_err(|e| e.to_refusal())?;
         let [first, second, net] = report.rows.as_slice() else {
             return Err(physical("incomplete gold pack comparison"));
         };
@@ -261,7 +295,60 @@ pub(super) fn run(
                 "{period} composite disagrees with component product"
             )));
         }
-        let compensation = decomposition.mutual_compensation_detected;
+        rows.push(CheckedQuarter {
+            balance: b,
+            line: row.line,
+            f2: second.computed.ratio.p50,
+            pack_f2: second.published_ratio_p50,
+            reproduced: second.within_tolerance,
+            report,
+            compensation: decomposition.mutual_compensation_detected,
+        });
+    }
+    Ok(CheckedPack {
+        site,
+        stream,
+        rows,
+        keys,
+        defs: [f1, f2, f3],
+        rounding,
+    })
+}
+
+pub(super) fn run(
+    doc: &TomlDoc,
+    source: &SourceAnchor,
+    bytes: usize,
+    root: &Path,
+) -> Result<Envelope, Refusal> {
+    let (text, registry) = worksheet_input::read(
+        &root.join("registries/ffactors.toml"),
+        "factor registry",
+        1024 * 1024,
+    )?;
+    let defs = parse_ffactor_registry(&text).map_err(|e| e.to_refusal())?;
+    let CheckedPack {
+        site,
+        stream,
+        rows,
+        defs: [f1, f2, f3],
+        rounding,
+        ..
+    } = evaluate(doc, &defs)?;
+    let threshold = f3.mutual_comp_tol_bps;
+    let tolerance = ExactQty::new(i128::from(threshold), 10_000).map_err(physical)?;
+    let mut quarters = Vec::new();
+    let mut matched = 0;
+    let mut masked = 0;
+    let mut reviews = 0;
+    let mut table = String::new();
+    let mut comparisons = String::new();
+    let exact = |q| quote(&fraction(q));
+    for row in rows {
+        let b = row.balance;
+        let report = row.report;
+        let period = &format!("{:04}Q{}", b.quarter.year, b.quarter.q);
+        let compensation = row.compensation;
         masked += usize::from(compensation);
         let mut review = !report.all_reproduced;
         let mut factors = Vec::new();
@@ -318,7 +405,6 @@ pub(super) fn run(
             quote(period), row.line, exact(b.model), exact(b.gc), exact(b.opening), exact(b.closing),
             exact(b.delivered), exact(b.mill), exact(residual), factors.join(","),
         ));
-        previous = Some(b);
     }
     let count = quarters.len();
     let total = count * 3;

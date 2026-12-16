@@ -52,6 +52,7 @@ const V16_SCHEMA: &str = "fmine.forecast-operation.v16";
 const V17_SCHEMA: &str = "fmine.forecast-operation.v17";
 const V18_SCHEMA: &str = "fmine.forecast-operation.v18";
 const V19_SCHEMA: &str = "fmine.forecast-operation.v19";
+const V20_SCHEMA: &str = "fmine.forecast-operation.v20";
 
 /// An offline receipt for a retained prefix, verified under explicitly selected PEM trust roots.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -83,6 +84,7 @@ enum OperationVersion {
     V17 = 16,
     V18 = 17,
     V19 = 18,
+    V20 = 19,
 }
 
 fn operation_version(doc: &TomlDoc) -> Result<OperationVersion, Refusal> {
@@ -110,6 +112,7 @@ fn operation_version(doc: &TomlDoc) -> Result<OperationVersion, Refusal> {
             V17_SCHEMA => Ok(OperationVersion::V17),
             V18_SCHEMA => Ok(OperationVersion::V18),
             V19_SCHEMA => Ok(OperationVersion::V19),
+            V20_SCHEMA => Ok(OperationVersion::V20),
             _ => Err(invalid("unknown stored forecast operation schema")),
         },
         _ => Err(invalid("unknown stored forecast operation schema")),
@@ -124,7 +127,9 @@ fn version_request(request: &str, expected_table: &str) -> Result<String, Refusa
             "a {expected_table} request needs exactly its one table and no top-level fields"
         )));
     }
-    let schema = if expected_table == "spatial_investigation" {
+    let schema = if matches!(expected_table, "gold_forecast" | "gold_outcome") {
+        V20_SCHEMA
+    } else if expected_table == "spatial_investigation" {
         V19_SCHEMA
     } else if matches!(
         expected_table,
@@ -673,7 +678,10 @@ fn perform(
     let mut plant_evidence = None;
     let mut plant_fit_cut = None;
     let (request, table, selected) = match command {
-        Command::Register { request, .. } => (read_request(&root.join(request))?, "forecast", None),
+        Command::Register { request, .. } => {
+            let (text, table) = super::gold::prepare(root, request, "forecast")?;
+            (text, table, None)
+        }
         Command::RegisterAssumption { input, .. } => (
             super::assumption::prepare(root, input)?,
             "assumption_forecast",
@@ -748,7 +756,10 @@ fn perform(
             (prepared.request, "plant_forecast", None)
         }
         Command::Freeze { request, .. } => (read_request(&root.join(request))?, "cohort", None),
-        Command::Outcome { request, .. } => (read_request(&root.join(request))?, "outcome", None),
+        Command::Outcome { request, .. } => {
+            let (text, table) = super::gold::prepare(root, request, "outcome")?;
+            (text, table, None)
+        }
         Command::Investigate { request, .. } => {
             let (request, table) = super::investigation::prepare(root, request)?;
             (request, table, None)
@@ -1465,7 +1476,7 @@ fn apply_source(state: &mut Replay, row: Row<'_>, recorded_ns: i64) -> Result<()
     Ok(())
 }
 
-fn late(message: impl Into<String>) -> Refusal {
+pub(super) fn late(message: impl Into<String>) -> Refusal {
     Refusal::new(RefusalCode::LateRegistration206, message)
 }
 
@@ -1533,11 +1544,16 @@ fn apply(
     let vintage_declared = row.get("public_vintages").is_some();
     let weighted_declared = matches!(row.get("kind").map(|field| &field.value), Some(TomlValue::Str(kind)) if kind == "weighted_empirical");
     use OperationVersion::{
-        V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19,
+        V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
     };
     // A feature's accepted schemas and each schema's required operation are separate constraints.
     // Keeping both directions explicit prevents incomplete receipts from downgrading their semantics.
     let features: &[(bool, &[OperationVersion], &str)] = &[
+        (
+            matches!(row.table.as_str(), "gold_forecast" | "gold_outcome"),
+            &[V20],
+            "quarterly gold reconciliation",
+        ),
         (
             row.table == "spatial_investigation",
             &[V19],
@@ -1571,7 +1587,7 @@ fn apply(
         ),
         (
             metadata_declared,
-            &[V7, V9, V13, V14, V15],
+            &[V7, V9, V13, V14, V15, V20],
             "forecast metadata",
         ),
         (
@@ -1634,6 +1650,7 @@ fn apply(
             "investigation" | "investigation_resolution" | "investigation_rearm"
         ),
         V19 => row.table == "spatial_investigation",
+        V20 => matches!(row.table.as_str(), "gold_forecast" | "gold_outcome"),
         _ => true,
     };
     if !required {
@@ -1662,6 +1679,8 @@ fn apply(
     };
     let row = Row(row);
     match row.0.table.as_str() {
+        "gold_forecast" => super::gold::register(state, row, upper)?,
+        "gold_outcome" => super::gold::observe(state, row, lower, upper)?,
         "investigation"
         | "investigation_resolution"
         | "investigation_rearm"
@@ -1735,6 +1754,7 @@ fn apply(
             super::correction::registration::validate_cohort(state, &name)?;
             super::assumption::validate_cohort(state, &name, upper)?;
             super::plant::outcome::validate_cohort(state, &name)?;
+            super::gold::validate_cohort(state, &name, upper)?;
         }
         "outcome" => {
             if row.time("available_at")? > lower {
@@ -1778,7 +1798,7 @@ fn apply(
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct VersionCounts([usize; 19]);
+struct VersionCounts([usize; 20]);
 
 impl VersionCounts {
     fn record(&mut self, version: OperationVersion) {
@@ -1946,7 +1966,7 @@ fn presentation_at(
     let forecasts = state.forecasts.iter().map(|(alias, id)| {
         let row = state.ledger.forecast(*id).ok_or_else(|| absent("registered forecast missing"))?;
         let metadata = super::segments::metadata_field(row.metadata.as_ref());
-        let registration_before = state.plant_registration_starts.get(id).map_or_else(String::new, |start| format!(
+        let registration_before = state.plant_registration_starts.get(id).or_else(|| state.gold_targets.get(id).map(|target| &target.start_ns)).map_or_else(String::new, |start| format!(
             ",\"registration_before_ns\":{start},\"registration_before\":{}", utc(*start)));
         let correction = state.correction_admissions.get(id).map_or_else(String::new, |admission| format!(
             ",\"correction\":{}", admission.compact_json()));
@@ -2012,6 +2032,13 @@ fn presentation_at(
                     )
                 }),
         )
+        .chain(state.gold_admissions.iter().map(|((id, seq), admission)| {
+            format!(
+                r#"{{"forecast_id":{},"event_seq":{seq},"evidence":{}}}"#,
+                js(&id.to_string()),
+                admission.json()
+            )
+        }))
         .collect::<Vec<_>>()
         .join(",");
     let correction_admissions = if state.correction_admissions.is_empty() {
@@ -2053,7 +2080,13 @@ fn presentation_at(
     } else {
         String::new()
     };
-    let investigations = super::investigation::json_field(state, latest)?;
+    let mut investigations = super::investigation::json_field(state, latest)?;
+    let mut gold_reviews = String::new();
+    if operation == "inspect" {
+        let (field, markdown) = super::gold::inspection(state);
+        investigations.push_str(&field);
+        gold_reviews = markdown;
+    }
     let payload = format!(
         "{{\"schema\":\"fmine.forecast-journal.v1\",\"operation_schema\":\"{OPERATION_SCHEMA}\",\"operation\":{},\"head\":{},\"expected_head_checked\":{pinned},\"cell_id\":{},\"clock_skew_ns\":{},\"sequence\":{},\"observed_ns\":{},\"observed_at\":{},\"clock_bounds\":{{\"earliest_ns\":{earliest},\"latest_ns\":{latest}}},\"n_operations\":{},\"n_forecasts\":{},\"n_cohorts\":{},\"n_outcomes\":{outcomes},\"n_assessments\":{},{},\"clock_basis\":\"operator_declared_bounded_host_clock\",\"external_time_proof\":\"{external_time_proof}\",\"timestamp_commitment\":{timestamp_commitment},\"timestamp_verification\":{timestamp_verification},\"source_citations\":{},\"source_admissions\":[{source_admissions}],\"forecasts\":[{forecasts}],\"cohorts\":[{cohorts}],\"assessments\":[{checkpoints}]{retrieval}{correction_admissions}{investigations},\"report\":{report}}}",
         js(operation),
@@ -2069,7 +2102,10 @@ fn presentation_at(
         state.checkpoints.len(),
         versions.fields(),
         js(
-            if state.source_admissions.is_empty() && state.plant_outcome_admissions.is_empty() {
+            if state.source_admissions.is_empty()
+                && state.plant_outcome_admissions.is_empty()
+                && state.gold_admissions.is_empty()
+            {
                 "supplied_not_verified"
             } else {
                 "per_outcome_admission_evidence"
@@ -2094,6 +2130,7 @@ fn presentation_at(
         rendered_markdown.push_str(&evidence.markdown());
     }
     rendered_markdown.push_str(&super::investigation::markdown(state, latest));
+    rendered_markdown.push_str(&gold_reviews);
     Ok((payload, rendered_markdown))
 }
 
@@ -2133,7 +2170,17 @@ fn markdown(
             out.push_str(admission.markdown());
         }
     }
-    for ((id, seq), admission) in &state.plant_outcome_admissions {
+    let worksheets = state
+        .plant_outcome_admissions
+        .iter()
+        .map(|(key, admission)| (key, admission.markdown()))
+        .chain(
+            state
+                .gold_admissions
+                .iter()
+                .map(|(key, admission)| (key, admission.markdown.as_str())),
+        );
+    for ((id, seq), evidence) in worksheets {
         if assessment.is_none_or(|report| {
             report.per_member.iter().any(|member| {
                 member.forecast_id == *id
@@ -2142,7 +2189,7 @@ fn markdown(
                         .is_some_and(|(selected, _)| selected == *seq)
             })
         }) {
-            out.push_str(admission.markdown());
+            out.push_str(evidence);
         }
     }
     if !state.source_admissions.is_empty() {

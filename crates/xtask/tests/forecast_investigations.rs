@@ -109,7 +109,7 @@ impl Journal {
         let journal = self.path.clone();
         let head = self.head;
         match text.lines().next().expect("table") {
-            "[[forecast]]" => Command::Register {
+            "[[forecast]]" | "[[gold_forecast]]" => Command::Register {
                 journal,
                 head,
                 request,
@@ -119,7 +119,7 @@ impl Journal {
                 head,
                 request,
             },
-            "[[outcome]]" => Command::Outcome {
+            "[[outcome]]" | "[[gold_outcome]]" => Command::Outcome {
                 journal,
                 head,
                 request,
@@ -236,32 +236,294 @@ fn rearm(id: &str, cohort: &str) -> String {
     format!("[[investigation_rearm]]\nid = \"{id}\"\ncohort = \"{cohort}\"\n")
 }
 
+const GOLD_PACK: &str = include_str!("../../../tests/recon/gold_pack.toml");
+const REGISTRY: &str = include_str!("../../../registries/ffactors.toml");
+const SUPPORT: &str = "Example Ridge / North pit to mill A / project_100_pct / F2_metal_au@v1";
+
+fn gold_journal() -> Journal {
+    let journal = Journal::new_at("2023-12-01T00:00:00Z");
+    fs::create_dir(journal.root.join("registries")).expect("synthetic registry directory");
+    fs::write(journal.root.join("registries/ffactors.toml"), REGISTRY).expect("registry");
+    fs::write(journal.root.join("gold_pack.toml"), GOLD_PACK).expect("pack");
+    journal
+}
+
+fn gold_forecast(q: usize, lo: &str, hi: &str) -> String {
+    format!(
+        "[[gold_forecast]]\nid = \"q{q}\"\nmodel_key = \"synthetic:F2:q{q}\"\nauthor_role = \"metallurgist\"\nsite = \"Example Ridge\"\nstream = \"North pit to mill A\"\nquarter = \"2024Q{q}\"\nlo = \"{lo}\"\nhi = \"{hi}\"\nnominal = \"0.8\"\n"
+    )
+}
+
+fn gold_cohort(members: &str) -> String {
+    format!(
+        "[[cohort]]\nname = \"original\"\nmembers = \"{members}\"\nresolution_rule = \"gold-pack-f2/v1\"\neligible_sources = \"gold-pack\"\nalpha = \"0.2\"\nmonitor_alarm_alpha = \"0.05\"\nmonitor_support = \"{SUPPORT}\"\nmonitor_conditional_null = \"Assume conditional hit probability 0.8 in quarter order\"\nmonitor_order = \"{members}\"\n"
+    )
+}
+
+fn gold_outcome(q: usize) -> String {
+    format!(
+        "[[gold_outcome]]\nforecast = \"q{q}\"\ncohort = \"original\"\ninput = \"gold_pack.toml\"\navailable_at = \"2026-01-02T00:00:00Z\"\nvintage = \"original\"\n"
+    )
+}
+
+fn inspect_gold(journal: &Journal) -> Envelope {
+    let result = execute_with_clock(
+        &Command::Inspect {
+            journal: journal.path.clone(),
+            head: Some(journal.head),
+        },
+        &journal.root,
+        &NoClock,
+    );
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    result
+}
+
+#[test]
+fn gold_exposure_counts_only_consumed_site_quarters_across_streams_and_checkpoints() {
+    let mut journal = gold_journal();
+    journal.append(&gold_forecast(1, "0.8", "1.1"), "2023-12-02T00:00:00Z");
+    journal.append(&gold_forecast(2, "0.8", "1.1"), "2023-12-03T00:00:00Z");
+    journal.append(&gold_cohort("q1,q2"), "2023-12-04T00:00:00Z");
+    let south = |text: String| {
+        text.replace("North pit", "South pit")
+            .replace("q1", "south1")
+            .replace("original", "south")
+    };
+    journal.append(
+        &south(gold_forecast(1, "0.8", "1.1")),
+        "2023-12-05T00:00:00Z",
+    );
+    journal.append(&south(gold_cohort("q1")), "2023-12-06T00:00:00Z");
+    journal.append(&gold_outcome(2), "2026-01-03T00:00:00Z");
+    journal.assess("2026-01-04T00:00:00Z");
+    let blocked = inspect_gold(&journal).payload_json;
+    assert!(blocked.contains(r#""observed_site_quarters":0"#));
+    assert!(blocked.contains(r#""logged_per_observed_site_quarter":null"#));
+    journal.append(&gold_outcome(1), "2026-01-05T00:00:00Z");
+    journal.assess("2026-01-06T00:00:00Z");
+    journal.assess("2026-01-07T00:00:00Z");
+    fs::write(
+        journal.root.join("south.toml"),
+        south(GOLD_PACK.to_string()),
+    )
+    .expect("second stream");
+    journal.append(
+        &south(gold_outcome(1)).replace("gold_pack.toml", "south.toml"),
+        "2026-01-08T00:00:00Z",
+    );
+    let at = "2026-01-09T00:00:00Z";
+    journal.ok(
+        Command::Assess {
+            journal: journal.path.clone(),
+            head: journal.head,
+            cohort: "south".into(),
+            as_of: at.into(),
+            selector: "first-published".into(),
+            expected_digest: None,
+        },
+        at,
+    );
+    let result = inspect_gold(&journal).payload_json;
+    assert!(result.contains(r#""observed_site_quarters":2,"first_crossings":0"#));
+    assert!(result.contains(r#""logged_per_observed_site_quarter":"0/2""#));
+    assert_eq!(result.matches(r#""review":"no_alarm""#).count(), 3);
+}
+
+#[test]
+fn gold_registration_and_freeze_refuse_late_or_pooled_exposure() {
+    let mut journal = gold_journal();
+    let first = gold_forecast(1, "0.8", "1.1");
+    let second = gold_forecast(2, "0.8", "1.1");
+    for bad in [gold_forecast(1, "1", "1"), gold_forecast(1, "-1", "1")] {
+        let command = journal.request(&bad);
+        journal.refuse(&command, "2023-12-02T00:00:00Z");
+    }
+    journal.append(&first, "2023-12-02T00:00:00Z");
+    journal.append(&second, "2023-12-03T00:00:00Z");
+    for (i, (alternate, expected)) in [
+        (
+            second.replace("Example Ridge", "Other Ridge"),
+            "FMINE-REF-102",
+        ),
+        (second.replace("North pit", "South pit"), "FMINE-REF-102"),
+        (second.replace("2024Q2", "2024Q3"), "FMINE-REF-102"),
+        (second.replace("2024Q2", "2024Q1"), "FMINE-REF-102"),
+        // Metadata compatibility is checked by the ledger before narrower physical support.
+        (forecast("q2", "2024-07-01T00:00:00Z"), "FMINE-REF-109"),
+        (second.clone(), "FMINE-REF-109"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        if i == 5 {
+            fs::write(
+                journal.root.join("registries/ffactors.toml"),
+                format!("{REGISTRY}\n# different revision\n"),
+            )
+            .expect("second registry");
+        }
+        let alias = format!("alt{i}");
+        journal.append(
+            &alternate.replace("\"q2\"", &format!("\"{alias}\"")),
+            &format!("2023-12-0{}T00:00:00Z", i + 4),
+        );
+        let mixed = journal.request(&gold_cohort(&format!("q1,{alias}")));
+        let refusal = journal.refuse(&mixed, "2023-12-11T00:00:00Z");
+        assert_eq!(refusal.refusal.expect("pooling").code, expected, "{alias}");
+    }
+    for invalid in [
+        gold_cohort("q2,q1"),
+        gold_cohort("q1,q2").replace("North pit", "South pit"),
+        gold_cohort("q1,q2").replace("gold-pack-f2/v1", "anything"),
+        gold_cohort("q1,q2").replace("\"gold-pack\"", "\"gold-pack,other\""),
+        gold_cohort("q1,q2").replace("alpha = \"0.2\"", "alpha = \"0.1\""),
+    ] {
+        let command = journal.request(&invalid);
+        journal.refuse(&command, "2023-12-11T00:00:00Z");
+    }
+    for late in [first.replace("\"q1\"", "\"late\""), gold_cohort("q1,q2")] {
+        let command = journal.request(&late);
+        let refusal = journal.refuse(&command, "2024-01-01T00:00:00Z");
+        assert_eq!(refusal.refusal.expect("late").code, "FMINE-REF-206");
+    }
+    journal.append(&gold_cohort("q1,q2"), "2023-12-12T00:00:00Z");
+}
+
+#[test]
+fn gold_outcome_requires_matching_closed_source_and_continuous_stock() {
+    let mut journal = gold_journal();
+    journal.append(&gold_forecast(1, "0.8", "1.1"), "2023-12-02T00:00:00Z");
+    journal.append(&gold_forecast(2, "0.8", "1.1"), "2023-12-03T00:00:00Z");
+    let at = "2026-01-03T00:00:00Z";
+    let request = gold_outcome(1);
+    let early = journal.request(&request);
+    journal.refuse(&early, at);
+    journal.append(&gold_cohort("q1,q2"), "2023-12-05T00:00:00Z");
+    for rejected in [
+        format!("{request}value = \"1\"\n"),
+        format!("{request}retained_hex = \"61\"\n"),
+        request.replace("2026-01-02", "2026-01-04"),
+        request.replace("2026-01-02", "2024-04-02"),
+        request.replace("cohort = \"original\"", "cohort = \"other\""),
+        format!(
+            "[[outcome]]\nforecast = \"q1\"\nkind = \"published\"\navailable_at = \"2026-01-02T00:00:00Z\"\nvalue = \"1\"\nsource = \"gold-pack\"\nvintage = \"original\"\nlocator = \"caller\"\nsha256 = \"{}\"\n",
+            fmine_core::hash::sha256(GOLD_PACK.as_bytes())
+        ),
+    ] {
+        let command = journal.request(&rejected);
+        journal.refuse(&command, at);
+    }
+    let (head, rest) = GOLD_PACK.split_once("[[quarter]]").expect("first quarter");
+    let (first, following) = rest.split_once("[[quarter]]").expect("second quarter");
+    let single = format!("{head}[[quarter]]{first}");
+    let path = journal.root.join("gold_pack.toml");
+    for (bad, expected) in [
+        (single.replace("Example Ridge", "Other Ridge"), "site"),
+        (single.replace("North pit", "South pit"), "stream"),
+        (single.replace("F2_metal_au@v1", "F2_metal_au@v2"), "f2_key"),
+        (single.replace("2024Q1", "2024Q2"), "absent"),
+        (
+            single.replace("closing_au_kg = 220", "closing_au_kg = 1300"),
+            "stock-adjusted delivery",
+        ),
+        (
+            single.replace("grade_control_au_kg = 1200", ""),
+            "grade_control_au_kg",
+        ),
+    ] {
+        fs::write(&path, bad).expect("invalid pack");
+        let command = journal.request(&request);
+        let reason = journal
+            .refuse(&command, at)
+            .refusal
+            .expect("worksheet refusal")
+            .what;
+        assert!(reason.contains(expected), "{reason}");
+    }
+    fs::write(&path, single).expect("single quarter");
+    journal.append(&request, at);
+    let retry = journal.request(&request);
+    journal.refuse(&retry, "2026-01-04T00:00:00Z");
+    let tail = format!("{head}[[quarter]]{following}");
+    fs::write(
+        &path,
+        tail.replacen("opening_au_kg = 220", "opening_au_kg = 219", 1),
+    )
+    .expect("broken join");
+    let command = journal.request(&gold_outcome(2));
+    let refusal = journal.refuse(&command, "2026-01-04T00:00:00Z");
+    assert!(
+        refusal
+            .refusal
+            .expect("broken join")
+            .what
+            .contains("across admitted packs")
+    );
+    fs::write(&path, tail).expect("continuous stock");
+    journal.ok(command, "2026-01-04T00:00:00Z");
+    let saved = journal.assess("2026-01-05T00:00:00Z");
+    assert!(assessment(&saved).contains(r#""n_resolved":2"#));
+}
+
+#[test]
+fn gold_replay_checks_registry_and_pack_bytes_even_before_the_first_assessment() {
+    let mut journal = gold_journal();
+    journal.append(&gold_forecast(1, "0.8", "1.1"), "2023-12-02T00:00:00Z");
+    journal.append(&gold_cohort("q1"), "2023-12-03T00:00:00Z");
+    journal.append(&gold_outcome(1), "2026-01-03T00:00:00Z");
+    let saved =
+        DurableJournal::open_read(&journal.path, Some(journal.head)).expect("saved journal");
+    for (table, original) in [("gold_forecast", REGISTRY), ("gold_outcome", GOLD_PACK)] {
+        let mut records = saved.records().to_vec();
+        for record in &mut records {
+            if let Entry::Operation(request) = &mut record.entry
+                && request.contains(&format!("[[{table}]]"))
+            {
+                let original = fmine_io::forecast::encode_hex_field(original.as_bytes());
+                *request = request.replacen(&original, &format!("{original}0a"), 1);
+            }
+        }
+        let path = journal.root.join(format!("changed-{table}.journal"));
+        let head = write_chain(&path, &mut records);
+        let result = execute_with_clock(
+            &Command::Inspect {
+                journal: path,
+                head: Some(head),
+            },
+            &journal.root,
+            &NoClock,
+        );
+        assert_eq!(
+            result.refusal.expect("changed source").code,
+            "FMINE-REF-505",
+            "{table}"
+        );
+    }
+}
+
 #[test]
 fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
     use fmine_io::omf::json::{Json, parse};
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    for control in [false, true] {
-        let mut journal = Journal::new_at("2023-12-01T00:00:00Z");
-        let support = "Example Ridge / North pit to mill A / project_100_pct / F2_metal_au@v1";
-        for (i, due) in ["2024-04-01", "2024-07-01", "2024-10-01", "2025-01-01"]
-            .iter()
-            .enumerate()
-        {
-            let q = i + 1;
-            let (lo, hi) = if control {
+    for review in [Some("false_alarm_logged"), Some("data_defect"), None] {
+        let mut journal = gold_journal();
+        for q in 1..=4 {
+            let (lo, hi) = if review.is_none() {
                 ("0.8", "1.1")
             } else if q < 4 {
                 ("1.02", "1.08")
             } else {
                 ("0.95", "1.05")
             };
-            journal.append(&format!(
-                "[[forecast]]\nid = \"q{q}\"\nmodel_key = \"synthetic:F2:q{q}\"\noutcome_due = \"{due}T00:00:00Z\"\nkind = \"interval\"\nlo = \"{lo}\"\nhi = \"{hi}\"\nnominal = \"0.8\"\n"
-            ), &format!("2023-12-0{}T00:00:00Z", q+1));
+            journal.append(
+                &gold_forecast(q, lo, hi),
+                &format!("2023-12-0{}T00:00:00Z", q + 1),
+            );
         }
-        journal.append(&format!(
-            "[[cohort]]\nname = \"original\"\nmembers = \"q1,q2,q3,q4\"\nresolution_rule = \"Original quarterly mill feed over stock-adjusted delivery\"\neligible_sources = \"synthetic:pack\"\nalpha = \"0.2\"\nmonitor_alarm_alpha = \"0.05\"\nmonitor_support = \"{support}\"\nmonitor_conditional_null = \"Assume conditional hit probability 0.8 in quarter order\"\nmonitor_order = \"q1,q2,q3,q4\"\n"
-        ), "2023-12-06T00:00:00Z");
+        journal.append(&gold_cohort("q1,q2,q3,q4"), "2023-12-06T00:00:00Z");
+        fs::write(journal.root.join("registries/ffactors.toml"), "unavailable")
+            .expect("retire registry");
         // DESIGN. The entire invented pack is supplied at one later cut. Check the exact ratios
         // before converting to the journal's declared binary64 observations.
         let (json, status) = fmine_cli::run(
@@ -296,16 +558,39 @@ fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
             assert_eq!(f.get("key").and_then(Json::as_str), Some("F2_metal_au@v1"));
             let ratio = f.get("ratio").and_then(Json::as_str).expect("ratio");
             assert_eq!(ratio, if q == 1 { "5/6" } else { "1/1" });
-            let (n, d) = ratio.split_once('/').expect("fraction");
-            let value = n.parse::<f64>().expect("n") / d.parse::<f64>().expect("d");
-            journal.append(&format!(
-                "[[outcome]]\nforecast = \"q{q}\"\nkind = \"published\"\navailable_at = \"2026-01-02T00:00:00Z\"\nvalue = \"{value}\"\nsource = \"synthetic:pack\"\nvintage = \"original\"\nlocator = \"gold_pack.toml 2024Q{q} F2_metal_au@v1\"\nsha256 = \"{hash}\"\n"
-            ), &format!("2026-01-0{}T00:00:00Z", q+2));
+            let receipt =
+                journal.append(&gold_outcome(q), &format!("2026-01-0{}T00:00:00Z", q + 2));
+            assert!(receipt.contains(&format!(r#""worksheet_sha256":"{hash}""#)));
+            assert!(receipt.contains(&format!(r#""ratio":"{ratio}""#)));
         }
         let saved = journal.assess("2026-01-07T00:00:00Z");
+        assert!(saved.contains(r#""v20":8"#));
+        let saved_json = parse(saved.as_bytes()).expect("assessment JSON");
+        assert_eq!(
+            saved_json
+                .get("report")
+                .and_then(|r| r.get("source_citations"))
+                .and_then(Json::as_str),
+            Some("per_member_admission_evidence")
+        );
+        assert!(
+            assessment(&saved).contains(r#""calibration":"uncalibrated","site_verified":false"#)
+        );
+        assert!(assessment(&saved).contains(r#""delivered_au_kg":"1080/1","ratio":"5/6""#));
+        assert!(assessment(&saved).contains(&format!(r#""value":{},"citation""#, 5.0 / 6.0)));
+        assert!(assessment(&saved).contains(&format!(
+            r#""registry_sha256":"{}""#,
+            fmine_core::hash::sha256(REGISTRY.as_bytes())
+        )));
         let digest = digest_field(assessment(&saved), "digest");
         let request = open("original-f2", digest).replace("\"cusum\"", "\"coverage\"");
-        if control {
+        let Some(kind) = review else {
+            let quiet = inspect_gold(&journal).payload_json;
+            assert!(
+                quiet.contains(
+                    r#""observed_site_quarters":4,"first_crossings":0,"pending_reviews":0"#
+                )
+            );
             let command = journal.request(&request);
             let result = journal.refuse(&command, "2026-01-08T00:00:00Z");
             assert!(
@@ -316,10 +601,9 @@ fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
                     .contains("no retained alarm")
             );
             continue;
-        }
+        };
         // INFERENCE. With p = 4/5, misses give E_1 = 5/2, E_2 = 25/3, E_3 = 125/4 > 20.
         // One subsequent hit reduces E_4 to 125/16. It cannot withdraw the alarm.
-        let saved_json = parse(saved.as_bytes()).expect("assessment JSON");
         let current = saved_json
             .get("report")
             .and_then(|report| report.get("assessment"))
@@ -351,7 +635,7 @@ fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
             at.get("assumption_verified").and_then(Json::as_bool),
             Some(false)
         );
-        assert_eq!(at.get("support").and_then(Json::as_str), Some(support));
+        assert_eq!(at.get("support").and_then(Json::as_str), Some(SUPPORT));
         assert_eq!(at.get("n_observed").and_then(Json::u64), Some(3));
         assert_eq!(at.get("hits").and_then(Json::u64), Some(0));
         assert_eq!(at.get("hit").and_then(Json::as_bool), Some(false));
@@ -369,26 +653,76 @@ fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
         assert!(opened.contains("gold_pack.toml 2024Q3 F2_metal_au@v1"));
         let duplicate = journal.request(&request.replace("original-f2", "retry"));
         journal.refuse(&duplicate, "2026-01-09T00:00:00Z");
-        journal.append(&format!(
-            "[[outcome]]\nforecast = \"q3\"\nkind = \"restated\"\navailable_at = \"2026-01-10T00:00:00Z\"\nvalue = \"1.05\"\nsource = \"synthetic:pack\"\nvintage = \"correction\"\nlocator = \"Synthetic correction Q3\"\nsha256 = \"{}\"\nsupersedes = 1\n",
-            fmine_core::hash::sha256(b"synthetic Q3 correction 1.05")
-        ), "2026-01-11T00:00:00Z");
-        let inspected = execute_with_clock(
-            &Command::Inspect {
-                journal: journal.path.clone(),
-                head: Some(journal.head),
-            },
-            &journal.root,
-            &NoClock,
-        );
+        let changed =
+            GOLD_PACK.replacen("mill_feed_au_kg = 1050", "mill_feed_au_kg = \"1102.5\"", 1);
+        fs::write(journal.root.join("correction.toml"), changed).expect("corrected mill feed");
+        let correction = gold_outcome(3)
+            .replace("gold_pack.toml", "correction.toml")
+            .replace("2026-01-02", "2026-01-10")
+            .replace(
+                "vintage = \"original\"",
+                "vintage = \"correction\"\nsupersedes = 1",
+            );
+        let receipt = journal.append(&correction, "2026-01-11T00:00:00Z");
+        assert!(receipt.contains(r#""ratio":"21/20""#));
+        fs::write(journal.root.join("gold_pack.toml"), "unavailable").expect("retire pack");
+        fs::write(journal.root.join("correction.toml"), "unavailable").expect("retire correction");
+        let inspected = inspect_gold(&journal);
+        assert!(inspected.payload_json.contains(r#""observed_site_quarters":4,"first_crossings":1,"pending_reviews":1,"logged_false_alarms":0"#));
         let replay = parse(inspected.payload_json.as_bytes()).expect("inspect");
         assert_eq!(replay.get("investigations"), doc.get("investigations"));
         let md = inspected.rendered_markdown.expect("markdown");
         assert!(md.contains("0 of 3 original observations"));
         assert!(md.contains("31.250000 against a threshold of 20.000000"));
+        let resolution = resolve("original-f2")
+            .replace("false_alarm_logged", kind)
+            .replace("a retained false alarm", kind);
+        journal.append(&resolution, "2026-01-12T00:00:00Z");
+        let at = "2026-01-13T00:00:00Z";
+        let updated = journal.ok(
+            Command::Assess {
+                journal: journal.path.clone(),
+                head: journal.head,
+                cohort: "original".into(),
+                as_of: at.into(),
+                selector: "latest-as-of".into(),
+                expected_digest: None,
+            },
+            at,
+        );
+        assert!(assessment(&updated).contains(r#""ratio":"21/20""#));
+        assert!(assessment(&updated).contains(r#""supersedes":1"#));
+        let reviewed = inspect_gold(&journal);
+        let logged = usize::from(kind == "false_alarm_logged");
+        assert!(reviewed.payload_json.contains(&format!(r#""first_crossings":1,"pending_reviews":0,"logged_false_alarms":{logged},"logged_per_observed_site_quarter":"{logged}/4""#)));
+        assert!(
+            reviewed
+                .payload_json
+                .contains(&format!(r#""review":"{kind}""#))
+        );
+        assert!(
+            reviewed
+                .rendered_markdown
+                .expect("review")
+                .contains(&format!(
+                    "Logged false alarms per observed site-quarter = {logged}/4"
+                ))
+        );
+        let original = journal.report(digest);
+        assert!(!original.payload_json.contains("\"gold_coverage\""));
+        assert_eq!(assessment(&original.payload_json), assessment(&saved));
         assert_eq!(
-            assessment(&journal.report(digest).payload_json),
-            assessment(&saved)
+            parse(original.payload_json.as_bytes())
+                .expect("retrieved")
+                .get("report"),
+            saved_json.get("report")
+        );
+        let md = original.rendered_markdown.expect("original worksheet");
+        assert!(md.contains("Grade control 1200 + opening 100 − closing 220 = 1080 delivered"));
+        assert!(md.contains("Mill feed 900 / delivery 1080 = **5/6**"));
+        assert!(
+            !md.contains("**21/20**"),
+            "later evidence leaked into saved report"
         );
     }
 }
@@ -553,6 +887,11 @@ fn semantic_replay_rejects_schema_downgrades_and_unrelated_upgrades_after_rechai
             "fmine.forecast-operation.v18",
             "fmine.forecast-operation.v999",
         ),
+        (
+            "gold-table-required",
+            "fmine.forecast-operation.v2",
+            "fmine.forecast-operation.v20",
+        ),
     ] {
         let mut records = snapshot.records().to_vec();
         for record in &mut records {
@@ -584,6 +923,10 @@ fn investigation_verbs_are_registered_and_require_explicit_clock_and_request_fla
     let head = "ab".repeat(32);
     let docs = fmine_cli::invoke(&["robot-docs".into()], &root).0;
     assert_eq!(docs.exit_code, 0);
+    let parsed = fmine_io::omf::json::parse(docs.payload_json.as_bytes()).expect("robot docs JSON");
+    assert!(parsed.get("forecast_gold").is_some());
+    assert!(docs.payload_json.contains("[[gold_forecast]]"));
+    assert!(docs.payload_json.contains("[[gold_outcome]]"));
     for verb in [
         "investigate",
         "resolve-investigation",
