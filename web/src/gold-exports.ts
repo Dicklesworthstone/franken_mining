@@ -97,11 +97,12 @@ export async function compareExports(files: Blob[], original: string) {
     let result: ReturnType<typeof assessGold>;
     try { result = assessGold(q); }
     catch (e) { throw Error(`Balance row ${b.line} · ${period}. ${(e as Error).message}`); }
-    const source = `Balance F${b.line}:J${b.line} · Reported F1 F${r.line}, F2 G${r.line}, F3 H${r.line}`;
+    const reportedCells = ["F", "G", "H"].map(column => column + r.line);
+    const source = `Balance F${b.line}:J${b.line} · Reported ` + reportedCells.map((cell, i) => `F${i + 1} ${cell}`).join(", ");
     lines.push("", "# " + source);
     const line = lines.length + 1;
     lines.push(...quarterText(q).trimEnd().split("\n"));
-    return { q, line, source, result };
+    return { q, line, source, reportedCells, result };
   });
   const text = lines.join("\n") + "\n";
   return { entries, text, hash: await fingerprint(new TextEncoder().encode(text).buffer),

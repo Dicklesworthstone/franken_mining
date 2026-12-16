@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { originals } from "../src/originals";
@@ -36,6 +37,85 @@ test("offline Kibali review checks seven original pairs and rejects substitution
   await offline(originals);
 }, 30000);
 
+test("offline export handoff follows the disputed cell through a correction and clears stale evidence", async () => {
+  await offline(async page => {
+    await page.setViewportSize({ width: 320, height: 800 });
+    const status = page.locator("#pair-status");
+    const current = page.locator("#pair-result");
+    const original = page.locator("#gold-original");
+    const picker = page.locator("#pair-files");
+    const saved = page.locator("#pair-download");
+    const digest = (s: Buffer) => createHash("sha256").update(s).digest("hex");
+    async function download(name: string) {
+      const [file] = await Promise.all([page.waitForEvent("download"), page.locator(`a[download="${name}"]`).click()]);
+      expect(file.suggestedFilename()).toBe(name);
+      return Buffer.from(await Bun.file(await file.path()).arrayBuffer());
+    }
+    await page.getByText("Edit and recheck the two CSV files").click();
+    const balance = await download("balance.csv");
+    const report = await download("reported.csv");
+    expect(report.toString().split("\r\n")[4]!.split(",")[6]).toBe("0.98");
+    await page.getByRole("button", { name: "Compare sample files" }).click();
+    await saved.waitFor();
+    expect(await original.isVisible()).toBeFalse();
+    expect(await status.innerText()).toContain("23/24");
+    expect(await current.innerText()).toContain("2025Q1");
+    expect(await current.innerText()).toContain("F2 mismatch");
+    expect(await page.locator("#pair-source").innerText()).toContain("F2 G5");
+    expect(await page.locator("#pair-action").innerText()).toContain("Check G5 in the reported file. F2 reads 98% against a calculated 100%.");
+    expect(await page.locator("#gold").evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
+    const sample = await download("gold_matched.toml");
+    const csv = (buffer: Buffer) => ({ buffer, name: "export.csv", mimeType: "text/csv" });
+    await picker.setInputFiles([csv(report), csv(balance)]);
+    await page.locator("#pair-status").filter({ hasText: "Selected CSVs" }).waitFor();
+    expect(await download("gold_matched.toml")).toEqual(sample);
+    const selector = page.getByLabel("Inspect a matched quarter");
+    await selector.selectOption({ index: 0 });
+    expect(await current.innerText()).toContain("−180 kg");
+    await selector.selectOption({ index: 4 });
+    await page.getByLabel("Print only the selected quarter").check();
+    const pdf = await page.pdf({ format: "A4" });
+    const print = Bun.spawnSync(["pdftotext", "-layout", "-", "-"], { stdin: pdf });
+    expect(print.exitCode).toBe(0);
+    const pages = print.stdout.toString().split("\f").filter(p => p.trim());
+    expect(pages).toHaveLength(1);
+    expect(pages[0]).toContain("F2 G5");
+    expect(pages[0]).toContain("F2 mismatch");
+    for (const bytes of [balance, report, sample]) expect(pages[0]!.replace(/\s/g, "")).toContain(digest(bytes));
+    const corrected = Buffer.from(report.toString().replace("0.98", "1"));
+    await picker.setInputFiles([csv(balance), csv(corrected)]);
+    await status.filter({ hasText: "24/24" }).waitFor();
+    expect(await status.innerText()).toContain("3 of 8 quarters flagged");
+    expect(await current.innerText()).toContain("−180 kg");
+    for (const period of ["2025Q2", "2025Q3", "2024Q1"]) {
+      await page.getByRole("button", { name: "Next exception" }).click();
+      expect(await current.innerText()).toContain(period);
+    }
+    expect(await page.locator("#pair-digests").innerText()).not.toContain(digest(sample));
+    await selector.selectOption({ index: 4 });
+    expect(await current.innerText()).toContain("All three reported ratios reproduce");
+    expect(await page.locator("#pair-action").textContent()).toBe("");
+    await picker.setInputFiles([csv(balance), csv(balance)]);
+    await status.filter({ hasText: "No comparison" }).waitFor();
+    expect(await saved.getAttribute("href")).toBeNull();
+    expect(await current.textContent()).toBe("");
+    expect(await page.locator("#pair-digests").textContent()).toBe("");
+    await page.emulateMedia({ media: "print" });
+    expect(await original.isVisible()).toBeFalse();
+    expect(await status.isVisible()).toBeTrue();
+    await page.emulateMedia({ media: "screen" });
+    // Start a real file digest, then leave before the asynchronous read can publish.
+    await page.evaluate(() => {
+      document.getElementById("pair-sample")!.click();
+      document.getElementById("pair-clear")!.click();
+    });
+    await page.getByLabel("Inspect a quarter").selectOption("2025Q4");
+    expect(await original.innerText()).toContain("2025Q4");
+    expect(await saved.getAttribute("href")).toBeNull();
+    expect(await current.textContent()).toBe("");
+  });
+}, 30000);
+
 test("the downloaded gold review separates offsets and pack errors on screen and paper", async () => {
   await offline(async page => {
     const period = page.getByLabel("Inspect a quarter");
@@ -49,7 +129,7 @@ test("the downloaded gold review separates offsets and pack errors on screen and
     expect(await current.innerText()).toContain("F2 mismatch");
     expect(await current.locator("td").nth(1).evaluate(el => getComputedStyle(el, "::before").content)).toBe('"Reported"');
     expect(await page.locator("#gold").evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
-    await page.locator("#gold summary").click();
+    await page.locator("#original-cli summary").click();
     const [download] = await Promise.all([page.waitForEvent("download"), page.locator("#gold-download").click()]);
     const actual = await Bun.file(await download.path()).text();
     expect(actual).toBe(await Bun.file(resolve(import.meta.dir, "../../tests/recon/gold_pack.toml")).text());

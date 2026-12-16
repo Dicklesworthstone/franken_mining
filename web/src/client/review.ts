@@ -1,5 +1,6 @@
 import { decision, holdbacks, pocketResult, score } from "../reconciliation";
-import { nextGoldQuarter } from "../gold";
+import { goldFinding, nextGoldQuarter } from "../gold";
+import { compareExports, fingerprint } from "../gold-exports";
 
 const mix = document.querySelector<HTMLInputElement>("#mix")!;
 const panel = document.querySelector<HTMLElement>("#decision")!;
@@ -58,8 +59,10 @@ const next = document.getElementById("gold-next")!;
 const output = document.getElementById("gold-scenario")!;
 const edited = document.querySelector<HTMLAnchorElement>("#gold-edited")!;
 const handoff = document.getElementById("gold-export")!;
-const fingerprint = document.getElementById("gold-digest")!;
-const original = decodeURIComponent(document.querySelector<HTMLAnchorElement>("#gold-download")!.href.split(",")[1]!);
+const scenarioDigest = document.getElementById("gold-digest")!;
+const embedded = (selector: string) =>
+  decodeURIComponent(document.querySelector<HTMLAnchorElement>(selector)!.getAttribute("href")!.split(",")[1]!);
+const original = embedded("#gold-download");
 let currentText = "";
 
 function showGold() {
@@ -79,12 +82,11 @@ function showGold() {
       currentText = text;
       edited.href = "data:text/plain;charset=utf-8," + encodeURIComponent(text);
       handoff.hidden = false;
-      fingerprint.textContent = crypto.subtle ? "Calculating worksheet hash…" : "Scenario fingerprint unavailable.";
-      crypto.subtle?.digest("SHA-256", new TextEncoder().encode(text)).then(bytes => {
-        if (text === currentText) fingerprint.textContent = "gold_scenario.toml · SHA-256 " +
-          Array.from(new Uint8Array(bytes), n => n.toString(16).padStart(2, "0")).join("");
+      scenarioDigest.textContent = "Calculating worksheet hash…";
+      fingerprint(new TextEncoder().encode(text).buffer).then(hash => {
+        if (text === currentText) scenarioDigest.textContent = "gold_scenario.toml · SHA-256 " + hash;
       }).catch(() => {
-        if (text === currentText) fingerprint.textContent = "Scenario fingerprint unavailable.";
+        if (text === currentText) scenarioDigest.textContent = "Scenario fingerprint unavailable.";
       });
       return;
     }
@@ -95,7 +97,7 @@ function showGold() {
   currentText = "";
   handoff.hidden = true;
   edited.removeAttribute("href");
-  fingerprint.textContent = "";
+  scenarioDigest.textContent = "";
 }
 goldPeriod.addEventListener("change", showGold);
 trial.addEventListener("input", showGold);
@@ -109,8 +111,101 @@ document.getElementById("gold-reset")!.addEventListener("click", () => {
   showGold();
 });
 
+// The CSV controls ship only in the standalone document, which has no network access.
+const csvFiles = document.querySelector<HTMLInputElement>("#pair-files");
+const pairedPeriod = document.querySelector<HTMLSelectElement>("#pair-period");
+let comparison: Awaited<ReturnType<typeof compareExports>> | undefined;
+function showPeriod() {
+  if (!comparison || !pairedPeriod) return;
+  if (pairedPeriod.selectedIndex < 0) pairedPeriod.selectedIndex = 0;
+  const entry = comparison.entries[pairedPeriod.selectedIndex]!;
+  const action = document.getElementById("pair-action")!;
+  action.textContent = entry.result.factors.flatMap((f, i) => f.matches ? [] :
+    [`Check ${entry.reportedCells[i]} in the reported file. F${i + 1} reads ${f.reported}% against a calculated ${f.percent}%.`]).join(" ");
+  action.hidden = !action.textContent;
+  document.getElementById("pair-next")!.hidden =
+    !comparison.entries.some(e => e !== entry && e.result.review);
+  // Only a validated quarter label and canonical numeric values enter the renderer.
+  document.getElementById("pair-result")!.innerHTML = goldFinding(entry.q, entry.line);
+  document.getElementById("pair-source")!.textContent = entry.source;
+}
+
+if (csvFiles && pairedPeriod) {
+  const paired = document.getElementById("paired")!;
+  const status = document.getElementById("pair-status")!;
+  const clear = document.getElementById("pair-clear")!;
+  const hashes = document.getElementById("pair-digests")!;
+  const download = document.querySelector<HTMLAnchorElement>("#pair-download")!;
+  let version = 0;
+  function reset(active: boolean) {
+    version++;
+    comparison = undefined;
+    for (const id of ["gold-original", "original-cli", "original-hash"])
+      document.getElementById(id)!.hidden = active;
+    clear.hidden = status.hidden = !active;
+    paired.hidden = true;
+    pairedPeriod!.replaceChildren();
+    document.getElementById("pair-result")!.replaceChildren();
+    document.getElementById("pair-action")!.textContent = "";
+    document.getElementById("pair-source")!.textContent = hashes.textContent = status.textContent = "";
+    download.removeAttribute("href");
+    return version;
+  }
+  async function load(files: Blob[], sample: boolean) {
+    const current = reset(true);
+    status.textContent = "Matching quarters…";
+    try {
+      const data = await compareExports(files, original);
+      if (current !== version) return;
+      const { entries } = data;
+      const factors = entries.flatMap(e => e.result.factors);
+      const mismatches = factors.filter(f => !f.matches).length;
+      const reviews = entries.filter(e => e.result.review).length;
+      const offsets = entries.filter(e => e.result.masked).length;
+      status.textContent = `${sample ? "Sample" : "Selected"} CSVs · ${entries[0]!.q.period} to ${entries.at(-1)!.q.period} · ` +
+        `${entries.length} matched · ${factors.length - mismatches}/${factors.length} ratios agree. ` +
+        `${reviews} of ${entries.length} quarters flagged, including ${offsets} with offsetting deviations.`;
+      let first = -1;
+      for (const [index, { q, result }] of entries.entries()) {
+        const cues = result.factors.flatMap((f, i) => f.matches ? [] : [`F${i + 1} mismatch`]);
+        if (cues.length && first < 0) first = index;
+        if (result.masked) cues.push("Offset");
+        pairedPeriod!.add(new Option(`${q.period} · ${cues.join(" + ") || (result.review ? "Outside band" : "In band")}`));
+      }
+      pairedPeriod!.selectedIndex = first >= 0 ? first : Math.max(0, entries.findIndex(e => e.result.review));
+      hashes.textContent = `SHA-256 · Balance CSV ${data.balanceHash}\nReported CSV ${data.reportedHash}\ngold_matched.toml ${data.hash}`;
+      download.href = "data:text/plain;charset=utf-8," + encodeURIComponent(data.text);
+      comparison = data;
+      showPeriod();
+      paired.hidden = false;
+    } catch (error) {
+      if (current !== version) return;
+      reset(true);
+      status.textContent = "No comparison. " + (error instanceof TypeError || error instanceof DOMException
+        ? "Check that both CSV files are readable UTF-8." : error instanceof Error ? error.message : "Check both files.");
+    }
+  }
+  pairedPeriod.addEventListener("change", showPeriod);
+  document.getElementById("pair-next")!.addEventListener("click", () => {
+    if (!comparison) return;
+    const entries = comparison.entries;
+    const next = entries.findIndex((e, i) => i > pairedPeriod.selectedIndex && e.result.review);
+    pairedPeriod.selectedIndex = next < 0 ? entries.findIndex(e => e.result.review) : next;
+    showPeriod();
+  });
+  clear.addEventListener("click", () => reset(false));
+  document.getElementById("pair-sample")!.addEventListener("click", () =>
+    load(["balance", "reported"].map(k => new Blob([embedded(`a[download="${k}.csv"]`)])), true));
+  csvFiles.addEventListener("change", () => {
+    const files = [...(csvFiles.files ?? [])];
+    csvFiles.value = "";
+    void load(files, false);
+  });
+}
+
 // History traversal can restore form values after the module and pageshow run.
 function refresh() {
+  showPeriod();
   showGold();
   replay();
   compareLots();
@@ -128,8 +223,7 @@ async function check(files: File[], pair: HTMLElement) {
     const index = files.findIndex((f) => f.size === Number(pin.dataset.bytes));
     if (index < 0) return "File size differs. Choose the linked originals for this quarter.";
     const bytes = await files.splice(index, 1)[0]!.arrayBuffer();
-    const digest = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
-    if (Array.from(digest, (v) => v.toString(16).padStart(2, "0")).join("") !== pin.dataset.hash)
+    if (await fingerprint(bytes) !== pin.dataset.hash)
       return "SHA-256 differs. This revision cannot be compared.";
     verified.push(bytes);
   }

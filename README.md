@@ -27,6 +27,27 @@ can assess forecasts against later outcomes. Each example below runs on checked-
 [blend planning](docs/cli/WORKED_EXAMPLES.md#bound-a-recovery-decision-with-untested-ore), and
 [forecast assessment](docs/cli/WORKED_EXAMPLES.md#assess-a-frozen-forecast-cohort).
 
+### Can you find the wrong cell in two quarterly spreadsheets?
+
+**DESIGN.** Open the downloaded mine review in a browser and choose **Compare two spreadsheets**,
+then **Compare sample files**. The two synthetic CSVs list the same quarters in opposite orders.
+The review matches the declared project, stream, ownership basis, profile and quarter before
+comparing ratios. The reported file's G5 says 98% for 2025Q1. The balance gives 100%.
+
+**FACT (synthetic example).** Expand **Edit and recheck the two CSV files**. Save both files,
+change only G5 in the reported file from `0.98` to `1` and select both together. Agreement rises
+from 23/24 to 24/24. **Next exception** still takes you through three flagged quarters. The first
+quarter's 180 kg discrepancy survives the reporting correction.
+
+**DESIGN.** Use invented data only. This offline exercise accepts the Example Ridge templates
+with 1–40 consecutive quarters, whole kilograms and decimal ratios, up to 64 KiB per UTF-8 CSV.
+It cannot detect periods omitted from both ends of both files. A different profile, missing
+counterpart, duplicate quarter or broken inventory join withholds the entire comparison.
+Keep the two CSVs alongside the downloaded worksheet. Its comments record their original
+SHA-256 hashes and cell locations. Run `fmine recon run --input gold_matched.toml --json`
+with the matching factor registry. This replays the worksheet arithmetic. Checking the mapping
+also requires the source CSVs. No site data, analyst time savings or operating results are implied.
+
 ### Can a mine-to-mill result of 100% hide a 180 kg discrepancy?
 
 **DESIGN.** In the [mine review](web/src/review.ts), choose **Synthetic case · Find the 180 kg gap**.

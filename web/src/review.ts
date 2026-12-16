@@ -3,6 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { escape, repo } from "./layout";
 import { assessGold, goldFinding, type GoldQuarter } from "./gold";
+import { goldTemplates } from "./gold-exports";
 import { decision, holdbacks, micro, pocketResult } from "./reconciliation";
 
 const root = resolve(import.meta.dir, "../..");
@@ -180,7 +181,42 @@ export function goldExample(read = (name: string) => readFileSync(resolve(root, 
   return { text, rows: quarter, lines, sheetHash, registryHash };
 }
 
-function goldReview() {
+function exportExercise(rows: GoldQuarter[]) {
+  const { balance, reported } = goldTemplates(rows);
+  return `<div class="screen" id="gold-import" hidden data-interactive>
+    <h3>Do the two spreadsheets agree?</h3>
+    <p>One file starts with the newest quarter. The other starts with the oldest. Match them by quarter to find the reporting error.</p>
+    <div class="actions">
+      <button class="btn go" type="button" id="pair-sample">Compare sample files</button>
+      <button type="button" class="btn" id="pair-clear" hidden>Return to original example</button>
+    </div>
+    <details><summary>Edit and recheck the two CSV files</summary>
+      <div class="actions">
+        <a download="balance.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(balance)}">Balance CSV ↓</a>
+        <a download="reported.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(reported)}">Reported ratios CSV ↓</a>
+      </div>
+      <p>Try changing G5 in the reported file from 0.98 to 1. Select both files together. Which quarters still need review?</p>
+      <p>Use invented data only. Keep the headers and Example Ridge identifiers. Use 1–40 consecutive quarters, whole kg and decimal ratios (1 = 100%). Only submitted periods are checked. Each UTF-8 CSV must fit within 64 KiB.</p>
+      <label>Compare two local CSVs<input type="file" id="pair-files" multiple accept=".csv" autocomplete="off"></label>
+    </details>
+  </div>
+  <p role="status" id="pair-status" hidden></p>
+  <div id="paired" hidden>
+    <div class="actions screen">
+      <label for="pair-period">Inspect a matched quarter</label>
+      <select id="pair-period" autocomplete="off"></select>
+      <button class="btn" type="button" id="pair-next" hidden>Next exception →</button>
+    </div>
+    <p id="pair-action" hidden></p>
+    <div class="gold-findings" id="pair-result" aria-live="polite"></div>
+    <p id="pair-source"></p>
+    <a id="pair-download" class="screen" download="gold_matched.toml">Download matched worksheet</a>
+    <code class="screen">fmine recon run --input gold_matched.toml --json</code>
+    <small id="pair-digests"></small>
+  </div>`;
+}
+
+function goldReview(offline: boolean) {
   const { text, rows, lines, sheetHash, registryHash } = goldExample();
   const results = rows.map(assessGold);
   const comparisons = results.flatMap(r => r.factors);
@@ -192,6 +228,8 @@ function goldReview() {
     <p class="micro">Example Ridge · Synthetic gold reconciliation</p>
     <h2 class="screen">Would you sign off on <em class="g">100%?</em></h2>
     <h2 class="print">Quarterly gold reconciliation</h2>
+    ${offline ? exportExercise(rows) : `<p class="screen note"><a href="/mine-review.html" download="FrankenMining-review.html">Compare two synthetic CSVs offline ↓</a> · Open the downloaded review and choose “Compare sample files” to trace a discrepancy to its spreadsheet cell.</p>`}
+    <div id="gold-original">
     <p>Across the original eight quarters, <b>${comparisons.filter(f => f.matches).length} of ${comparisons.length}</b> reported ratios reproduce.
       <b>${results.filter(r => r.review).length} quarters</b> need review, including <b>${results.filter(r => r.masked).length}</b> where opposing deviations cancel out.</p>
     <div class="actions screen" data-interactive hidden>
@@ -219,7 +257,7 @@ function goldReview() {
         </div>
       </fieldset>
     </div>
-    <div id="gold-results" aria-live="polite">${rows.map((q, i) =>
+    <div class="gold-findings" id="gold-results" aria-live="polite">${rows.map((q, i) =>
       `<div data-period="${q.period}"${i ? " hidden" : ""}>${goldFinding(q, lines[i]!)}</div>`).join("")}
       <div id="gold-scenario" data-period="2026Q1" hidden></div></div>
     <div id="gold-export" hidden>
@@ -227,18 +265,19 @@ function goldReview() {
       <code class="screen">fmine recon run --input gold_scenario.toml --json</code>
       <small id="gold-digest"></small>
     </div>
+    </div>
     <p class="note">North pit to mill A · 100% project basis · kg of contained gold. Flag a ratio more than 5 percentage points from 100% or a reported difference above 0.01 percentage points. Checks use exact fractions before rounding. A difference alone cannot establish loss or cause.</p>
     <div class="actions screen" data-interactive hidden>
       <button class="btn" id="gold-print" type="button">Print review</button>
       <label><input type="checkbox" id="gold-only" autocomplete="off"> Print only the selected quarter</label>
     </div>
-    <details class="screen"><summary>Reproduce the comparison with the CLI</summary>
+    <details class="screen" id="original-cli"><summary>Reproduce the comparison with the CLI</summary>
       <p>Use the open-pit gold definitions in registries/ffactors.toml at c6306c2b. Run from the repository root with the downloaded worksheet.</p>
       <a id="gold-download" href="data:text/plain;charset=utf-8,${encodeURIComponent(text)}" download="gold_pack.toml">Download the original eight quarters</a>
       <code>fmine recon run --input gold_pack.toml --json</code>
       <p>Find the selected period in payload.quarters. Follow f2_claims.root to trace the mill and stock measurements.</p>
     </details>
-    <small>Original gold_pack.toml · SHA-256 ${sheetHash}<br>ffactors.toml · SHA-256 ${registryHash}</small>
+    <small><span id="original-hash">Original gold_pack.toml · SHA-256 ${sheetHash}<br></span>ffactors.toml · SHA-256 ${registryHash}</small>
   </section>`;
 }
 
@@ -279,11 +318,11 @@ export function review(offline = false) {
     <header class="opening"><p class="micro">FrankenMining / Mine reconciliation</p>
     <h1>What do <em class="g">ounces leave out?</em></h1>
     <p class="lede">At Kibali and Pueblo Viejo, the gold totals below differ by less than 2% from their respective estimates. FrankenMining helps teams trace the larger differences in tonnes and grade before relying on the next forecast.</p>
-    <div class="actions screen"><a class="btn go" href="#gold">Synthetic case · Find the 180 kg gap ↓</a><a href="#shift">Try the disputed close</a><button class="btn" id="print" data-interactive hidden>Print or save PDF</button>${offline ? "" : '<a class="btn" href="/mine-review.html" download="FrankenMining-review.html">Save offline copy</a>'}<a href="#pilot">Evaluate at a site</a></div>
+    <div class="actions screen"><a class="btn go" href="#gold">Synthetic case · Find the 180 kg gap ↓</a><a href="#shift">Try the disputed close</a><button class="btn" id="print" data-interactive hidden>Print or save PDF</button>${offline ? '<a href="#gold-import">Compare two spreadsheets</a>' : '<a class="btn" href="/mine-review.html" download="FrankenMining-review.html">Save offline copy</a>'}<a href="#pilot">Evaluate at a site</a></div>
     <p class="note">Independent analysis of public reports. No issuer affiliation or endorsement. No confidential data required.</p></header>
     ${publicCases()}
     <div class="review-page">${partnerCheck()}${exercise()}</div>
-    ${goldReview()}
+    ${goldReview(offline)}
     <div class="review-page">${forecasts()}${pilot()}</div>
     <details class="screen" data-pagefind-ignore><summary>Workbook reader · fflate license</summary><small>${escape(license)}</small></details>
   </article>`;
