@@ -29,9 +29,10 @@ from decimal import Decimal, localcontext
 from fractions import Fraction as F
 from pathlib import Path
 
-sys.dont_write_bytecode = True
-ROOT = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
-sys.path.insert(0, str(ROOT / "scripts/oracle"))
+ROOT = Path(sys.argv[1]).resolve() if __name__ == "__main__" and len(sys.argv) > 1 else Path(__file__).resolve().parents[2]
+if __name__ == "__main__":
+    sys.dont_write_bytecode = True
+    sys.path.insert(0, str(ROOT / "scripts/oracle"))
 import census2
 import formats
 import mine_stats_census as ms
@@ -270,6 +271,39 @@ def fallback(e0, e1):
             "prior_full_component_sums_match": all(components_foot(e, "components") for e in (e0, e1))}, None
 
 
+def additive_ranges(endpoints):
+    """DESIGN. Exact corner extrema for the two products in the signed decomposition."""
+    def product(x, y):
+        corners = [1000 * a * b for a in x for b in y]
+        return min(corners), max(corners)
+
+    cost, reciprocal, lines = [], [], defaultdict(list)
+    for e in endpoints:
+        a = e["aisc"]
+        q, h = a["Q"]["value"], a["Q"]["half"]
+        if q <= h:
+            raise ValueError("sold ounces include zero in rounding range")
+        reciprocal.append((1 / (q + h), 1 / (q - h)))
+        # A printed dash contributes zero. A rounded numeric zero retains its half-step.
+        radius = sum(c["half"] or 0 for c in a["components"])
+        cost.append((a["C"]["value"] - radius, a["C"]["value"] + radius))
+        for part in a["frontier"]:
+            half = (part["half"] or 0) if part["line"].startswith("block2:") else sum(
+                c["half"] or 0 for c in a["components"] if c["line"].startswith("block1:"))
+            value = component_value(part)
+            lines[part["line"]].append((value - half, value + half))
+
+    def mean(x, y):
+        return (x[0] + y[0]) / 2, (x[1] + y[1]) / 2
+
+    def change(x, y):
+        return y[0] - x[1], y[1] - x[0]
+
+    out = {line: product(change(*values), mean(*reciprocal)) for line, values in lines.items()}
+    out["volume"] = product(mean(*cost), change(*reciprocal))
+    return out
+
+
 def lmdi(p0, p1):
     a0, a1 = 1000 * p0["C"] / p0["Q"], 1000 * p1["C"] / p1["Q"]
     weight = logmean(dec(a1), dec(a0))
@@ -317,11 +351,10 @@ def interval_bars(e0, e1):
     return out
 
 
-def main():
-    registry = tomllib.loads((ROOT / "registries/sources/barrick.toml").read_text())
+def read_endpoints(registry, directory):
     sources, releases, physical, aisc, issues = {}, {}, {}, {}, []
     for src in registry["source"]:
-        path = ROOT / registry["corpus_dir"] / src["file"]
+        path = directory / src["file"]
         blob = path.read_bytes()
         if len(blob) != src["bytes"] or hashlib.sha256(blob).hexdigest() != src["sha256"]:
             raise ValueError(f"registered bytes/hash mismatch: {src['file']}")
@@ -331,6 +364,12 @@ def main():
         elif src["kind"] == "aisc_reconciliation":
             aisc[src["quarter"]], found = aisc_endpoints(src, path)
             issues.extend(found)
+    return sources, releases, physical, aisc, issues
+
+
+def main():
+    registry = tomllib.loads((ROOT / "registries/sources/barrick.toml").read_text())
+    sources, releases, physical, aisc, issues = read_endpoints(registry, ROOT / registry["corpus_dir"])
     _, ledger_rows = census2.run(str(ROOT), displayed=True)
     share_decisions = {}
     for _, row in share_census.run(str(ROOT)):
@@ -347,6 +386,11 @@ def main():
     site_identities, _ = ms.site_sheet_instances(ms_releases)
     instances = (ms.ownership_instances(ms_releases) + ms.quarter_sum_instances(ms_releases) + site_identities
                  + ms.sqs_instances(ms_releases, ms.Registry(str(ROOT / "registries/sources/barrick.toml"))))
+    pairs = compare_pairs(registry, sources, releases, physical, aisc, aisc_bad, instances)
+    print_census(registry, issues, pairs)
+
+
+def compare_pairs(registry, sources, releases, physical, aisc, aisc_bad, instances):
     ms_bad = defaultdict(list)
     for item in instances:
         if item["state"] in ("iii", "v"):
@@ -442,6 +486,10 @@ def main():
                                              "balance_shift": control["bars"]["B"] - pair["lmdi"]["bars"]["B"],
                                              "closure_error": control["closure_error"], "non_identifying": True}
             pairs.append(pair)
+    return pairs
+
+
+def print_census(registry, issues, pairs):
     gold = [p for p in pairs if p["scope"] == "gold_site"]
     eligible = [p for p in gold if p["kind"] == "lmdi"]
     summary = {"gold_site_pairs": len(gold), "gold_by_kind": dict(sorted(Counter(p["kind"] for p in gold).items())),

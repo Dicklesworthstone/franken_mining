@@ -22,7 +22,7 @@ main{padding-top:18px}
 #sheets{margin-bottom:14px}
 #sheets button{font-size:14px;font-weight:600}
 #sheets [aria-pressed=true]{background:var(--teal);border-color:var(--teal);color:white}
-#sheets>div{display:flex;gap:6px}
+#sheets>div{display:flex;flex-wrap:wrap;gap:6px}
 #excluded{margin:12px 0}
 [hidden]{display:none!important}
 h2{font-size:clamp(26px,3vw,35px);letter-spacing:-.02em;margin:12px 0 4px}
@@ -66,6 +66,14 @@ code{font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;white-space:nor
 .reading code,.note code{display:block;margin-top:10px}
 .reading code{white-space:pre-line}
 .change{color:var(--teal);font-size:17px;font-weight:650;margin-bottom:10px}
+.effect{margin:12px 0;break-inside:avoid}
+.effect .between{gap:2px 12px}
+.track{position:relative;background:#edf1ee;height:10px;margin:5px 0}
+.track:before{content:"";position:absolute;left:50%;top:-2px;height:14px;border-left:1px solid var(--ink)}
+.track span{display:block;position:absolute;height:100%;background:var(--teal)}
+.track .increase{background:var(--rust)}
+.uncertain{color:var(--rust);font-weight:600}
+.effect .basis{font-variant-numeric:tabular-nums}
 .note{padding:12px 15px;background:#fdf6e9;border-left:3px solid #c28442}
 .cost{margin:14px 0;font-size:14px}
 .cost h3{margin:0 0 6px}
@@ -77,7 +85,8 @@ code{font:12px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;white-space:nor
 details{border-top:1px solid var(--rule);margin-top:14px;font-size:14px}
 summary{font-weight:600;padding:12px 0;color:var(--teal)}
 .evidence{display:grid;gap:14px}
-.evidence code{display:block}
+.evidence code,.cells code{display:block}
+.cells b{display:block;margin-top:10px}
 .operand{border-top:1px solid #e6ece8;padding:8px 0}
 .operand b{font-weight:600}
 .linked .note{margin:14px 0}
@@ -131,6 +140,7 @@ footer{margin-top:20px;font-size:13px;overflow-wrap:anywhere}
     <div>
       <button id="visible" aria-pressed="true">Visible sheets</button>
       <button id="hidden" aria-pressed="false">Hidden sheets</button>
+      <button id="gold" aria-pressed="false">AISC changes</button>
     </div>
     <p id="excluded" class="note" hidden></p>
   </section>
@@ -157,13 +167,14 @@ footer{margin-top:20px;font-size:13px;overflow-wrap:anywhere}
 "use strict";
 const $ = selector => document.querySelector(selector);
 const {summary:s, latest, sources, cases:visibleCases, region, components, selected_component,
-  excluded, selected_hidden} = JSON.parse($("#workbooks").textContent);
+  excluded, selected_hidden, bridges, selected_rate} = JSON.parse($("#workbooks").textContent);
 let cases=visibleCases;
 const names = {
   value:"Amount changed", iii:"Total differs from sum", token:"Symbol changed",
   registered_basis_correction:"Ownership conflict", region_map:"Regional boundary",
   iv:"Cost basis unresolved", ii:"Reconstructed rate", v:"Missing input",
-  glyph:"Symbol variant", display_refused:"Display unavailable", linked:"Linked discrepancies"
+  glyph:"Symbol variant", display_refused:"Display unavailable", linked:"Linked discrepancies",
+  lmdi:"Six factors · LMDI", additive_fallback:"Cost lines and volume", refused:"Comparison refused"
 };
 const notes = {
   value:"The same period appears with a different amount. Compare the two cited cells and ask what changed before using the later figure.",
@@ -187,7 +198,8 @@ const query = $("#query"), category = $("#category"), site = $("#site"), list = 
 const number = n => n.toLocaleString("en-US");
 const plural = (n,noun) => number(n)+" "+noun+(n===1?"":"s");
 const title = text => text.charAt(0).toUpperCase() + text.slice(1);
-const metric = c => c.category==="linked" ?
+const metric = c => c.start ? c.line+" · "+c.start+" → "+c.period :
+  c.category==="linked" ?
   c.line+" · "+c.observations[0].vintage.slice(0,4)+" filings · "+(c.joint_only?"Joint only":"Individual checks fail") :
   (metrics[c.line] || title(c.line.replace(/^site::?/,"").replaceAll(":", " · ")))+
     (cases===excluded && c.observations?" · "+c.observations[0].vintage+" workbook":"");
@@ -216,6 +228,8 @@ function displayed(o){
   return o.shown;
 }
 const groups = Object.keys(names);
+bridges.sort((a,b)=>groups.indexOf(a.category)-groups.indexOf(b.category) ||
+  b.period.localeCompare(a.period) || a.subject.localeCompare(b.subject));
 for(const items of [visibleCases,excluded]) items.sort((a,b)=>groups.indexOf(a.category)-groups.indexOf(b.category) ||
   end(a).localeCompare(end(b)) || a.subject.localeCompare(b.subject) || a.line.localeCompare(b.line));
 const coverage="Through " + latest + "  ·  " + plural(s.workbooks,"workbook") + "  ·  ";
@@ -235,16 +249,23 @@ stat("iii","Totals to reconcile");
 stat("iv","Unresolved cost rates");
 stat("linked","Linked discrepancies");
 const hidden=s.hidden_aisc;
-$("#sheets").hidden=!hidden.tables;
+$("#sheets").hidden=!hidden.tables && !bridges.length;
+$("#hidden").hidden=!hidden.tables;
+$("#gold").hidden=!bridges.length;
 $("#excluded").textContent="Excluded from visible results. These worksheets were hidden in the source workbooks. "+
   "Each exception is shown separately, including repeated calculations. No publication date is inferred.";
-function chooseSheets(useHidden){
-  cases=useHidden?excluded:visibleCases;
-  $("#visible").setAttribute("aria-pressed",String(!useHidden));
+function chooseSheets(items){
+  cases=items;
+  const useHidden=cases===excluded;
+  $("#visible").setAttribute("aria-pressed",String(cases===visibleCases));
   $("#hidden").setAttribute("aria-pressed",String(useHidden));
-  $(".metrics").hidden=useHidden;
+  $("#gold").setAttribute("aria-pressed",String(cases===bridges));
+  $(".metrics").hidden=cases!==visibleCases;
   $("#excluded").hidden=!useHidden;
-  $("#scope").textContent=useHidden?coverage+plural(hidden.tables,"hidden table")+" · "+hidden.instances+" checks · "+
+  const g=s.gold_aisc;
+  $("#scope").textContent=cases===bridges?coverage+g.pairs+" gold site comparisons · "+g.lmdi+" LMDI · "+
+    g.additive_fallback+" by cost line · "+g.refused+" refused · "+g.sign_not_determined+" of "+g.bars+" effects include zero":
+    useHidden?coverage+plural(hidden.tables,"hidden table")+" · "+hidden.instances+" checks · "+
     hidden.by_state.i+" consistent · "+hidden.by_state.np+" unpublished · "+excluded.length+" exceptions":visibleScope;
   query.value="";
   category.length=site.length=1;
@@ -252,8 +273,9 @@ function chooseSheets(useHidden){
   for(const name of [...new Set(cases.map(c=>c.subject))].sort()) site.add(new Option(name,name));
   filter();
 }
-$("#visible").onclick=()=>chooseSheets(false);
-$("#hidden").onclick=()=>chooseSheets(true);
+$("#visible").onclick=()=>chooseSheets(visibleCases);
+$("#hidden").onclick=()=>chooseSheets(excluded);
+$("#gold").onclick=()=>chooseSheets(bridges);
 const info = $("#method .evidence");
 el(info,"p",number(s.aisc_targets)+" visible cost calculations include "+number(s.aisc_targets-s.aisc_first_registered)+
   " repeat appearances. Of "+number(s.aisc_comparisons)+" cost line comparisons, "+number(s.aisc_non_numeric_comparisons)+
@@ -367,6 +389,80 @@ function showLinked(c,files){
     el(row,"code",o.at);
   }
 }
+function showBridge(c,files){
+  const signed=n=>n.toLocaleString("en-US",{signDisplay:"exceptZero",maximumFractionDigits:2});
+  const record=(parent,refs)=>{
+    const bySheet=new Map();
+    for(const at of refs){
+      files.add(at.split(":")[0]);
+      const [sheet,cell]=at.split("!");
+      if(!bySheet.has(sheet)) bySheet.set(sheet,[]);
+      bySheet.get(sheet).push(cell);
+    }
+    for(const [sheet,cells] of bySheet) el(parent,"code",sheet+"!"+cells.join(", "));
+  };
+  el(detail,"p","Original quarterly releases · Gold sites only · Descriptive arithmetic. These figures cannot establish a cause.","muted basis");
+  const labels={cost:"Total cost",tonnes:"Tonnes processed",grade:"Grade",recovery:"Recovery",balance:"Production balance",
+    sales_timing:"Sales timing",volume:"Sales volume","line:total_cash_costs_aggregate":"Total cash costs (aggregate)"};
+  const label=name=>labels[name]||title(name.replace(/^line:/,"").replace(/#\d+$/,""));
+  if(c.code){
+    el(detail,"h3",c.code+" · No change calculated");
+    const reasons={
+      first_published_aisc_absent:"No original cost column for this site. A later reprint cannot fill the gap.",
+      physical_share_unprinted:"The Mine Stats site header omits the ownership share.",
+      summary_and_physical_share_not_confirmed:"The summary and site data do not confirm the same ownership share.",
+      site_sheet:"The summary and site figures could not be reconciled.",
+      site_quarter_sum:"The quarter figures could not be reconciled with the cumulative figure."
+    };
+    for(const reason of new Set(c.reasons)){
+      const [release,key,state]=reason.split(":");
+      el(detail,"p",release+" · "+(reasons[key]||key.replaceAll("_"," "))+(state?" State "+state+".":""),"note");
+    }
+  }else{
+    const readings=el(detail,"div",null,"pair");
+    for(const o of c.observations){
+      const box=el(readings,"div",null,"reading"), f=o.factors;
+      el(box,"small",o.period+" · "+sharePercent(o)+" attributable");
+      el(box,"div",number(Number(o.shown))+" USD/oz","value");
+      el(box,"p","Recomputed "+number(o.computed)+" · Gap "+signed(o.gap)+" USD/oz","basis");
+      el(box,"p",o.cost+" USD million · "+o.sold+" koz sold");
+      el(box,"p",f.T+" kt processed · "+f.g+" g/t · "+f.R+" recovery · "+f.produced+" koz produced","basis muted");
+      el(box,"code","Rate · "+o.at);
+      el(box,"code","Cost · "+o.cost_at);
+      el(box,"code","Sales · "+o.sold_at);
+    }
+    el(detail,"p","Printed change "+signed(c.printed)+" USD/oz","change");
+    el(detail,"p","Recomputed from cost and ounces sold "+signed(c.delta)+" USD/oz. The change in the gap between printed and recomputed rates accounts for "+signed(c.gap)+" USD/oz.");
+    el(detail,"h3","Breakdown of the recomputed change · USD/oz");
+    el(detail,"p",c.category==="lmdi"?"Log-mean Divisia index (LMDI). Balance compares reported production with metal implied by feed and recovery. Sales timing compares sales with production.":
+      "Physical factors cannot support LMDI. This comparison uses reported total cash costs, signed sustaining adjustments and the change in ounces sold.","basis");
+    el(detail,"p","Ranges allow for rounding in the filings. They are not confidence intervals. Effects are rounded separately.","basis muted");
+    const max=Math.max(...c.effects.map(b=>Math.abs(b.v)));
+    for(const b of c.effects){
+      const effect=el(detail,"div",null,"effect"), heading=el(effect,"div",null,"between");
+      el(heading,"b",label(b.name)); el(heading,"b",signed(b.v));
+      const track=el(effect,"div",null,"track"), bar=el(track,"span",null,b.v>0?"increase":"");
+      track.setAttribute("aria-hidden","true");
+      const width=max?50*Math.abs(b.v)/max:0;
+      bar.style.width=width+"%";
+      bar.style.left=(b.v<0?50-width:50)+"%";
+      const range=el(effect,"p",signed(Math.floor(b.lo*100)/100)+" to "+signed(Math.ceil(b.hi*100)/100),"basis muted");
+      if(b.uncertain) el(range,"span"," · Direction uncertain","uncertain");
+    }
+    if(c.grade_shift!=null) el(detail,"p","Illustration only. Raising the second grade by 10% with production held fixed shifts the grade effect by "+
+      signed(c.grade_shift)+" and balance by "+signed(-c.grade_shift)+" USD/oz. The total stays the same.","note");
+  }
+  const evidence=el(detail,"details",null,"cells");
+  el(evidence,"summary",c.code?"Source cells":"Source cells and calculation rules");
+  for(const o of c.observations){
+    el(evidence,"b",o.period+" · Original inputs");
+    record(evidence,o.inputs.map(v=>v.at));
+  }
+  for(const b of c.effects){
+    el(evidence,"b",label(b.name)+" · "+b.rule);
+    record(evidence,b.refs);
+  }
+}
 function show(index){
   detail.replaceChildren();
   if(index<0){
@@ -380,6 +476,11 @@ function show(index){
   el(detail,"h2",c.subject+" · "+period(c));
   el(detail,"p",metric(c),"muted");
   const files = new Set();
+  if(cases===bridges){
+    showBridge(c,files);
+    showSources(files);
+    return;
+  }
   if(c.category==="linked"){
     showLinked(c,files);
     showSources(files);
@@ -509,9 +610,10 @@ $("#reset").onclick=()=>{query.value=category.value=site.value="";filter();query
 let opened=[];
 window.onbeforeprint=()=>{opened=[...document.querySelectorAll("details:not([open])")];for(const d of opened)d.open=true;};
 window.onafterprint=()=>{for(const d of opened)d.open=false;};
-chooseSheets(Boolean(selected_hidden));
-if(selected_component || selected_hidden){
-  const initial=cases.findIndex(c=>selected_hidden?c.observations[0].at===selected_hidden:c.component===selected_component);
+chooseSheets(selected_rate?bridges:selected_hidden?excluded:visibleCases);
+if(selected_component || selected_hidden || selected_rate){
+  const initial=cases.findIndex(c=>selected_rate?c.observations.at(-1).at===selected_rate:
+    selected_hidden?c.observations[0].at===selected_hidden:c.component===selected_component);
   if(initial>=0){
     show(initial);
     list.scrollTop=list.children[initial].getBoundingClientRect().top-list.getBoundingClientRect().top;

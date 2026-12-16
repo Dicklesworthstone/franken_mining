@@ -12,7 +12,7 @@ import re
 import sys
 import tomllib
 from collections import Counter, defaultdict
-from decimal import Decimal, InvalidOperation
+from decimal import Decimal, InvalidOperation, localcontext
 from fractions import Fraction
 from pathlib import Path
 
@@ -28,6 +28,9 @@ from mine_stats_extract3 import detail_metal
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 import register_vintage as vintage
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "repro/barrick"))
+import waterfall_census as waterfall
 
 
 def read_json(path, *, parse_float=float):
@@ -1845,6 +1848,194 @@ def main():
             site_path=args.site_quarters, checks_path=args.site_checks)
 
 
+def original_gold_pairs(profile, directory, identities, targets, displayed):
+    """DESIGN. Freeze the gold population from original quarter columns before reading the receipt."""
+    sources, releases, physical, aisc, issues = waterfall.read_endpoints(profile, directory)
+    if issues:
+        raise ValueError(f"missing original AISC sheet: {issues[0]}")
+    # E860. Use operating NCI only for COS/oz, unlike the historical E877 share census.
+    bad = defaultdict(list)
+    shares = {s["subject"]: Fraction(s["num"], s["den"]) for s in profile.get("share", [])}
+    sources_by_file = {s["file"]: s["quarter"] for s in sources.values()}
+    for (at, family), target in targets.items():
+        subject, citations, _ = target
+        file, sheet = at.split("!", 1)[0].split(":", 1)
+        endpoint = aisc.get(sources_by_file[file], {}).get(subject)
+        if not endpoint or endpoint["table"][:2] != (file, sheet):
+            continue
+        state = aisc_result(target, displayed, shares)[0]
+        if state in ("iii", "v"):
+            chosen = {v["at"] for v in [endpoint["C"], endpoint["Q"], endpoint["P"],
+                                        *endpoint["components"], *endpoint["frontier"]]}
+            if any(ref in chosen for ref, _ in citations):
+                bad[(*endpoint["table"], subject)].append(dict(family=family, state=state))
+    with localcontext() as ctx:
+        ctx.prec = 80
+        pairs = waterfall.compare_pairs(profile, sources, releases, physical, aisc, bad, identities)
+    return {(r["subject"], r["from"], r["to"]): r for r in pairs if r["scope"] == "gold_site"}
+
+
+def gold_effects(pair, claims, context, cost_inputs, ounces):
+    endpoints = pair["endpoints"]
+    if pair["kind"] == "lmdi":
+        factors = {"cost": ("C", []), "tonnes": ("T", ["T"]), "grade": ("g", ["g"]),
+                   "recovery": ("R", ["R"]), "balance": ("B", waterfall.FIELDS),
+                   "sales_timing": ("S", ["produced"])}
+        for name, (factor, deps) in factors.items():
+            refs = {e["physical"]["factors"][k]["at"] for k in deps for e in endpoints}
+            box = pair["intervals"][factor]
+            yield (name, "waterfall.lmdi." + name, pair["lmdi"]["bars"][factor],
+                   (box["lower"], box["upper"]), cost_inputs | refs)
+    else:
+        ranges = waterfall.additive_ranges(endpoints)
+        for line, value in pair["fallback"]["line_bars"].items():
+            refs = {c["at"] for e in endpoints for c in e["aisc"]["frontier"] if c["line"] == line}
+            names = {f"{claims[ref]['line']}#{claims[ref]['occurrence']}" for ref in refs}
+            if len(refs) != 2 or len(names) != 1:
+                raise ValueError(f"unmatched cost line {line}")
+            name = names.pop() if line.startswith("block2:") else "total_cash_costs_aggregate"
+            yield "line:" + name, "waterfall.additive.line", value, ranges[line], context | ounces | refs
+        yield "volume", "waterfall.additive.volume", pair["fallback"]["volume_effect"], ranges["volume"], cost_inputs
+
+
+def check_gold_pair(row, pair, claims):
+    """Validate signed effects and their evidence. Render only independently checked quantities."""
+    def require(test, field):
+        if not test:
+            raise ValueError(f"incorrect gold AISC {field} for {pair['subject']} {pair['from']} to {pair['to']}")
+
+    def close(value, reference, tolerance=1e-9):
+        return (type(value) in (int, Decimal, float) and math.isfinite(value)
+                and abs(float(value) - float(reference)) <= tolerance)
+
+    def check_value(item, value, rule, refs):
+        require(item["rule"] == rule and item["rules_version"] == "m0-waterfall/1"
+                and item["in"] == sorted(refs) and close(item["v"], value), rule)
+        if rule != "waterfall.closure":
+            require(item["exact"] == (str(value) if isinstance(value, Fraction) else None), rule + " exact")
+
+    require(row["kind"] == pair["kind"], "method")
+    endpoints = pair["endpoints"]
+    case = dict(category=pair["kind"], subject=pair["subject"], period=pair["to"], start=pair["from"],
+                line="AISC per ounce sold", observations=[], effects=[], reasons=pair["reasons"])
+    context, inputs, ounces, printed = {}, set(), set(), set()
+    stopped = False
+    for position, e in enumerate(endpoints):
+        a, physical = e["aisc"], e["physical"]
+        refs = [v for _, v in e["summary_share"]]
+        selected = set()
+        if physical:
+            header = physical["physical_header"]
+            context[header["at"].split("!")[0] + "!A1"] = header["sha256"]
+            selected.update(v["at"] for v in physical["factors"].values() if "at" in v)
+        if a:
+            context[a["title"]["at"]] = a["title"]["sha256"]
+            refs.extend([a["title"], a["ounces_label"]])
+            selected.update(v["at"] for v in [a["C"], a["P"], a["Q"], *a["components"], *a["frontier"]])
+            ounces.add(a["Q"]["at"])
+            printed.add(a["P"]["at"])
+        # Both titles are inventoried up front. The first unsupported endpoint stops Claim selection.
+        if not stopped and not e["basis_issue"]:
+            context.update({v["at"]: v["sha256"] for v in refs})
+            inputs.update(selected)
+        stopped = stopped or bool(e["basis_issue"] or e["consistency_issues"])
+        refs = {v["at"] for v in refs}
+        if physical:
+            refs.add(header["at"])
+            for issue in e["consistency_issues"]:
+                for ref in issue.get("operands", []):
+                    if ref.startswith(e["release"] + ":"):
+                        refs.add(header["at"].split(":")[0] + ":" + ref.split(":", 1)[1])
+        obs = dict(period=e["release"], vintage=e["release"])
+        case["observations"].append(obs)
+        if pair["kind"] != "refused":
+            refs.update(selected)
+            obs.update(at=a["P"]["at"], shown=a["P"]["displayed"], cost=a["C"]["displayed"],
+                       cost_at=a["C"]["at"], sold=a["Q"]["displayed"], sold_at=a["Q"]["at"],
+                       computed=float(pair["rates"]["computed"][position]),
+                       gap=float(pair["rates"]["endpoint_gaps"][position]),
+                       share=str(physical["share"]), factors={k: v["displayed"] or v["stored"]
+                                                             for k, v in physical["factors"].items()})
+        obs["inputs"] = [dict(at=ref) for ref in sorted(refs)]
+
+    actual = [v["at"] for v in row["inputs"]]
+    require(actual == sorted(inputs) and
+            all(same_json(v, claims[v["at"]]) for v in row["inputs"]), "input Claims")
+    require(row["context"] == [dict(at=k, sha256=context[k]) for k in sorted(context)], "context")
+    if pair["kind"] == "refused":
+        basis = pair["reasons"][0].endswith((":physical_share_unprinted", ":summary_and_physical_share_not_confirmed"))
+        code = "FMINE-REF-105" if basis else "FMINE-REF-104"
+        require(row["refusal"]["code"] == code and row["reason"] == row["refusal"]["what"]
+                and row["bars"] == [] and row["printed_rate_gap"] is None
+                and not any(k in row for k in ("aisc_0", "aisc_1", "total_delta", "closure_residual",
+                                               "printed_aisc_0", "printed_aisc_1", "printed_rate_gap_0",
+                                               "printed_rate_gap_1")), "refusal")
+        case["code"] = code
+        return case
+
+    require(row["refusal"] is None and (row["reason"] is None) == (pair["kind"] == "lmdi"), "evidence")
+    rate_refs = ounces | printed | {e["aisc"]["C"]["at"] for e in endpoints}
+    rates = pair["rates"]
+    expected = dict(total_delta=rates["delta"], printed_rate_gap=rates["gap"])
+    for i in (0, 1):
+        for field, key in (("aisc", "computed"), ("printed_aisc", "printed"), ("printed_rate_gap", "endpoint_gaps")):
+            expected[f"{field}_{i}"] = rates[key][i]
+    for field, value in expected.items():
+        check_value(row[field], value, "waterfall.rate_reconciliation", rate_refs)
+    case.update(delta=float(rates["delta"]), gap=float(rates["gap"]),
+                printed=float(rates["printed"][1] - rates["printed"][0]))
+    if control := pair.get("grade_control"):
+        case["grade_shift"] = float(control["grade_shift"])
+    cost_inputs = set(context) | ounces | {ref for ref in inputs if claims[ref]["unit"] == "usd_m"}
+    bars = {v["id"]: v for v in row["bars"]}
+    combined = set(rate_refs)
+    for name, rule, value, (low, high), refs in gold_effects(pair, claims, set(context), cost_inputs, ounces):
+        require(name in bars, "missing effect " + name)
+        bar = bars.pop(name)
+        check_value(bar, value, rule, refs)
+        lo, hi = bar["interval"]
+        uncertain = low <= 0 <= high
+        # DESIGN. Allow sub-millionth USD/oz outward float error only. Recompute the sign independently.
+        require(bar["point_kind"] == "midpoint" and close(lo, low, 1e-7) and close(hi, high, 1e-7)
+                and lo <= low and hi >= high and lo <= bar["v"] <= hi
+                and bar["sign_not_determined"] is uncertain and (lo <= 0 <= hi) == uncertain, name + " rounding")
+        case["effects"].append(dict(name=name, v=float(value), lo=float(lo), hi=float(hi),
+                                    uncertain=uncertain, rule=rule, refs=sorted(refs)))
+        combined.update(refs)
+    require(not bars and len(row["bars"]) == len(case["effects"]), "effect population")
+    check_value(row["closure_residual"], 0, "waterfall.closure", combined)
+    return case
+
+
+def check_gold_bridges(report, expected, claims):
+    if (report["schema"] != "fmine.waterfall.v1" or report["rules_version"] != "m0-waterfall/1"
+            or report["descriptive_only"] is not True or report["identifying"] is not False
+            or report["interpretation"] != "non_identifying"):
+        raise ValueError("incorrect gold AISC interpretation")
+    # Only gold site arithmetic is independently replayed. Recount the entire envelope so
+    # aggregate totals cannot contradict the included rows or hide a change of scope.
+    counts = dict.fromkeys(("pairs", "bars", "sign_not_determined", "lmdi", "additive_fallback", "refused",
+                            "company_pairs", "region_pairs", "gold_site_pairs", "copper_site_pairs"), 0)
+    for row in report["pairs"]:
+        counts["pairs"] += 1
+        counts[row["scope"] + "_pairs"] += 1
+        counts[row["kind"]] += 1
+        counts["bars"] += len(row["bars"])
+        counts["sign_not_determined"] += sum(b["sign_not_determined"] is True for b in row["bars"])
+    if not same_json(counts, report["counts"]):
+        raise ValueError("incorrect waterfall totals")
+    rows = [r for r in report["pairs"] if r["scope"] == "gold_site"
+            or (r["subject"], r["from"], r["to"]) in expected]
+    by_key = {(r["subject"], r["from"], r["to"]): r for r in rows}
+    if any(r["scope"] != "gold_site" for r in rows) or len(by_key) != len(rows) or by_key.keys() != expected.keys():
+        raise ValueError("incorrect gold AISC comparison population")
+    cases = [check_gold_pair(by_key[key], pair, claims) for key, pair in expected.items()]
+    effects = [effect for case in cases for effect in case["effects"]]
+    counts = Counter(case["category"] for case in cases)
+    return cases, dict(pairs=len(cases), bars=len(effects), sign_not_determined=sum(e["uncertain"] for e in effects),
+                       lmdi=counts["lmdi"], additive_fallback=counts["additive_fallback"], refused=counts["refused"])
+
+
 def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, checks_path=None,
             registered=False, through_cut=None, expected_digest=None, report_digest=None, cell=None, review=False):
     profile = tomllib.loads(profile_path.read_text(encoding="utf-8"))
@@ -1937,6 +2128,7 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
             raise ValueError("no unique visible AISC population")
         # DESIGN. Compare the two independent reads before opening any candidate bytes.
         scoped = dict(profile, source=[r for r in profile["source"] if r["quarter"] <= through])
+        gold = original_gold_pairs(scoped, workbook_dir, identities, targets, displayed)
         population_bytes = json.dumps([through_cut, scoped, censuses, rows, keys], sort_keys=True, allow_nan=False,
                                       separators=(",", ":")).encode()
         digest = hashlib.sha256(population_bytes).hexdigest()
@@ -1993,6 +2185,7 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
         check_exception(exception, instances[at, exception["family"]], profile)
         by_cell[at] = exception
     if registered:
+        bridges, result["gold_aisc"] = check_gold_bridges(payload["waterfall"], gold, claims)
         cost_checks, result["one_cell_cos"] = check_cost_rates(payload["one_cell_cos"], targets, displayed, profile)
         reasons = {at: (e["label"], e["reason_code"] if e["state"] == "iv" else None)
                    for at, e in by_cell.items()}
@@ -2051,7 +2244,7 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
                                 hidden_exceptions, hidden_costs)
         result["review"] = dict(cases=cases, latest=through, region=region,
                                 components=payload["mine_stats_ledger"]["components"],
-                                sources=hashes, excluded=excluded)
+                                sources=hashes, excluded=excluded, bridges=bridges)
     if cell is not None:
         if registered and cell in cells:
             # A member of a failed system need not fail an individual test or be in a minimum set.
@@ -2084,6 +2277,8 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
         else:
             if cell not in keys:
                 raise ValueError(f"no registered Mine Stats or AISC line at {cell}")
+            if review and any(case["observations"][-1].get("at") == cell for case in bridges):
+                result["review"]["selected_rate"] = cell
             item = next((i for i in payload["instances"] if i["at"] == cell), None)
             first = next((a for a, b in reprints if b == cell), cell)
             appearances = [first] + [b for a, b in reprints if a == first]
