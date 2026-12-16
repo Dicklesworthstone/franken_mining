@@ -64,8 +64,8 @@ fn exported_directory_is_exclusive_and_respects_scope() {
         "BOOK",
         |_| {},
         |review| {
-            let labels = fmine_claim::LabelRegistry::new([], ["W"]).unwrap();
-            let restricted = Confidentiality::mnpi(labels.wall("W").unwrap());
+            let labels = fmine_claim::LabelRegistry::new([], ["W-MNPI"]).unwrap();
+            let restricted = Confidentiality::mnpi(labels.wall("W-MNPI").unwrap());
             let blocked = AiscReview {
                 classification: &restricted,
                 ..review
