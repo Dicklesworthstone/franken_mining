@@ -29,7 +29,7 @@ can assess forecasts against later outcomes. Each example below runs on checked-
 
 ### Can a mine-to-mill result of 100% hide a 180 kg discrepancy?
 
-**DESIGN.** In the [mine review](web/src/review.ts), choose **Find the hidden 180 kg gap**.
+**DESIGN.** In the [mine review](web/src/review.ts), choose **Synthetic case · Find the 180 kg gap**.
 Compare 2024Q1 with 2025Q1. The first quarter needs a measurement check and the second needs a
 check of the reported formula. The offline HTML includes the original worksheet and the hashes of
 both inputs. Use **Reproduce the comparison with the CLI** to download the worksheet.

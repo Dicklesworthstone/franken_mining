@@ -45,6 +45,9 @@ test("the next gold quarter carries stock and preserves supplied ratios independ
 });
 
 test("gold compares the reported ratios separately from the mill balance and offset", () => {
+  for (const html of [review(), review(true)]) {
+    expect(html).toContain('href="#gold">Synthetic case · Find the 180 kg gap');
+  }
   const { rows, lines } = goldExample();
   expect(lines).toEqual([15, 27, 39, 51, 63, 75, 87, 98]);
   const results = rows.map(assessGold);
