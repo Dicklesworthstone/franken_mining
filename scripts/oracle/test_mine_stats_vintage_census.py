@@ -48,7 +48,7 @@ from mine_stats_vintage_census import (
     independent_cells,
     locator,
     mine_conflicts,
-    original_gold_pairs,
+    original_site_pairs,
     rate_difference,
     receipt_pairs,
     regional_note,
@@ -928,17 +928,45 @@ class VisibleIdentitiesTest(unittest.TestCase):
 
 
 class GoldChangesTest(unittest.TestCase):
+    def test_copper_refusals_must_match_originals_even_after_recounting(self):
+        key = ("Copper Site", "2030Q2", "2031Q2")
+        titles = [dict(at=f"{year}.xlsx:Mine!A1", sha256=digit * 64)
+                  for year, digit in [(2030, "a"), (2031, "b")]]
+        reason = "Basis mismatch: copper_site: cannot interpret copper sales as ounces of gold"
+        row = {"subject": key[0], "from": key[1], "to": key[2], "scope": "copper_site",
+               "kind": "refused", "reason": reason, "refusal": dict(code="FMINE-REF-105", what=reason),
+               "inputs": [], "context": titles, "bars": [], "printed_rate_gap": None}
+
+        def check(*rows):
+            # Recompute all affected totals so a bad row cannot fail on the count check alone.
+            counts = dict(gold_site_pairs=0, copper_site_pairs=0, company_pairs=0, region_pairs=0,
+                          pairs=len(rows), bars=0, lmdi=0, additive_fallback=0, refused=0, sign_not_determined=0)
+            for item in rows:
+                counts[item["scope"] + "_pairs"] += 1
+                counts[item["kind"]] += 1
+            report = dict(schema="fmine.waterfall.v1", rules_version="m0-waterfall/1", pairs=list(rows),
+                          descriptive_only=True, identifying=False, interpretation="non_identifying", counts=counts)
+            return check_gold_bridges(report, {}, {}, {key: titles})
+
+        self.assertEqual(check(row)[1]["pairs"], 0)
+        for rows in [(), (row, row), (dict(row, subject="Other"),), (dict(row, scope="company"),),
+                     (dict(row, context=[titles[0], titles[0]]),), (dict(row, total_delta=1),),
+                     (dict(row, kind="lmdi", refusal=None, reason=None),),
+                     (dict(row, refusal=dict(row["refusal"], code="FMINE-REF-104")),)]:
+            with self.subTest(rows=rows), self.assertRaisesRegex(ValueError, "copper exclusion"):
+                check(*rows)
+
     def test_cut_with_no_annual_pairs_still_requires_a_descriptive_report(self):
         report = dict(schema="fmine.waterfall.v1", rules_version="m0-waterfall/1", pairs=[],
                       descriptive_only=True, identifying=False, interpretation="non_identifying",
                       counts=dict(gold_site_pairs=0, copper_site_pairs=0, company_pairs=0, region_pairs=0,
                                   pairs=0, bars=0, lmdi=0, additive_fallback=0, refused=0, sign_not_determined=0))
-        self.assertEqual(check_gold_bridges(report, {}, {})[1]["bars"], 0)
+        self.assertEqual(check_gold_bridges(report, {}, {}, {})[1]["bars"], 0)
         for change in [dict(identifying=0), dict(descriptive_only=False), dict(interpretation="causal"),
                        dict(counts=report["counts"] | dict(gold_site_pairs=False)),
                        dict(counts=report["counts"] | dict(bars=1))]:
             with self.subTest(change=change), self.assertRaises(ValueError):
-                check_gold_bridges(report | change, {}, {})
+                check_gold_bridges(report | change, {}, {}, {})
 
     @unittest.skipUnless(os.environ.get("FMINE_REAL_FILES") == "1", "needs fmine and registered workbooks")
     def test_original_cost_changes_reject_altered_amounts_intervals_and_evidence(self):
@@ -946,11 +974,15 @@ class GoldChangesTest(unittest.TestCase):
         profile = tomllib.loads((root / "registries/sources/barrick.toml").read_text())
         # E877. These three controls have no affected iii/v identities. Read only their four releases.
         profile["source"] = [s for s in profile["source"] if s["quarter"] in ("2024Q3", "2025Q3", "2025Q2", "2026Q2")]
-        expected = original_gold_pairs(profile, root / profile["corpus_dir"], [], {}, {})
+        expected, copper = original_site_pairs(profile, root / profile["corpus_dir"], [], {}, {})
         raw = subprocess.check_output(["fmine", "assure", "public", "--issuer", "barrick", "--through", "2026Q3",
                                        "--json"], cwd=root, timeout=250)
         payload = json.loads(raw, parse_float=Decimal)["payload"]
         rows = {(r["subject"], r["from"], r["to"]): r for r in payload["waterfall"]["pairs"]}
+        self.assertIn(("Zaldívar", "2025Q2", "2026Q2"), copper)
+        for key, titles in copper.items():
+            self.assertEqual(rows[key]["context"], titles)
+            self.assertEqual(rows[key]["refusal"]["code"], "FMINE-REF-105")
         claims = {v["at"]: v for v in payload["public_claims"]["cells"]}
         north = ("North Mara", "2025Q2", "2026Q2")
         veladero = ("Veladero", "2025Q2", "2026Q2")

@@ -1848,8 +1848,8 @@ def main():
             site_path=args.site_quarters, checks_path=args.site_checks)
 
 
-def original_gold_pairs(profile, directory, identities, targets, displayed):
-    """DESIGN. Freeze the gold population from original quarter columns before reading the receipt."""
+def original_site_pairs(profile, directory, identities, targets, displayed):
+    """DESIGN. Freeze gold comparisons and copper exclusions before reading the receipt."""
     sources, releases, physical, aisc, issues = waterfall.read_endpoints(profile, directory)
     if issues:
         raise ValueError(f"missing original AISC sheet: {issues[0]}")
@@ -1872,7 +1872,16 @@ def original_gold_pairs(profile, directory, identities, targets, displayed):
     with localcontext() as ctx:
         ctx.prec = 80
         pairs = waterfall.compare_pairs(profile, sources, releases, physical, aisc, bad, identities)
-    return {(r["subject"], r["from"], r["to"]): r for r in pairs if r["scope"] == "gold_site"}
+    gold, copper = {}, {}
+    for pair in pairs:
+        subject, start, end = key = pair["subject"], pair["from"], pair["to"]
+        if pair["scope"] == "gold_site":
+            gold[key] = pair
+        elif pair["scope"] == "copper":
+            headers = [physical[q][subject]["physical_header"] for q in (start, end)]
+            copper[key] = sorted((dict(at=h["at"].rsplit("!", 1)[0] + "!A1", sha256=h["sha256"])
+                                  for h in headers), key=lambda h: h["at"])
+    return gold, copper
 
 
 def gold_effects(pair, claims, context, cost_inputs, ounces):
@@ -2007,7 +2016,7 @@ def check_gold_pair(row, pair, claims):
     return case
 
 
-def check_gold_bridges(report, expected, claims):
+def check_gold_bridges(report, expected, claims, copper):
     if (report["schema"] != "fmine.waterfall.v1" or report["rules_version"] != "m0-waterfall/1"
             or report["descriptive_only"] is not True or report["identifying"] is not False
             or report["interpretation"] != "non_identifying"):
@@ -2016,12 +2025,29 @@ def check_gold_bridges(report, expected, claims):
     # aggregate totals cannot contradict the included rows or hide a change of scope.
     counts = dict.fromkeys(("pairs", "bars", "sign_not_determined", "lmdi", "additive_fallback", "refused",
                             "company_pairs", "region_pairs", "gold_site_pairs", "copper_site_pairs"), 0)
+    pending = set(copper)
     for row in report["pairs"]:
+        key = row["subject"], row["from"], row["to"]
+        if row["scope"] == "copper_site" or key in copper:
+            # E878. Both original titles support the metal exclusion. No gold rate can follow it.
+            refusal = row.get("refusal")
+            if (row["scope"] != "copper_site" or key not in pending or row["kind"] != "refused"
+                    or row.get("context") != copper[key] or row.get("inputs") != []
+                    or not isinstance(refusal, dict) or refusal.get("code") != "FMINE-REF-105"
+                    or not isinstance(row.get("reason"), str) or row["reason"] != refusal.get("what")
+                    or "copper_site:" not in row["reason"] or row.get("bars") != []
+                    or row.get("printed_rate_gap", False) is not None
+                    or set(row) - {"subject", "from", "to", "scope", "kind", "reason", "refusal",
+                                   "inputs", "context", "bars", "printed_rate_gap"}):
+                raise ValueError(f"incorrect copper exclusion for {key}")
+            pending.remove(key)
         counts["pairs"] += 1
         counts[row["scope"] + "_pairs"] += 1
         counts[row["kind"]] += 1
         counts["bars"] += len(row["bars"])
         counts["sign_not_determined"] += sum(b["sign_not_determined"] is True for b in row["bars"])
+    if pending:
+        raise ValueError(f"missing copper exclusion for {min(pending)}")
     if not same_json(counts, report["counts"]):
         raise ValueError("incorrect waterfall totals")
     rows = [r for r in report["pairs"] if r["scope"] == "gold_site"
@@ -2128,7 +2154,7 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
             raise ValueError("no unique visible AISC population")
         # DESIGN. Compare the two independent reads before opening any candidate bytes.
         scoped = dict(profile, source=[r for r in profile["source"] if r["quarter"] <= through])
-        gold = original_gold_pairs(scoped, workbook_dir, identities, targets, displayed)
+        gold, copper = original_site_pairs(scoped, workbook_dir, identities, targets, displayed)
         population_bytes = json.dumps([through_cut, scoped, censuses, rows, keys], sort_keys=True, allow_nan=False,
                                       separators=(",", ":")).encode()
         digest = hashlib.sha256(population_bytes).hexdigest()
@@ -2185,7 +2211,7 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
         check_exception(exception, instances[at, exception["family"]], profile)
         by_cell[at] = exception
     if registered:
-        bridges, result["gold_aisc"] = check_gold_bridges(payload["waterfall"], gold, claims)
+        bridges, result["gold_aisc"] = check_gold_bridges(payload["waterfall"], gold, claims, copper)
         cost_checks, result["one_cell_cos"] = check_cost_rates(payload["one_cell_cos"], targets, displayed, profile)
         reasons = {at: (e["label"], e["reason_code"] if e["state"] == "iv" else None)
                    for at, e in by_cell.items()}
@@ -2242,7 +2268,9 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
                            sequence=[hidden_rows[at]], steps=[]) for at, e in hidden_exceptions.items()}
         excluded = review_cases(hidden_keys, {}, single, {(at, r["family"]): r for at, r in hidden_rows.items()},
                                 hidden_exceptions, hidden_costs)
-        result["review"] = dict(cases=cases, latest=through, region=region,
+        copper_exclusions = [dict(subject=subject, start=start, end=end, titles=titles)
+                             for (subject, start, end), titles in sorted(copper.items())]
+        result["review"] = dict(cases=cases, latest=through, region=region, copper_exclusions=copper_exclusions,
                                 components=payload["mine_stats_ledger"]["components"],
                                 sources=hashes, excluded=excluded, bridges=bridges)
     if cell is not None:

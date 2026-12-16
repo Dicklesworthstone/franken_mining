@@ -263,6 +263,16 @@ try {
     await checkEveryFinding();
     await page.click("#gold");
     assert.equal(await index.count(), q3 ? 98 : 84);
+    const copper = page.locator("#copper");
+    assert.match(await copper.locator(":scope > summary").innerText(),
+      q3 ? /21 copper comparisons excluded/ : /18 copper comparisons excluded/);
+    await copper.locator(":scope > summary").click();
+    const zaldivar = copper.locator("details").filter({ hasText: "Zaldívar" });
+    await zaldivar.locator("summary").click();
+    assert.equal(await zaldivar.locator("code").count(), q3 ? 14 : 12);
+    assert.match(await zaldivar.innerText(), /Barrick_Q2_2026_Mine_Stats\.xlsx:Minestats4!A1 · SHA-256 [a-f0-9]{64}/);
+    assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    await copper.locator(":scope > summary").click();
     assert.match(await page.locator("#scope").innerText(), q3 ?
       /50 LMDI · 5 by cost line · 43 refused · 112 of 340 effects include zero/ :
       /40 LMDI · 4 by cost line · 40 refused · 92 of 272 effects include zero/);
@@ -281,7 +291,7 @@ try {
       "1cbd6b739a276d64e4752ebbc67c369720ccb8eec16845a4858dccd04fd6d178"]) {
       assert.ok(bridgePrint.includes(ref), ref);
     }
-    assert.doesNotMatch(bridgePrint, /Veladero|Hiddenworksheet/);
+    assert.doesNotMatch(bridgePrint, /Veladero|Zaldívar|Hiddenworksheet/);
     await page.fill("#query", "Veladero 2026Q2");
     assert.equal(await detail.locator(".effect").count(), 8);
     assert.match(await detail.innerText(), /n\/a recovery[\s\S]*Direction uncertain[\s\S]*Sales volume[\s\S]*\+558\.21/);
@@ -295,6 +305,7 @@ try {
     assert.equal(await detail.locator(".effect").count(), q3 ? 6 : 0);
     await page.click("#visible");
     assert.equal(await index.count(), count);
+    assert.equal(await copper.isVisible(), false);
     assert.equal(await page.locator("#scope").innerText(), scope);
     assert.deepEqual(problems, []);
     await page.close();

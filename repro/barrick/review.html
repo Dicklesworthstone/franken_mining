@@ -121,7 +121,7 @@ footer{margin-top:20px;font-size:13px;overflow-wrap:anywhere}
   header>div,main,article{padding:8px 0}
   header p,.tag{color:#324342}
   h1,h2{font-size:21pt;margin:6px 0}
-  .filters,#searchHelp,aside,button,.metrics{display:none}
+  .filters,#searchHelp,aside,button,.metrics,#copper{display:none}
   .layout{display:block}
   article{border:0}
   .reading,.operand,.evidence>div,.cost,.option{break-inside:avoid}
@@ -143,6 +143,11 @@ footer{margin-top:20px;font-size:13px;overflow-wrap:anywhere}
       <button id="gold" aria-pressed="false">AISC changes</button>
     </div>
     <p id="excluded" class="note" hidden></p>
+    <details id="copper" hidden>
+      <summary></summary>
+      <p class="note">Copper sales use a different unit. A gold cost per ounce cannot be calculated
+        from those sales. These comparisons carry FMINE-REF-105 and are outside the gold totals.</p>
+    </details>
   </section>
   <section class="metrics" aria-label="Review totals"></section>
   <div class="filters">
@@ -167,7 +172,7 @@ footer{margin-top:20px;font-size:13px;overflow-wrap:anywhere}
 "use strict";
 const $ = selector => document.querySelector(selector);
 const {summary:s, latest, sources, cases:visibleCases, region, components, selected_component,
-  excluded, selected_hidden, bridges, selected_rate} = JSON.parse($("#workbooks").textContent);
+  excluded, selected_hidden, bridges, selected_rate, copper_exclusions} = JSON.parse($("#workbooks").textContent);
 let cases=visibleCases;
 const names = {
   value:"Amount changed", iii:"Total differs from sum", token:"Symbol changed",
@@ -252,6 +257,21 @@ const hidden=s.hidden_aisc;
 $("#sheets").hidden=!hidden.tables && !bridges.length;
 $("#hidden").hidden=!hidden.tables;
 $("#gold").hidden=!bridges.length;
+const copper=$("#copper");
+const copperSites=[...new Set(copper_exclusions.map(c=>c.subject))];
+copper.querySelector("summary").textContent=plural(copper_exclusions.length,"copper comparison")+
+  " excluded · "+copperSites.join(", ");
+for(const name of copperSites){
+  const site=el(copper,"details");
+  const rows=copper_exclusions.filter(c=>c.subject===name);
+  el(site,"summary",name+" · "+plural(rows.length,"comparison"));
+  const evidence=el(site,"div",null,"evidence");
+  for(const row of rows){
+    const pair=el(evidence,"div");
+    el(pair,"strong",row.start+" to "+row.end);
+    for(const title of row.titles) el(pair,"code",title.at+" · SHA-256 "+title.sha256);
+  }
+}
 $("#excluded").textContent="Excluded from visible results. These worksheets were hidden in the source workbooks. "+
   "Each exception is shown separately, including repeated calculations. No publication date is inferred.";
 function chooseSheets(items){
@@ -262,6 +282,7 @@ function chooseSheets(items){
   $("#gold").setAttribute("aria-pressed",String(cases===bridges));
   $(".metrics").hidden=cases!==visibleCases;
   $("#excluded").hidden=!useHidden;
+  copper.hidden=cases!==bridges || !copper_exclusions.length;
   const g=s.gold_aisc;
   $("#scope").textContent=cases===bridges?coverage+g.pairs+" gold site comparisons · "+g.lmdi+" LMDI · "+
     g.additive_fallback+" by cost line · "+g.refused+" refused · "+g.sign_not_determined+" of "+g.bars+" effects include zero":
