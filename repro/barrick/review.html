@@ -19,6 +19,12 @@ h1,h2{font-family:Georgia,serif;font-weight:500;line-height:1.14}
 h1{font-size:clamp(30px,4.1vw,49px);margin:22px 0 9px;letter-spacing:-.03em}
 header p{color:#d3e5df}
 main{padding-top:18px}
+#sheets{margin-bottom:14px}
+#sheets button{font-size:14px;font-weight:600}
+#sheets [aria-pressed=true]{background:var(--teal);border-color:var(--teal);color:white}
+#sheets>div{display:flex;gap:6px}
+#excluded{margin:12px 0}
+[hidden]{display:none!important}
 h2{font-size:clamp(26px,3vw,35px);letter-spacing:-.02em;margin:12px 0 4px}
 h3{font-size:16px;margin:18px 0 7px}
 small,.muted,footer{color:var(--muted)}
@@ -51,6 +57,7 @@ article small,#index small{color:var(--rust)}
 article button{font-size:13px;min-height:35px;padding:6px 10px}
 .pair{grid-template-columns:repeat(auto-fit,minmax(min(190px,100%),1fr));margin:20px 0 12px}
 .reading{border-top:3px solid var(--teal);background:#f1f5f2;padding:14px}
+.reading:only-child{grid-column:1/-1}
 .reading small{color:var(--teal)}
 .value{font-size:28px;font-weight:600;line-height:1.3;margin:8px 0}
 .value span{font-size:14px;color:var(--muted);font-weight:500}
@@ -120,6 +127,13 @@ footer{margin-top:20px;font-size:13px;overflow-wrap:anywhere}
 </div></header>
 <main>
   <noscript>Enable JavaScript to read the local workbook comparisons.</noscript>
+  <section id="sheets" aria-label="Worksheet scope" hidden>
+    <div>
+      <button id="visible" aria-pressed="true">Visible sheets</button>
+      <button id="hidden" aria-pressed="false">Hidden sheets</button>
+    </div>
+    <p id="excluded" class="note" hidden></p>
+  </section>
   <section class="metrics" aria-label="Review totals"></section>
   <div class="filters">
     <label>Find a figure<input id="query" type="search" placeholder="Site, period, metric or cell" aria-describedby="searchHelp"></label>
@@ -142,7 +156,9 @@ footer{margin-top:20px;font-size:13px;overflow-wrap:anywhere}
 <script>
 "use strict";
 const $ = selector => document.querySelector(selector);
-const {summary:s, latest, sources, cases, region, components, selected_component} = JSON.parse($("#workbooks").textContent);
+const {summary:s, latest, sources, cases:visibleCases, region, components, selected_component,
+  excluded, selected_hidden} = JSON.parse($("#workbooks").textContent);
+let cases=visibleCases;
 const names = {
   value:"Amount changed", iii:"Total differs from sum", token:"Symbol changed",
   registered_basis_correction:"Ownership conflict", region_map:"Regional boundary",
@@ -169,10 +185,12 @@ const metrics = {
 const units = {usd_m:"USD million", usd_per_oz:"USD/oz", usd_per_t:"USD/t", g_per_t:"g/t", koz:"koz", kt:"kt", ratio:"ratio"};
 const query = $("#query"), category = $("#category"), site = $("#site"), list = $("#index"), detail = $("#detail");
 const number = n => n.toLocaleString("en-US");
+const plural = (n,noun) => number(n)+" "+noun+(n===1?"":"s");
 const title = text => text.charAt(0).toUpperCase() + text.slice(1);
 const metric = c => c.category==="linked" ?
   c.line+" · "+c.observations[0].vintage.slice(0,4)+" filings · "+(c.joint_only?"Joint only":"Individual checks fail") :
-  metrics[c.line] || title(c.line.replace(/^site::?/,"").replaceAll(":", " · "));
+  (metrics[c.line] || title(c.line.replace(/^site::?/,"").replaceAll(":", " · ")))+
+    (cases===excluded && c.observations?" · "+c.observations[0].vintage+" workbook":"");
 const period = c => (c.period.slice(0,4) + " " + c.period.slice(4)).trim();
 const end = c => c.period.slice(0,4) + ({H1:"Q2","9M":"Q3",FY:"Q4"}[c.period.slice(4)]||c.period.slice(4));
 const unit = o => units[o.unit] || o.unit;
@@ -198,9 +216,10 @@ function displayed(o){
   return o.shown;
 }
 const groups = Object.keys(names);
-cases.sort((a,b)=>groups.indexOf(a.category)-groups.indexOf(b.category) ||
+for(const items of [visibleCases,excluded]) items.sort((a,b)=>groups.indexOf(a.category)-groups.indexOf(b.category) ||
   end(a).localeCompare(end(b)) || a.subject.localeCompare(b.subject) || a.line.localeCompare(b.line));
-$("#scope").textContent = "Through " + latest + "  ·  " + s.workbooks + " workbooks  ·  " +
+const coverage="Through " + latest + "  ·  " + plural(s.workbooks,"workbook") + "  ·  ";
+const visibleScope=coverage+
   number(s.mine_stats_comparisons) + " Mine Stats comparisons  ·  " + number(s.aisc_first_registered) + " distinct cost calculations";
 function stat(key,label){
   const box = el($(".metrics"),"button");
@@ -215,19 +234,37 @@ stat("token","Changed symbols");
 stat("iii","Totals to reconcile");
 stat("iv","Unresolved cost rates");
 stat("linked","Linked discrepancies");
-for(const key of groups) if(total(key)) category.add(new Option(names[key]+" ("+total(key)+")",key));
-for(const name of [...new Set(cases.map(c=>c.subject))].sort()) site.add(new Option(name,name));
+const hidden=s.hidden_aisc;
+$("#sheets").hidden=!hidden.tables;
+$("#excluded").textContent="Excluded from visible results. These worksheets were hidden in the source workbooks. "+
+  "Each exception is shown separately, including repeated calculations. No publication date is inferred.";
+function chooseSheets(useHidden){
+  cases=useHidden?excluded:visibleCases;
+  $("#visible").setAttribute("aria-pressed",String(!useHidden));
+  $("#hidden").setAttribute("aria-pressed",String(useHidden));
+  $(".metrics").hidden=useHidden;
+  $("#excluded").hidden=!useHidden;
+  $("#scope").textContent=useHidden?coverage+plural(hidden.tables,"hidden table")+" · "+hidden.instances+" checks · "+
+    hidden.by_state.i+" consistent · "+hidden.by_state.np+" unpublished · "+excluded.length+" exceptions":visibleScope;
+  query.value="";
+  category.length=site.length=1;
+  for(const key of groups) if(total(key)) category.add(new Option(names[key]+" ("+total(key)+")",key));
+  for(const name of [...new Set(cases.map(c=>c.subject))].sort()) site.add(new Option(name,name));
+  filter();
+}
+$("#visible").onclick=()=>chooseSheets(false);
+$("#hidden").onclick=()=>chooseSheets(true);
 const info = $("#method .evidence");
-el(info,"p",number(s.aisc_targets)+" printed cost calculations include "+number(s.aisc_targets-s.aisc_first_registered)+
+el(info,"p",number(s.aisc_targets)+" visible cost calculations include "+number(s.aisc_targets-s.aisc_first_registered)+
   " repeat appearances. Of "+number(s.aisc_comparisons)+" cost line comparisons, "+number(s.aisc_non_numeric_comparisons)+
   " are nonnumeric. Findings include Mine Stats changes and exceptions in the cost tables.");
 const linked = cases.filter(c=>c.category==="linked");
 const distinct = new Set(linked.map(c=>c.same_calculation[0])).size;
 el(info,"p",number(components)+" groups of Mine Stats cells were tested across ownership, period totals and site sheets. "+
-  linked.length+" cannot satisfy all their equations at once, covering "+distinct+" distinct calculations. "+
+  linked.length+" cannot satisfy all their equations at once, covering "+plural(distinct,"distinct calculation")+". "+
   linked.filter(c=>c.joint_only).length+" groups pass every individual check. Current and comparative columns are tested separately.");
 const tally=s.one_cell_cos;
-el(info,"p","The separate cost-of-sales check covered "+tally.columns+" columns. "+tally.pass+" matched, "+
+el(info,"p","The separate cost-of-sales check covered "+tally.columns+" visible columns. "+tally.pass+" matched, "+
   tally.fail+" fell outside rounding and "+tally.refused+" could not use a single cost figure. Regional checks use member rates when the ownership adjustment requires it.");
 el(info,"code","Saved report SHA-256  "+s.report_sha256);
 el(info,"code","Original workbook population SHA-256  "+s.population_sha256);
@@ -354,7 +391,7 @@ function show(index){
   }
   obs.forEach((o,i)=>{
     const box = el(readings,"div",null,"reading");
-    el(box,"small",(i?"Reprint":"First registered")+" · "+o.vintage);
+    el(box,"small",(cases===excluded?"Hidden worksheet":i?"Reprint":"First registered")+" · "+o.vintage);
     const amount = el(box,"div",displayed(o),"value");
     if(o.kind==="number") el(amount,"span"," "+unit(o));
     const factor=o.cost_check?.factor;
@@ -367,6 +404,8 @@ function show(index){
     }
     if(o.footing){
       const f=o.footing;
+      const lines=f.lines.map((v,j)=>j===0?String(v):(v<0?" − ":" + ")+Math.abs(v)).join("");
+      el(box,"p",lines+" = "+f.component_sum+" "+unit(o),"basis");
       el(box,"p","Lines sum to "+f.component_sum+" · residual "+f.residual+" "+unit(o),"basis");
       el(box,"p",f.sign_flip?"Reversing the sign of "+f.sign_flip+" would close the gap. Confirm the sign with the issuer.":
         "No single line closes the gap by changing sign.","basis");
@@ -462,7 +501,7 @@ function filter(){
     button.onclick=()=>{show(i);if(matchMedia("(max-width:760px)").matches) detail.focus();};
   });
   list.scrollTop=0;
-  $("#count").textContent=list.children.length+" of "+cases.length+" findings";
+  $("#count").textContent=list.children.length+" of "+plural(cases.length,"finding");
   show(list.children.length ? Number(list.firstChild.value) : -1);
 }
 query.oninput=category.onchange=site.onchange=filter;
@@ -470,9 +509,9 @@ $("#reset").onclick=()=>{query.value=category.value=site.value="";filter();query
 let opened=[];
 window.onbeforeprint=()=>{opened=[...document.querySelectorAll("details:not([open])")];for(const d of opened)d.open=true;};
 window.onafterprint=()=>{for(const d of opened)d.open=false;};
-filter();
-if(selected_component){
-  const initial=cases.findIndex(c=>c.component===selected_component);
+chooseSheets(Boolean(selected_hidden));
+if(selected_component || selected_hidden){
+  const initial=cases.findIndex(c=>selected_hidden?c.observations[0].at===selected_hidden:c.component===selected_component);
   if(initial>=0){
     show(initial);
     list.scrollTop=list.children[initial].getBoundingClientRect().top-list.getBoundingClientRect().top;

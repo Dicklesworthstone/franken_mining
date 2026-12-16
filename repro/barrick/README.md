@@ -107,6 +107,10 @@ rows. Inputs without their own identity have null family and state. Supporting s
 the table, appended filings, signatures and the overall M0 verdict remain outside this comparison.
 See [E860](../../planning/mor/MOR_CASE.md) for the Kibali example.
 
+**FACT (E451–E452).** The 2024Q1 and 2024Q2 cuts contain only Mine Stats. The first AISC workbook
+appears in 2024Q3. An earlier cut must have zero AISC targets, while each registered AISC workbook
+through a later cutoff must contribute visible identities.
+
 **DESIGN.** On real runs `tests/e2e/m0_public.sh` reads the originals before running the executable,
 then repeats that read and requires the same population digest before opening the measured report.
 Set `FMINE_ORACLE_PYTHON` to an interpreter with openpyxl, or use the default Python or offline uv
@@ -153,6 +157,25 @@ hashes. Keep that output separately if you want to check the page bytes later. A
   covers Mine Stats changes, groups of incompatible Mine Stats figures and cost-table exceptions.
   It supplies no independent human confirmation or external-use clearance.
 
+#### Check a total on a hidden worksheet
+
+**DESIGN (bd-prmn.12).** Switch to **Hidden sheets** to see exceptions on worksheets the issuer
+hid in the source files. The reader checks the original cells, recomputes each state and checks
+the exception arithmetic, labels and citations. The `hidden_aisc` summary and its findings stay
+outside visible totals, first publications and restatement histories. Each appearance is separate.
+For a hidden exception, `--cell` opens that finding in the local page.
+
+```sh
+python3 -IB repro/barrick/check_assurance.py "$review/assurance.json" --through 2026Q3 \
+  --cell 'Barrick_Q4_2024_AISC.xlsx:Q4 2023!J11' --review "$review/north-america.html"
+```
+
+**INFERENCE (E815, E821).** On the hidden `Q4 2023` sheet in the Q4 2024 workbook, North America
+total cash costs in J11 are USD 541 million. J5 through J10 give 1,167 − 280 − 40 + 0 + 0 − 307
+= USD 540 million. The USD 1 million difference fits a total rounded once from unrounded amounts.
+It fails the declared sum of displayed components. Confirm the rounding method before interpreting
+that difference. The cell supplies no evidence of what readers saw in the original Q4 2023 release.
+
 #### Trace a production discrepancy across quarters
 
 **DESIGN (bd-504e).** Select **Linked discrepancies** or open the group containing a particular cell.
@@ -184,8 +207,8 @@ on other checks, including regional subtotals.
   inputs, units, scope and bases even when the cells move. The arithmetic cannot decide which
   reported figure to change or establish the legal ownership terms.
 
-From the repository root, with the web dependencies, Chrome and Poppler installed, exercise a Q2 or
-Q3 export offline with `bun web/tests/workbook-review.ts "$review/review.html"`. The test reads the
+From the repository root, with the web dependencies, Chrome and Poppler installed, exercise a 2026Q2
+or 2026Q3 export offline with `bun web/tests/workbook-review.ts "$review/review.html"`. The test reads the
 selected printout in memory with `pdftotext`.
 
 ## Run it

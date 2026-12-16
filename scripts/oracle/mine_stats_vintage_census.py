@@ -1,7 +1,7 @@
 # FACT: The input is the independent openpyxl read from mine_stats_extract3.py (W1).
 # Usage: mine_stats_vintage_census.py PROFILE WORKBOOK_DIR EXTRACT [ASSURANCE] [--site-quarters PATH] [--site-checks PATH]
 # EXTRACT must come from the same registered Mine Stats workbooks as ASSURANCE.
-"""Check Mine Stats Claims, identities, first-to-later pairs and visible AISC results against the workbooks."""
+"""Check Mine Stats Claims, identities, first-to-later pairs and separate AISC scopes against the workbooks."""
 
 import argparse
 import hashlib
@@ -1113,6 +1113,7 @@ def review_cases(claims, expected, histories, instances, exceptions, cost_checks
                 data["footing"] = {d["name"]: d["v"] for d in row["cited"]["derived"]}
                 certificate = exception["certificate"]
                 data["footing"].update(sign_flip=certificate["sign_flip_witness"],
+                                       lines=[op["v"] for op in row["cited"]["operands"] if op["role"] == "line"],
                                        rounded_once=certificate["alternate_consistent"])
             observations.append(data)
         cases.append(dict(category=category, subject=history["subject"], line=claims[at]["line"],
@@ -1363,8 +1364,8 @@ def implied_sold(n, r, factor):
             1000 * factor * (2 * n + 1) / (2 * r - 1))
 
 
-def check_cost_rates(report, targets, displayed, profile):
-    """Replay the separate K.4 diagnostic and explain unresolved rates from the same original cells."""
+def cost_rates(targets, displayed, profile):
+    """Calculate within one worksheet scope. Only visible columns enter the K.4 report."""
     shares = {s["subject"]: Fraction(s["num"], s["den"]) for s in profile.get("share", [])}
     records, failures, checks = [], [], {}
     # DESIGN. Match the three rates on their actual ounces cell, never on site and period
@@ -1434,6 +1435,12 @@ def check_cost_rates(report, targets, displayed, profile):
         if len(others) == 2:
             checks[at]["rounded_once"] = dict(others=others, common_koz=outward(low, high) if low <= high else None)
 
+    return checks, records, failures
+
+
+def check_cost_rates(report, targets, displayed, profile):
+    checks, records, failures = cost_rates(targets, displayed, profile)
+
     def location(row):
         return row["file"], row["sheet"], row["column"]
 
@@ -1454,6 +1461,15 @@ def check_cost_rates(report, targets, displayed, profile):
     return checks, dict(counts)
 
 
+def check_derived(at, actual, values):
+    if not isinstance(actual, list) or len(actual) != len(values):
+        raise ValueError(f"incorrect derived count at {at}")
+    for submitted, expected in zip(actual, values, strict=True):
+        # JSON booleans compare equal to 0 and 1 in Python.
+        if submitted != expected or isinstance(submitted["v"], bool):
+            raise ValueError(f"incorrect {expected['name']} at {at}: expected {expected}, got {submitted}")
+
+
 def check_arithmetic(payload, targets, displayed, profile):
     summary = payload["identity_ledger"]
     alternate = summary["alternate_construction"]
@@ -1469,13 +1485,7 @@ def check_arithmetic(payload, targets, displayed, profile):
         if row["state"] != state or row["alternate_consistent"] is not alt or row["relaxation_only"] is not False:
             raise ValueError(f"incorrect {family} result at {at}: expected state {state}, "
                              f"alternate_consistent={alt}, relaxation_only=False")
-        actual = row["cited"]["derived"]
-        if not isinstance(actual, list) or len(actual) != len(values):
-            raise ValueError(f"incorrect derived count at {at}")
-        for submitted, expected in zip(actual, values):
-            # JSON booleans compare equal to 0 and 1 in Python.
-            if submitted != expected or isinstance(submitted["v"], bool):
-                raise ValueError(f"incorrect {expected['name']} at {at}: expected {expected}, got {submitted}")
+        check_derived(at, row["cited"]["derived"], values)
         states[state] += 1
         if alt:
             counts["footing" if family.endswith("_footing") else "rate"] += 1
@@ -1541,6 +1551,84 @@ def check_exception(item, row, profile):
         if (item["label"] != "undecidable_from_public_data" or item["reason_code"] != reason
                 or item["missing_fact"] != fact or item["closing_document"] != (rule or {}).get("closing_document")):
             raise ValueError(f"incorrect undecidable rate explanation at {at}")
+
+
+HIDDEN_SCOPE = "sheet not displayed to readers"
+
+
+def check_hidden_aisc(hidden, targets, displayed, labels, hashes, profile):
+    """DESIGN (bd-prmn.12). Replay the excluded sheets independently, even when no exceptions are reported."""
+    if hidden["counted"] is not False or hidden["scope"] != HIDDEN_SCOPE:
+        raise ValueError("hidden worksheets must remain outside the visible ledger")
+    shares = {s["subject"]: Fraction(s["num"], s["den"]) for s in profile.get("share", [])}
+    tables, records, states = set(), [], Counter()
+    rows, exceptions = {}, {}
+    if not isinstance(hidden["exceptions"], list):
+        raise ValueError("incorrect hidden exceptions")
+    for item in hidden["exceptions"]:
+        at = f"{item['file']}:{item['sheet']}!{item['cell']}"
+        if at in exceptions:
+            raise ValueError(f"duplicate hidden exception at {at}")
+        exceptions[at] = item
+    for (at, family), target in targets.items():
+        file, address = at.split(":", 1)
+        sheet, cell = address.rsplit("!", 1)
+        tables.add((file, sheet))
+        subject, required, _ = target
+        state, alternate, values = aisc_result(target, displayed, shares)
+        records.append(dict(file=file, sheet=sheet, cell=cell, family=family, state=state))
+        states[state] += 1
+        row = dict(at=at, family=family, state=state, alternate_consistent=alternate)
+        rows[at] = row
+        item = exceptions.get(at)
+        if (item is not None) != (state in ("ii", "iii", "iv")):
+            raise ValueError(f"incorrect hidden exception membership at {at}")
+        if state in ("np", "v"):
+            row["cited"] = dict(operands=[], derived=[])
+            continue
+        operands = []
+        for ref, role in required.elements():
+            op = dict(at=ref, role=role, sha256=hashes[ref.split(":", 1)[0]])
+            if role == "label_check":
+                op["token"] = labels[ref]
+            else:
+                kind, value = region_census.operand({}, displayed, ref)
+                if kind not in ("whole", "token"):
+                    raise ValueError(f"no whole hidden amount at {ref}")
+                op["v"] = value
+            operands.append(op)
+        if item is None:
+            row["cited"] = dict(operands=operands, derived=values)
+            continue
+        if ((item["file"], item["sheet"], item["cell"]) != (file, sheet, cell)
+                or item["scope"] != HIDDEN_SCOPE or item["subject"] != subject or item["sha256"] != hashes[file]
+                or item["family"] != family or item["state"] != state
+                or item["source"] != "issuer" or item["evidence"] != "Assertion"):
+            raise ValueError(f"incorrect hidden exception metadata at {at}")
+        derived = item["cited"]["derived"]
+        check_derived(at, derived, values)
+        row["cited"] = dict(operands=operands, derived=derived)
+        check_exception(item, row, profile)
+    if exceptions.keys() - rows.keys():
+        raise ValueError("unexpected hidden AISC exception")
+    expected = dict(tables=[dict(file=f, sheet=s) for f, s in tables], records=records,
+                    unregistered_header_records=[], table_refusal_records=[])
+    for field, selector in (("aisc_tables", "tables"), ("instances", "records"),
+                            ("unregistered_headers", "unregistered_header_records"),
+                            ("table_refusals", "table_refusal_records")):
+        original = expected[selector]
+        if (vintage.cited_count(hidden[field], "report.record_count", "hidden_scope." + selector) != len(original)
+                or not isinstance(hidden[selector], list)
+                or Counter(json.dumps(x, sort_keys=True) for x in hidden[selector])
+                != Counter(json.dumps(x, sort_keys=True) for x in original)):
+            raise ValueError(f"incorrect hidden AISC {selector}")
+    counts = {s: states[s] for s in ("i", "ii", "iii", "iv", "v", "np")}
+    if (hidden["by_state"].keys() != counts.keys() or any(
+            vintage.cited_count(hidden["by_state"][s], "report.record_count",
+                                f"hidden_scope.records[state={s}]") != n for s, n in counts.items())):
+        raise ValueError("incorrect hidden AISC state counts")
+    summary = dict(counted=False, tables=len(tables), instances=len(records), by_state=counts)
+    return summary, rows, exceptions
 
 
 def check_operands(payload, claims, stored, displayed, aisc_files, labels, difference):
@@ -1769,6 +1857,7 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
     stored = {}
     labels, targets, censuses = {}, {}, {}
     share_labels, keys = {}, {}
+    hidden_targets, hidden_keys, hidden_display, hidden_labels = {}, {}, {}, {}
     tables = 0
     kinds = {"mine_stats", "aisc_reconciliation"} if assurance or registered else {"mine_stats"}
     # Read the same-release QTD ownership labels before the AISC sheets that cite them.
@@ -1791,7 +1880,8 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
                 raise ValueError(f"workbook changed before reading labels for {file}")
             censuses[file] = fidelity.read(io.BytesIO(data)), len(data)
             book = xl.load(io.BytesIO(data))
-            for sheet in xl.visible(io.BytesIO(data)):
+            visible = xl.visible(io.BytesIO(data))
+            for sheet in visible:
                 prefix = f"{file}:{sheet}!"
                 labels.update({prefix + ref: val for ref, val in book[sheet].items() if (sheet, ref) not in raw})
                 if source["kind"] == "mine_stats" and sheet == "QTD":
@@ -1805,6 +1895,28 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
                     if found := aisc_targets(prefix, book[sheet], shown, quarter, profile, share_labels, keys=keys):
                         tables += 1
                         targets.update(found)
+            if source["kind"] == "aisc_reconciliation":
+                # E821. Keep hidden sheets out of visible Claims, histories and K.4 counts.
+                for sheet in sorted(book.keys() - set(visible)):
+                    prefix = f"{file}:{sheet}!"
+                    shown = region_census.sheet_displayed(io.BytesIO(data), sheet)
+                    found = aisc_targets(prefix, book[sheet], shown, quarter, profile, share_labels, keys=hidden_keys)
+                    if not found:
+                        continue
+                    hidden_targets.update(found)
+                    unpublished = {location for _, required, absent in found.values() if absent
+                                   for location, _ in required}
+                    for ref, text in book[sheet].items():
+                        at = prefix + ref
+                        if ref not in shown:
+                            hidden_labels[at] = text
+                            continue
+                        if shown[ref][0] == "token" and not Decimal(text).is_zero():
+                            raise ValueError(f"nonzero hidden value formatted as a token at {at}")
+                        hidden_display[at] = shown[ref]
+                        if at in hidden_keys:
+                            status = "not_published" if at in unpublished else None
+                            hidden_keys[at]["value"] = number_value(text, shown[ref], status)
         displayed.update({f"{file}:{sheet}!{cell}": value for (sheet, cell), value in cells.items()})
         stored.update({f"{file}:{sheet}!{cell}": value for (sheet, cell), value in raw.items()})
     if not sources or {locator(row).split(":", 1)[0] for row in rows} != set(sources):
@@ -1818,7 +1930,10 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
     identities = mine_identities(workbook_dir, sources, profile_path, profile)
     result = {}
     if registered:
-        if not targets or any(at not in keys for at, _ in targets):
+        # E451–E452. The first two releases contain only Mine Stats. Every registered
+        # cost workbook from Q3 2024 onward must contribute visible identities.
+        cost_files = censuses.keys() - sources.keys()
+        if {at.split(":", 1)[0] for at, _ in targets} != cost_files or any(at not in keys for at, _ in targets):
             raise ValueError("no unique visible AISC population")
         # DESIGN. Compare the two independent reads before opening any candidate bytes.
         scoped = dict(profile, source=[r for r in profile["source"] if r["quarter"] <= through])
@@ -1852,6 +1967,9 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
     if extra := claims.keys() - cells.keys() - keys.keys():
         raise ValueError(f"unexpected AISC Claim at {min(extra)}")
     check_arithmetic(payload, targets, displayed, profile)
+    hashes = {r["file"]: r["sha256"] for r in payload["sources"]}
+    result["hidden_aisc"], hidden_rows, hidden_exceptions = check_hidden_aisc(
+        payload["hidden_scope"], hidden_targets, hidden_display, labels | hidden_labels, hashes, profile)
     aisc_ledger = payload["cross_vintage_ledger"]["aisc"]
     reprints = aisc_reprints(keys, claims, aisc_files, aisc_ledger)
     aisc_counts = check_pair_totals("aisc", aisc_ledger, reprints)
@@ -1921,12 +2039,19 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
         raise ValueError("an offline review requires registered originals")
     if review or (registered and cell in cells):
         linked = mine_conflicts(failures, identities, files, claims)
+    if review or cell in hidden_keys:
+        hidden_costs, _, _ = cost_rates(hidden_targets, hidden_display, profile)
     if review:
         cases = review_cases(claims, expected, histories, instances, by_cell, cost_checks)
         cases.extend(linked)
+        # Each hidden appearance stands alone. It cannot establish first publication or a restatement.
+        single = {at: dict(family=e["family"], subject=e["subject"], period=hidden_keys[at]["period"],
+                           sequence=[hidden_rows[at]], steps=[]) for at, e in hidden_exceptions.items()}
+        excluded = review_cases(hidden_keys, {}, single, {(at, r["family"]): r for at, r in hidden_rows.items()},
+                                hidden_exceptions, hidden_costs)
         result["review"] = dict(cases=cases, latest=through, region=region,
                                 components=payload["mine_stats_ledger"]["components"],
-                                sources={r["file"]: r["sha256"] for r in payload["sources"]})
+                                sources=hashes, excluded=excluded)
     if cell is not None:
         if registered and cell in cells:
             # A member of a failed system need not fail an individual test or be in a minimum set.
@@ -1946,16 +2071,27 @@ def compare(profile_path, workbook_dir, extract, assurance, *, site_path=None, c
             if review and conflict:
                 result["review"]["selected_component"] = conflict["component"]
             return result
-        if cell not in keys:
-            raise ValueError(f"no registered Mine Stats or visible AISC line at {cell}")
-        item = next((i for i in payload["instances"] if i["at"] == cell), None)
-        first = next((a for a, b in reprints if b == cell), cell)
-        appearances = [first] + [b for a, b in reprints if a == first]
-        result["target"] = dict(keys[cell], at=cell, sha256=claims[cell]["sha256"],
-                                evidence=claims[cell]["evidence"], knowledge=claims[cell]["knowledge"],
-                                value=claims[cell]["value"], family=None, state=None, operands=[],
-                                appearances=[{"at": at, "sha256": claims[at]["sha256"],
-                                              "vintage": keys[at]["vintage"]} for at in appearances])
+        if cell in hidden_keys:
+            item = hidden_rows.get(cell)
+            numeric = hidden_keys[cell]["value"]["kind"] == "number"
+            result["target"] = dict(hidden_keys[cell], at=cell, sha256=hashes[cell.split(":", 1)[0]],
+                                    worksheet_scope=HIDDEN_SCOPE, counted=False, family=None, state=None, operands=[],
+                                    knowledge="known" if numeric else "unknown",
+                                    evidence="issuer_assertion" if numeric else "assumed")
+            if review and cell in hidden_exceptions:
+                result["review"]["selected_hidden"] = cell
+            by_cell, targets, cost_checks = hidden_exceptions, hidden_targets, hidden_costs
+        else:
+            if cell not in keys:
+                raise ValueError(f"no registered Mine Stats or AISC line at {cell}")
+            item = next((i for i in payload["instances"] if i["at"] == cell), None)
+            first = next((a for a, b in reprints if b == cell), cell)
+            appearances = [first] + [b for a, b in reprints if a == first]
+            result["target"] = dict(keys[cell], at=cell, sha256=claims[cell]["sha256"],
+                                    evidence=claims[cell]["evidence"], knowledge=claims[cell]["knowledge"],
+                                    value=claims[cell]["value"], family=None, state=None, operands=[],
+                                    appearances=[{"at": at, "sha256": claims[at]["sha256"],
+                                                  "vintage": keys[at]["vintage"]} for at in appearances])
         if item is None:
             return result
         result["target"].update(family=item["family"], state=item["state"],

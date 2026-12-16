@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { chromium } from "playwright-core";
 
 const files = Bun.argv.slice(2);
-if (!files.length) throw Error("Supply one or more 2026Q2 or 2026Q3 workbook reviews");
+if (!files.length) throw Error("Supply workbook reviews through 2024Q1–Q3 or 2026Q2–Q3");
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
   for (const file of files) for (const width of [1366, 375, 320]) {
@@ -18,10 +18,6 @@ try {
     page.on("pageerror", e => problems.push(e.message));
     page.on("request", r => { if (!r.url().startsWith("file:")) problems.push(r.url()); });
     await page.goto(Bun.pathToFileURL(resolve(file)).href);
-    const scope = await page.locator("#scope").innerText();
-    assert.match(scope, /Through 2026Q[23]/);
-    const q3 = scope.includes("2026Q3");
-    assert.ok(scope.includes(q3 ? "1,685" : "1,565"));
     const index = page.locator("#index button");
     const detail = page.locator("#detail");
     const printSelection = async () => {
@@ -30,8 +26,32 @@ try {
       assert.equal(printed.exitCode, 0);
       return printed.stdout.toString().replace(/\s+/g, "");
     };
-    const count = await index.count();
     const report = JSON.parse(await page.locator("#workbooks").textContent() ?? "{}");
+    if (/^2024Q[123]$/.test(report.latest)) {
+      // E451–E452. Q3 brings the first visible cost tables. None of these cuts has hidden tables.
+      const quarter = Number(report.latest.at(-1));
+      assert.equal(report.summary.aisc_targets, quarter === 3 ? 425 : 0);
+      assert.equal(report.summary.hidden_aisc.instances, 0);
+      assert.equal(await page.locator("#sheets").isVisible(), false);
+      assert.equal(await index.count(), [0, 1, 8, 29][quarter]);
+      assert.equal(await page.locator(".metrics button[value=iv]").isEnabled(), quarter === 3);
+      await index.first().click();
+      assert.ok(await detail.locator(".evidence code").count());
+      assert.deepEqual(problems, []);
+      await page.close();
+      console.log(file, width, "early release scope checked offline");
+      continue;
+    }
+    if (report.selected_hidden) {
+      assert.equal(await page.locator("#hidden").getAttribute("aria-pressed"), "true");
+      assert.ok((await detail.textContent() ?? "").replaceAll("\n", "").includes(report.selected_hidden));
+      await page.click("#visible");
+    }
+    const scope = await page.locator("#scope").innerText();
+    assert.match(scope, /Through 2026Q[23]/);
+    const q3 = scope.includes("2026Q3");
+    assert.ok(scope.includes(q3 ? "1,685" : "1,565"));
+    const count = await index.count();
     if (report.selected_component) {
       const active = report.cases.find((c: { component?: string }) => c.component === report.selected_component);
       assert.ok(active);
@@ -41,6 +61,35 @@ try {
     }
     const linked = q3 ? 29 : 27;
     assert.equal(count, (q3 ? 138 : 120) + linked);
+    // E815/E821. The hidden Q4 2023 total and the repeated rate exceptions stay separate.
+    await page.fill("#query", "North America 2023Q4 J11");
+    assert.equal(await index.count(), 0);
+    await page.click("#hidden");
+    assert.match(await page.locator("#scope").innerText(), /6 hidden tables · 435 checks · 406 consistent · 10 unpublished/);
+    assert.equal(await page.locator(".metrics").isVisible(), false);
+    assert.equal(await index.count(), 19);
+    await page.selectOption("#category", "iii");
+    await index.click();
+    assert.match(await detail.innerText(), /North America · 2023 Q4[\s\S]*541[\s\S]*Lines sum to 540 · residual 1/);
+    assert.ok((await detail.innerText()).includes("1167 − 280 − 40 + 0 + 0 − 307 = 540 USD million"));
+    const excluded = await printSelection();
+    for (const ref of ["Excludedfromvisibleresults", "Q42023!J11", "Q42023!J5", "Q42023!J10",
+      "Barrick_Q4_2024_AISC.xlsx", "f842696915b7a44d00194e01a3bdf4a76d1e52d0e31c2610a91be70afb4b1b4d"]) {
+      assert.ok(excluded.includes(ref), ref);
+    }
+    assert.doesNotMatch(excluded, /Firstregistered/i);
+    await page.selectOption("#category", "iv");
+    assert.equal(await index.count(), 18);
+    await page.fill("#query", "Carlin 2025 9M");
+    assert.equal(await index.count(), 2);
+    await page.fill("#query", "Carlin 2025 9M vintage:2026Q1");
+    await index.click();
+    assert.match(await detail.innerText(), /applying 123\/200/);
+    assert.match(await detail.textContent() ?? "", /Barrick_Q1_2026_Mine_Stats\.xlsx/);
+    await page.click("#visible");
+    assert.equal(await index.count(), count);
+    assert.equal(await page.locator("#scope").innerText(), scope);
+    assert.equal(await page.locator("#excluded").isVisible(), false);
     assert.match(await page.locator("#method").textContent() ?? "", q3 ?
       /2,289 groups.*24 distinct calculations/ : /2,091 groups.*22 distinct calculations/);
     await page.click(".metrics button[value=linked]");
@@ -157,7 +206,7 @@ try {
     assert.match(await detail.innerText(), /E816/);
     await page.click("#reset");
     assert.equal(await index.count(), count);
-    await index.evaluateAll(buttons => {
+    const checkEveryFinding = () => index.evaluateAll(buttons => {
       const d = document.querySelector<HTMLElement>("#detail");
       if (!d) throw Error("Missing detail view");
       for (const button of buttons) {
@@ -167,6 +216,8 @@ try {
           throw Error("Stale selection");
         }
         if (d.innerText.includes("State iv") !== !!d.querySelector(".cost")) throw Error("Missing or stale cost range");
+        const excluded = document.querySelector("#hidden")?.getAttribute("aria-pressed") === "true";
+        if (excluded !== /hidden worksheet/i.test(d.innerText)) throw Error("Mixed worksheet scopes");
         d.querySelectorAll("details").forEach(fold => { fold.open = true; });
         const hashes = [...d.querySelectorAll<HTMLElement>(".evidence code")];
         if (!hashes.length || hashes.some(h => !/^[0-9a-f]{64}$/.test(h.innerText))) throw Error("Missing source");
@@ -174,9 +225,13 @@ try {
         if (document.documentElement.scrollWidth > innerWidth) throw Error("Overflow at " + innerWidth);
       }
     });
+    await checkEveryFinding();
+    await page.click("#hidden");
+    assert.equal(await index.count(), 19);
+    await checkEveryFinding();
     assert.deepEqual(problems, []);
     await page.close();
-    console.log(file, width, count, "findings and selected print checked offline");
+    console.log(file, width, count, "visible and 19 excluded findings and selected print checked offline");
   }
 } finally {
   await browser.close();

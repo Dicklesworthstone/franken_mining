@@ -33,6 +33,7 @@ from mine_stats_vintage_census import (
     check_claims,
     check_cost_rates,
     check_exception,
+    check_hidden_aisc,
     check_histories,
     check_mine_components,
     check_mine_exceptions,
@@ -923,6 +924,57 @@ class VisibleIdentitiesTest(unittest.TestCase):
 
 
 class AiscArithmeticTest(unittest.TestCase):
+    def test_hidden_sheet_states_are_bound_to_source_cells_and_never_counted(self):
+        def count(value, path):
+            return dict(v=value, of="hidden_scope." + path, rule="report.record_count", rules_version="m0-ledger/1")
+
+        scope = "sheet not displayed to readers"
+        table = dict(file="f", sheet="s")
+        family = "tcc_footing"
+        records = [dict(table, cell="B4", family=family, state="iii"), dict(table, cell="C4", family=family, state="i")]
+        totals = {s: count(int(s in ("i", "iii")), f"records[state={s}]") for s in ("i", "ii", "iii", "iv", "v", "np")}
+        hidden = dict(scope=scope, counted=False, tables=[table], aisc_tables=count(1, "tables"),
+                      instances=count(2, "records"), records=records, by_state=totals,
+                      table_refusals=count(0, "table_refusal_records"), table_refusal_records=[],
+                      unregistered_headers=count(0, "unregistered_header_records"), unregistered_header_records=[])
+        targets, shown = {}, {}
+        for col, total in (("B", 9), ("C", 10)):
+            at = "f:s!" + col
+            required = Counter([(at + "4", "total"), (at + "2", "line"), (at + "3", "line")])
+            targets[at + "4", family] = ("Site", required, False)
+            shown.update({at + "4": ("shown", str(total)), at + "2": ("shown", "10"), at + "3": ("token", "—")})
+        # The single-unit difference fits a rounded-once total but fails component summation.
+        printed = dict(at="f:s!B4", sha256="hash", v=9)
+        lines = ["f:s!B2", "f:s!B3"]
+        operands = [dict(printed, role="total"), dict(at=lines[0], role="line", sha256="hash", v=10),
+                    dict(at=lines[1], role="line", sha256="hash", v=0)]
+        total = {"v": 10, "in": lines, "rule": "aisc.footing.component_sum", "rules_version": "m0-ledger/1"}
+        residual = {**total, "v": -1, "in": [printed["at"]] + lines, "rule": "aisc.footing.residual"}
+        cert = dict(printed=printed, component_sum=total, residual=residual, total_cell="B4",
+                    line_cells=["B2", "B3"], sign_flip_witness=None, alternate_consistent=True)
+        cited = dict(operands=operands, derived=[dict(total, name="component_sum"), dict(residual, name="residual")])
+        item = dict(records[0], scope=scope, subject="Site", sha256="hash", source="issuer", evidence="Assertion",
+                    label="issuer_discrepancy", certificate=cert, cited=cited)
+        hidden["exceptions"] = [item]
+
+        def replay(**changes):
+            return check_hidden_aisc(dict(hidden, **changes), targets, shown, {}, {"f": "hash"}, {})
+
+        summary, rows, _ = replay()
+        self.assertIs(summary["counted"], False)
+        self.assertEqual([rows[k]["state"] for k in ("f:s!B4", "f:s!C4")], ["iii", "i"])
+        for change in (dict(scope="visible"), dict(counted=0), dict(instances=count(2, "tables")),
+                       dict(by_state=dict(totals, iii=count(1, "records[state=i]"))),
+                       dict(tables=[dict(table, sheet="other")]), dict(records=[records[0]] * 2),
+                       dict(records=[dict(records[0], state="i"), dict(records[1], state="iii")]),
+                       dict(exceptions=[]), dict(exceptions=[item, item]), dict(exceptions=[dict(item, subject="Other")])):
+            with self.subTest(field=next(iter(change))), self.assertRaises(ValueError):
+                replay(**change)
+        for change in (dict(sha256="other"), dict(v=False), dict(v=1), dict(role="total"), dict(at="f:s!C3")):
+            wrong = dict(cited, operands=operands[:2] + [dict(operands[2], **change)])
+            with self.subTest(change=change), self.assertRaisesRegex(ValueError, "citations.*B4"):
+                replay(exceptions=[dict(item, cited=wrong)])
+
     def test_closed_intervals_precede_display_rounding(self):
         self.assertIsNone(rate_difference(1, Fraction(-1), Fraction(1, 2)))
         self.assertIsNone(rate_difference(-1, Fraction(-1, 2), Fraction(1)))
