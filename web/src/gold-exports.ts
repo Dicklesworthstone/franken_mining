@@ -8,6 +8,22 @@ const scope = ["Example Ridge", "North pit to mill A", "open_pit_standard", "pro
 const kg = ["resource_au_kg", "grade_control_au_kg", "opening_au_kg", "closing_au_kg", "mill_feed_au_kg"] as const;
 const ratios = ["F1_metal_au@v1", "F2_metal_au@v1", "F3_metal_au@v1"];
 const headers = { balance: [...identity, ...kg], reported: [...identity, ...ratios] };
+export const sampleWindow = { first: "2024Q1", last: "2025Q4" } as const;
+type CloseWindow = { first: string; last: string };
+const periodPattern = /^[1-9]\d{3}Q[1-4]$/;
+
+// DESIGN. Enumerate the agreed window independently of either export. Otherwise
+// dropping the same first or last quarter from both files looks like a clean join.
+function periods({ first, last }: CloseWindow) {
+  function ordinal(period: string) {
+    if (!periodPattern.test(period)) throw Error("Enter expected quarters as YYYYQ1 through YYYYQ4.");
+    return Number(period.slice(0, 4)) * 4 + Number(period[5]) - 1;
+  }
+  const start = ordinal(first);
+  const length = ordinal(last) - start + 1;
+  if (length < 1 || length > 40) throw Error("Expect 1–40 consecutive quarters, earliest first.");
+  return Array.from({ length }, (_, i) => `${Math.floor((start + i) / 4)}Q${1 + (start + i) % 4}`);
+}
 
 export function goldTemplates(rows: GoldQuarter[]) {
   const csv = (records: (string | number)[][]) => records.map(r => r.join(",") + "\r\n").join("");
@@ -47,7 +63,7 @@ async function readTable(file: Blob) {
     const period = fields[0]!;
     const where = `${role} row ${i + 2}`;
     if (fields.length !== header.length) throw Error(`${where} needs ${header.length} columns.`);
-    if (!/^[1-9]\d{3}Q[1-4]$/.test(period)) throw Error(`${where} needs a quarter such as 2025Q1.`);
+    if (!periodPattern.test(period)) throw Error(`${where} needs a quarter such as 2025Q1.`);
     if (rows.has(period)) throw Error(`${where} repeats ${period}. Use one row per quarter.`);
     scope.forEach((v, j) => {
       if (v !== fields[j + 1]) throw Error(`${where} has a different ${header[j + 1]}. Use the Example Ridge template.`);
@@ -67,33 +83,37 @@ async function readTable(file: Blob) {
   return { role, rows, hash: await fingerprint(bytes) };
 }
 
-export async function compareExports(files: Blob[], original: string) {
+export async function compareExports(files: Blob[], original: string, expected: CloseWindow) {
+  const quarters = periods(expected);
   if (files.length !== 2) throw Error("Choose both CSV files together.");
   const tables = await Promise.all(files.map(readTable));
   const balance = tables.find(t => t.role === "balance");
   const reported = tables.find(t => t.role === "reported");
   if (!balance || !reported) throw Error("Choose one balance file and one reported file.");
-  for (const period of reported.rows.keys()) {
-    if (!balance.rows.has(period)) throw Error(`Missing balance for ${period}.`);
+  for (const table of tables) {
+    for (const period of table.rows.keys()) {
+      if (!quarters.includes(period))
+        throw Error(`${period} in ${table.role} is outside the expected window ${quarters[0]} to ${quarters.at(-1)}.`);
+    }
   }
   // Preserve the pinned worksheet's definitions, never a template quarter.
   const lines = original.split("\n\n", 1)[0]!.split("\n");
   lines.push(`# Balance CSV SHA-256 ${balance.hash}`, `# Reported CSV SHA-256 ${reported.hash}`);
-  let previous: { serial: number; closing: number } | undefined;
-  const entries = [...balance.rows.keys()].sort().map(period => {
-    const b = balance.rows.get(period)!;
+  let previousClose: number | undefined;
+  const entries = quarters.map(period => {
+    const b = balance.rows.get(period);
     const r = reported.rows.get(period);
+    if (!b && !r) throw Error(`Missing quarter ${period} in both files. Check the exports against the expected window.`);
+    if (!b) throw Error(`Missing balance for ${period}.`);
     if (!r) throw Error(`Missing reported ratios for ${period}.`);
-    const serial = Number(period.slice(0, 4)) * 4 + Number(period[5]);
     const q: GoldQuarter = {
       period, resource_au_kg: Number(b.values[0]), grade_control_au_kg: Number(b.values[1]),
       opening_au_kg: Number(b.values[2]), closing_au_kg: Number(b.values[3]), mill_feed_au_kg: Number(b.values[4]),
       pack_f1_ratio: r.values[0]!, pack_f2_ratio: r.values[1]!, pack_f3_ratio: r.values[2]!,
     };
-    if (previous && serial !== previous.serial + 1) throw Error(`Missing quarter before ${period}.`);
-    if (previous && q.opening_au_kg !== previous.closing)
-      throw Error(`Balance H${b.line} · ${period} opening stock must match the previous close of ${previous.closing} kg.`);
-    previous = { serial, closing: q.closing_au_kg };
+    if (previousClose !== undefined && q.opening_au_kg !== previousClose)
+      throw Error(`Balance H${b.line} · ${period} opening stock must match the previous close of ${previousClose} kg.`);
+    previousClose = q.closing_au_kg;
     let result: ReturnType<typeof assessGold>;
     try { result = assessGold(q); }
     catch (e) { throw Error(`Balance row ${b.line} · ${period}. ${(e as Error).message}`); }

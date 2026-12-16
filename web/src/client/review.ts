@@ -1,6 +1,6 @@
 import { decision, holdbacks, pocketResult, score } from "../reconciliation";
 import { goldFinding, nextGoldQuarter } from "../gold";
-import { compareExports, fingerprint } from "../gold-exports";
+import { compareExports, fingerprint, sampleWindow } from "../gold-exports";
 
 const mix = document.querySelector<HTMLInputElement>("#mix")!;
 const panel = document.querySelector<HTMLElement>("#decision")!;
@@ -136,9 +136,13 @@ function setupComparison() {
   const clear = document.getElementById("pair-clear")!;
   const hashes = document.getElementById("pair-digests")!;
   const download = document.querySelector<HTMLAnchorElement>("#pair-download")!;
+  const start = document.querySelector<HTMLInputElement>("#pair-first");
+  const end = document.querySelector<HTMLInputElement>("#pair-last");
+  let selectedWindow: { first: string; last: string } | undefined;
   let version = 0;
   function reset(active: boolean) {
     version++;
+    selectedWindow = undefined;
     comparison = undefined;
     for (const id of ["gold-original", "original-cli", "original-hash"])
       document.getElementById(id)!.hidden = active;
@@ -151,18 +155,29 @@ function setupComparison() {
     download.removeAttribute("href");
     return version;
   }
+  function invalidateWindow() {
+    if (!selectedWindow || (selectedWindow.first === start?.value && selectedWindow.last === end?.value)) return;
+    reset(true);
+    status.textContent = "Expected window changed. Select both CSV files again.";
+  }
+  start?.addEventListener("input", invalidateWindow);
+  end?.addEventListener("input", invalidateWindow);
+  window.addEventListener("pageshow", () => requestAnimationFrame(invalidateWindow));
+  window.addEventListener("beforeprint", invalidateWindow);
   async function load(files: Blob[], source: "Sample CSVs" | "Sample with G5 at 100%" | "Selected CSVs") {
     const current = reset(true);
+    if (source === "Selected CSVs") selectedWindow = { first: start!.value, last: end!.value };
     status.textContent = "Matching quarters…";
     try {
-      const data = await compareExports(files, original);
+      const data = await compareExports(files, original, selectedWindow ?? sampleWindow);
+      invalidateWindow();
       if (current !== version) return;
       const { entries } = data;
       const factors = entries.flatMap(e => e.result.factors);
       const mismatches = factors.filter(f => !f.matches).length;
       const reviews = entries.filter(e => e.result.review).length;
       const offsets = entries.filter(e => e.result.masked).length;
-      status.textContent = `${source} · ${entries[0]!.q.period} to ${entries.at(-1)!.q.period} · ` +
+      status.textContent = `${source} · Expected ${entries[0]!.q.period} to ${entries.at(-1)!.q.period} · ` +
         `${entries.length} matched · ${factors.length - mismatches}/${factors.length} ratios agree. ` +
         `${reviews} of ${entries.length} quarters flagged, including ${offsets} with offsetting deviations.`;
       let first = -1;

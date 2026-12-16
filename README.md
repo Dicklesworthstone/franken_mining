@@ -42,8 +42,11 @@ quarter's 180 kg discrepancy survives the reporting correction.
 
 **DESIGN.** Use invented data only. This offline exercise accepts the Example Ridge templates
 with 1–40 consecutive quarters, whole kilograms and decimal ratios, up to 64 KiB per UTF-8 CSV.
-It cannot detect periods omitted from both ends of both files. A different profile, missing
-counterpart, duplicate quarter or broken inventory join withholds the entire comparison.
+Set the first and last quarters from the close calendar before selecting the files.
+Omit 2024Q1 from both copies and the default window catches the missing quarter. To include
+the ninth quarter, set the last quarter to `2026Q1`. The browser checks the range you declare.
+It cannot verify the calendar itself. An extra quarter, a different profile, a missing
+counterpart, a duplicate quarter or a broken inventory join withholds the entire comparison.
 Keep the two CSVs alongside the downloaded worksheet. Its comments record their original
 SHA-256 hashes and cell locations. Run `fmine recon run --input gold_matched.toml --json`
 with the matching factor registry. This replays the worksheet arithmetic. Checking the mapping

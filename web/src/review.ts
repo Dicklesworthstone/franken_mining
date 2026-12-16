@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { escape, repo } from "./layout";
 import { assessGold, goldFinding, type GoldQuarter } from "./gold";
-import { goldTemplates } from "./gold-exports";
+import { goldTemplates, sampleWindow } from "./gold-exports";
 import { decision, holdbacks, micro, pocketResult } from "./reconciliation";
 
 const root = resolve(import.meta.dir, "../..");
@@ -199,7 +199,12 @@ function exportExercise(rows: GoldQuarter[], offline: boolean) {
         <a download="revised.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(revised.reported)}">Reported with G5 at 100% ↓</a>
       </div>
       ${offline ? `<p>Try changing G5 in the reported file from 0.98 to 1. Select both files together. Which quarters still need review?</p>
-      <p>Use invented data only. Keep the headers and Example Ridge identifiers. Use 1–40 consecutive quarters, whole kg and decimal ratios (1 = 100%). Only submitted periods are checked. Each UTF-8 CSV must fit within 64 KiB.</p>
+      <p>Use invented data only. Keep the headers and Example Ridge identifiers. Use whole kg and decimal ratios (1 = 100%). Each UTF-8 CSV must fit within 64 KiB.</p>
+      <p>Set the expected window from your close calendar before choosing files. Both must cover exactly these 1–40 consecutive quarters.</p>
+      <div class="gold-inputs">
+        <label>First quarter<input id="pair-first" value="${sampleWindow.first}" autocomplete="off" spellcheck="false"></label>
+        <label>Last quarter<input id="pair-last" value="${sampleWindow.last}" autocomplete="off" spellcheck="false"></label>
+      </div>
       <label>Compare two local CSVs<input type="file" id="pair-files" multiple accept=".csv" autocomplete="off"></label>`
       : `<p>Only the built-in examples run here. To change other measurements, <a href="/mine-review.html" download="FrankenMining-review.html">save the offline review</a> and open it locally. Use invented data only.</p>`}
     </details>

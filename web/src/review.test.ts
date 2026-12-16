@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { frozen, goldExample, pairs, review } from "./review";
 import { assessGold, goldFinding, nextGoldQuarter, type GoldQuarter } from "./gold";
-import { compareExports, goldTemplates } from "./gold-exports";
+import { compareExports, goldTemplates, sampleWindow } from "./gold-exports";
 import { decision, holdbacks, micro, pocketResult, quantity, score, shift } from "./reconciliation";
 
 const root = resolve(import.meta.dir, "../..");
@@ -12,7 +12,8 @@ const root = resolve(import.meta.dir, "../..");
 test("two independently ordered exports preserve the discrepancy, source cells and worksheet bytes", async () => {
   const { rows, text } = goldExample();
   const { balance, reported } = goldTemplates(rows);
-  const run = (a: string, b: string) => compareExports([new Blob([a]), new Blob([b])], text);
+  const run = (a: string, b: string, last: string = sampleWindow.last) =>
+    compareExports([new Blob([a]), new Blob([b])], text, { first: sampleWindow.first, last });
   const joined = await run(reported, balance);
   expect(await run(balance, reported)).toEqual(joined);
   const hash = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -54,9 +55,31 @@ test("two independently ordered exports preserve the discrepancy, source cells a
   expect(revised.entries[0]!.result.residual).toBe(-180);
   const extension = [...rows, { ...rows[0]!, period: "2026Q1", pack_f2_ratio: "1" }];
   const next = goldTemplates(extension);
-  const extra = await run(next.balance, next.reported);
+  await expect(run(next.balance, next.reported)).rejects.toThrow("2026Q1 in balance is outside");
+  const extra = await run(next.balance, next.reported, "2026Q1");
   expect(extra.entries).toHaveLength(9);
   expect(extra.entries[8]!.result).toEqual(revised.entries[0]!.result);
+});
+
+test("the close calendar catches silent truncation, shifts and invalid ranges independently of both files", async () => {
+  const { rows, text } = goldExample();
+  const run = (data: GoldQuarter[], first = "2024Q1", last = "2025Q4") =>
+    compareExports(Object.values(goldTemplates(data)).map(csv => new Blob([csv])), text, { first, last });
+  for (const { period } of rows)
+    await expect(run(rows.filter(q => q.period !== period))).rejects.toThrow(`Missing quarter ${period} in both`);
+  await expect(run(rows.slice(1, -1))).rejects.toThrow("Missing quarter 2024Q1 in both");
+  await expect(run(rows, "2024Q2", "2026Q1")).rejects.toThrow("2024Q1 in balance is outside");
+  await expect(run(rows, "2023Q4", "2025Q3")).rejects.toThrow("2025Q4 in balance is outside");
+  for (const period of ["", "2024", "2024q1", "2024Q0", "2024Q5", "024Q1", "2024Q1 "]) {
+    await expect(run(rows, period)).rejects.toThrow("YYYYQ1");
+    await expect(run(rows, "2024Q1", period)).rejects.toThrow("YYYYQ1");
+  }
+  await expect(run(rows, "2026Q1")).rejects.toThrow("earliest first");
+  await expect(run(rows, "2024Q1", "2034Q1")).rejects.toThrow("1–40");
+  expect((await run(rows.slice(0, 1), "2024Q1", "2024Q1")).entries[0]!.result.residual).toBe(-180);
+  const decade = Array.from({ length: 40 }, (_, i) =>
+    ({ ...rows[3]!, period: `${2024 + Math.floor(i / 4)}Q${1 + i % 4}` }));
+  expect((await run(decade.reverse(), "2024Q1", "2033Q4")).entries).toHaveLength(40);
 });
 
 test("a broken join or a bad cell withholds the whole comparison", async () => {
@@ -88,7 +111,7 @@ test("a broken join or a bad cell withholds the whole comparison", async () => {
     [balance, "x".repeat(65537), "64 KiB"],
     [balance + (balance.split("\r\n")[1]! + "\r\n").repeat(33), reported, "1–40"],
   ] as const)
-    await expect(compareExports([new Blob([a]), new Blob([b])], text)).rejects.toThrow(reason);
+    await expect(compareExports([new Blob([a]), new Blob([b])], text, sampleWindow)).rejects.toThrow(reason);
 });
 
 test("an inventory-only explanation is falsifiable and never rewrites a stock observation", () => {
