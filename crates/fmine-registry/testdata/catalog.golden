@@ -1,4 +1,4 @@
-[units] 20
+[units] 21
 t
 kt
 Mt
@@ -13,6 +13,7 @@ g_per_t
 oz_per_st
 wt_pct
 mass_fraction
+usd
 usd_m
 usd_per_oz
 usd_per_lb

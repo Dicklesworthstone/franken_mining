@@ -656,10 +656,41 @@ fn test_subject_status_registry_golden() {
 fn test_units_registry_has_usd_m_usd_per_oz() {
     let catalog = fmine_registry::RegistryCatalog::load_from_root(&workspace_root())
         .expect("registries load");
-    for code in ["usd_m", "usd_per_oz"] {
+    for code in ["usd", "usd_m", "usd_per_oz"] {
         assert!(
             catalog.unit_symbols.iter().any(|u| u == code),
             "{code} not registered"
         );
+    }
+}
+
+#[test]
+fn invoice_and_filing_dollars_match_the_money_scale() {
+    use fmine_registry::toml_subset::{TomlValue, parse_subset};
+    use fmine_units::{Currency, Money};
+
+    let units = parse_subset(include_str!("../../../registries/units.toml")).unwrap();
+    for (code, dollars, amount) in [
+        ("usd", 1, Money::from_major(Currency::USD, 1)),
+        (
+            "usd_m",
+            1_000_000,
+            Money::from_millions_f64(Currency::USD, 1.0),
+        ),
+    ] {
+        let symbol = TomlValue::Str(code.into());
+        let row = units
+            .rows_of("unit")
+            .find(|r| r.get("code").is_some_and(|f| f.value == symbol))
+            .unwrap();
+        let field = |key| &row.get(key).unwrap().value;
+        assert_eq!(
+            field("dimension"),
+            &TomlValue::Str("Money".into()),
+            "{code}"
+        );
+        assert_eq!(field("scale_num"), &TomlValue::Int(dollars), "{code}");
+        assert_eq!(field("scale_den"), &TomlValue::Int(1), "{code}");
+        assert_eq!(amount.minor, i128::from(dollars) * 10_000, "{code}");
     }
 }
