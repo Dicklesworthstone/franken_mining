@@ -1,11 +1,95 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { frozen, goldExample, pairs, review } from "./review";
 import { assessGold, goldFinding, nextGoldQuarter, type GoldQuarter } from "./gold";
+import { compareExports, goldTemplates } from "./gold-exports";
 import { decision, holdbacks, micro, pocketResult, quantity, score, shift } from "./reconciliation";
 
 const root = resolve(import.meta.dir, "../..");
+
+test("two independently ordered exports preserve the discrepancy, source cells and worksheet bytes", async () => {
+  const { rows, text } = goldExample();
+  const { balance, reported } = goldTemplates(rows);
+  const run = (a: string, b: string) => compareExports([new Blob([a]), new Blob([b])], text);
+  const joined = await run(reported, balance);
+  expect(await run(balance, reported)).toEqual(joined);
+  const hash = (s: string) => createHash("sha256").update(s).digest("hex");
+  expect(joined.balanceHash).toBe(hash(balance));
+  expect(joined.reportedHash).toBe(hash(reported));
+  expect(joined.hash).toBe(hash(joined.text));
+  for (const digest of [hash(balance), hash(reported)]) expect(joined.text).toContain(digest);
+  const doc = Bun.TOML.parse(joined.text) as { quarter: GoldQuarter[] };
+  const { quarter, ...profile } = doc;
+  const { quarter: original, ...expected } = Bun.TOML.parse(text) as typeof doc;
+  expect(original).toEqual(rows);
+  expect(profile).toEqual(expected);
+  expect(quarter.map(assessGold)).toEqual(rows.map(assessGold));
+  expect(quarter).toEqual(joined.entries.map(e => e.q));
+  expect(quarter.map(q => q.period)).toEqual(rows.map(q => q.period));
+  for (const [i, entry] of joined.entries.entries()) {
+    expect(joined.text.split("\n")[entry.line - 1]).toBe("[[quarter]]");
+    expect(entry.source).toBe(`Balance F${i + 2}:J${i + 2} · Reported F1 F${9 - i}, F2 G${9 - i}, F3 H${9 - i}`);
+    expect(joined.text.split("\n")[entry.line - 2]).toBe("# " + entry.source);
+  }
+  const swap = (csv: string) => {
+    const lines = csv.split("\r\n");
+    [lines[4], lines[5]] = [lines[5]!, lines[4]!];
+    return lines.join("\r\n");
+  };
+  const permuted = await run(balance, swap(reported));
+  expect(permuted.reportedHash).not.toBe(joined.reportedHash);
+  expect(permuted.hash).not.toBe(joined.hash);
+  for (const result of [joined, permuted]) {
+    expect(result.entries.filter(e => !e.result.factors[1]!.matches).map(e => e.q.period)).toEqual(["2025Q1"]);
+    expect(result.entries[3]!.result.review).toBeFalse();
+  }
+  expect(permuted.entries[4]!.source).toContain("F2 G6");
+  const quoted = "\ufeff" + balance.replace("2024Q1", '"2024Q1"').replaceAll("\r\n", "\n");
+  const revised = await run(quoted, reported.replace("1.20,0.8333,1", "1.20,1,1"));
+  expect(revised.balanceHash).toBe(hash(quoted));
+  expect(revised.entries[0]!.result.masked).toBeTrue();
+  expect(revised.entries[0]!.result.factors[1]!.matches).toBeFalse();
+  expect(revised.entries[0]!.result.residual).toBe(-180);
+  const extension = [...rows, { ...rows[0]!, period: "2026Q1", pack_f2_ratio: "1" }];
+  const next = goldTemplates(extension);
+  const extra = await run(next.balance, next.reported);
+  expect(extra.entries).toHaveLength(9);
+  expect(extra.entries[8]!.result).toEqual(revised.entries[0]!.result);
+});
+
+test("a broken join or a bad cell withholds the whole comparison", async () => {
+  const { rows, text } = goldExample();
+  const { balance, reported } = goldTemplates(rows);
+  const omit = (s: string) => s.split("\r\n").filter(v => !v.startsWith("2024Q4")).join("\r\n");
+  for (const [a, b, reason] of [
+    [balance, balance, "one reported"],
+    [balance, reported.replace("2024Q4", "2025Q1"), "repeats"],
+    [balance.replace("2024Q3", "2024Q4"), reported, "repeats"],
+    [omit(balance), reported, "Missing balance for 2024Q4"],
+    [balance, omit(reported), "Missing reported ratios for 2024Q4"],
+    [omit(balance), omit(reported), "Missing quarter"],
+    [balance.replace("220,100,1120", "221,100,1120"), reported, "Balance H3"],
+    [balance.replace("1200,100,220", "1200,100,1300"), reported, "positive"],
+    [balance.replace("2024Q1", "2024Q5"), reported, "quarter"],
+    [balance.replace("1000,1200", "1.1,1200"), reported, "resource_au_kg"],
+    [balance.replace("1200,100", ",100"), reported, "grade_control_au_kg"],
+    [balance.replace("220,900", "220,-1"), reported, "mill_feed_au_kg"],
+    [balance, reported.replace("0.98", "0.9800001"), "F2_metal_au"],
+    [balance, reported.replace("1.1111", "=1+1"), "F2_metal_au"],
+    [balance, reported.replace("F3_metal_au@v1", "F3_metal_au@v2"), "header"],
+    [balance.replace("Example Ridge", "Another mine"), reported, "site"],
+    [balance.replace("North pit", "South pit"), reported, "stream"],
+    [balance, reported.replace("open_pit_standard", "custom"), "site_profile"],
+    [balance, reported.replace("project_100_pct", "equity"), "ownership_basis"],
+    [balance, reported + "\r\n", "columns"],
+    [balance, reported.split("\r\n")[0]!, "1–40"],
+    [balance, "x".repeat(65537), "64 KiB"],
+    [balance + (balance.split("\r\n")[1]! + "\r\n").repeat(33), reported, "1–40"],
+  ] as const)
+    await expect(compareExports([new Blob([a]), new Blob([b])], text)).rejects.toThrow(reason);
+});
 
 test("an inventory-only explanation is falsifiable and never rewrites a stock observation", () => {
   const { rows } = goldExample();

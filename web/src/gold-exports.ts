@@ -1,0 +1,109 @@
+// DESIGN. Two restricted, synthetic spreadsheet templates. Only one stream has
+// agreed definitions here. Every row must explicitly declare that same scope.
+import { assessGold, quarterText, type GoldQuarter } from "./gold";
+import { micro, quantity } from "./reconciliation";
+
+const identity = ["period", "site", "stream", "site_profile", "ownership_basis"];
+const scope = ["Example Ridge", "North pit to mill A", "open_pit_standard", "project_100_pct"];
+const kg = ["resource_au_kg", "grade_control_au_kg", "opening_au_kg", "closing_au_kg", "mill_feed_au_kg"] as const;
+const ratios = ["F1_metal_au@v1", "F2_metal_au@v1", "F3_metal_au@v1"];
+const headers = { balance: [...identity, ...kg], reported: [...identity, ...ratios] };
+
+export function goldTemplates(rows: GoldQuarter[]) {
+  const csv = (records: (string | number)[][]) => records.map(r => r.join(",") + "\r\n").join("");
+  return {
+    balance: csv([headers.balance, ...rows.map(q => [q.period, ...scope, ...kg.map(k => q[k])])]),
+    // An independently ordered report makes a positional match visibly wrong.
+    reported: csv([headers.reported, ...rows.slice().reverse().map(q =>
+      [q.period, ...scope, q.pack_f1_ratio, q.pack_f2_ratio, q.pack_f3_ratio])]),
+  };
+}
+
+export async function fingerprint(bytes: ArrayBuffer) {
+  if (!crypto.subtle) throw Error("SHA-256 is unavailable. Open the saved HTML in a local browser.");
+  const digest = await crypto.subtle.digest("SHA-256", bytes);
+  return Array.from(new Uint8Array(digest), n => n.toString(16).padStart(2, "0")).join("");
+}
+
+// One physical line per record. A valid cell may be quoted but none of these
+// columns permits an embedded comma, quote or newline. Never skip a blank row.
+function cells(line: string) {
+  return line.split(",").map(value => value.replace(/^"([^"]*)"$/, "$1"));
+}
+
+async function readTable(file: Blob) {
+  if (!file.size || file.size > 65536) throw Error("Each CSV must contain data and fit within 64 KiB.");
+  const bytes = await file.arrayBuffer();
+  const lines = new TextDecoder("utf-8", { fatal: true }).decode(bytes).split(/\r?\n/);
+  if (lines.at(-1) === "") lines.pop();
+  const header = cells(lines.shift()!);
+  const role = (["balance", "reported"] as const).find(k =>
+    header.length === headers[k].length && headers[k].every((v, i) => v === header[i]));
+  if (!role) throw Error("Unknown CSV header. Use the original column names, order, units and factor versions.");
+  if (!lines.length || lines.length > 40) throw Error(`Use 1–40 quarters in the ${role} file.`);
+  const rows = new Map<string, { line: number; values: string[] }>();
+  lines.forEach((line, i) => {
+    const fields = cells(line);
+    const period = fields[0]!;
+    const where = `${role} row ${i + 2}`;
+    if (fields.length !== header.length) throw Error(`${where} needs ${header.length} columns.`);
+    if (!/^[1-9]\d{3}Q[1-4]$/.test(period)) throw Error(`${where} needs a quarter such as 2025Q1.`);
+    if (rows.has(period)) throw Error(`${where} repeats ${period}. Use one row per quarter.`);
+    scope.forEach((v, j) => {
+      if (v !== fields[j + 1]) throw Error(`${where} has a different ${header[j + 1]}. Use the Example Ridge template.`);
+    });
+    const values = fields.slice(identity.length);
+    values.forEach((v, j) => {
+      const field = header[identity.length + j];
+      if (role === "balance") {
+        if (!/^\d{1,9}$/.test(v)) throw Error(`${where}, ${field} needs 1–9 digits in whole kg.`);
+      } else {
+        try { values[j] = quantity(micro(v)); }
+        catch { throw Error(`${where}, ${field} needs a nonnegative ratio with up to six decimals.`); }
+      }
+    });
+    rows.set(period, { line: i + 2, values });
+  });
+  return { role, rows, hash: await fingerprint(bytes) };
+}
+
+export async function compareExports(files: Blob[], original: string) {
+  if (files.length !== 2) throw Error("Choose both CSV files together.");
+  const tables = await Promise.all(files.map(readTable));
+  const balance = tables.find(t => t.role === "balance");
+  const reported = tables.find(t => t.role === "reported");
+  if (!balance || !reported) throw Error("Choose one balance file and one reported file.");
+  for (const period of reported.rows.keys()) {
+    if (!balance.rows.has(period)) throw Error(`Missing balance for ${period}.`);
+  }
+  // Preserve the pinned worksheet's definitions, never a template quarter.
+  const lines = original.split("\n\n", 1)[0]!.split("\n");
+  lines.push(`# Balance CSV SHA-256 ${balance.hash}`, `# Reported CSV SHA-256 ${reported.hash}`);
+  let previous: { serial: number; closing: number } | undefined;
+  const entries = [...balance.rows.keys()].sort().map(period => {
+    const b = balance.rows.get(period)!;
+    const r = reported.rows.get(period);
+    if (!r) throw Error(`Missing reported ratios for ${period}.`);
+    const serial = Number(period.slice(0, 4)) * 4 + Number(period[5]);
+    const q: GoldQuarter = {
+      period, resource_au_kg: Number(b.values[0]), grade_control_au_kg: Number(b.values[1]),
+      opening_au_kg: Number(b.values[2]), closing_au_kg: Number(b.values[3]), mill_feed_au_kg: Number(b.values[4]),
+      pack_f1_ratio: r.values[0]!, pack_f2_ratio: r.values[1]!, pack_f3_ratio: r.values[2]!,
+    };
+    if (previous && serial !== previous.serial + 1) throw Error(`Missing quarter before ${period}.`);
+    if (previous && q.opening_au_kg !== previous.closing)
+      throw Error(`Balance H${b.line} · ${period} opening stock must match the previous close of ${previous.closing} kg.`);
+    previous = { serial, closing: q.closing_au_kg };
+    let result: ReturnType<typeof assessGold>;
+    try { result = assessGold(q); }
+    catch (e) { throw Error(`Balance row ${b.line} · ${period}. ${(e as Error).message}`); }
+    const source = `Balance F${b.line}:J${b.line} · Reported F1 F${r.line}, F2 G${r.line}, F3 H${r.line}`;
+    lines.push("", "# " + source);
+    const line = lines.length + 1;
+    lines.push(...quarterText(q).trimEnd().split("\n"));
+    return { q, line, source, result };
+  });
+  const text = lines.join("\n") + "\n";
+  return { entries, text, hash: await fingerprint(new TextEncoder().encode(text).buffer),
+    balanceHash: balance.hash, reportedHash: reported.hash };
+}

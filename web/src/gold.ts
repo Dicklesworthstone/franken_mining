@@ -46,6 +46,10 @@ export function assessGold(q: GoldQuarter) {
 const signed = (n: number) => (n < 0 ? "−" : n > 0 ? "+" : "") + Math.abs(n).toLocaleString("en-US");
 const formulas = ["Grade control ÷ model", "Mill ÷ expected", "F1 × F2"];
 
+export function quarterText(row: GoldQuarter) {
+  return "[[quarter]]\n" + Object.entries(row).map(([k, v]) => `${k} = ${JSON.stringify(v)}\n`).join("");
+}
+
 // DESIGN. Extend only the pinned example. Dates, opening balance, definition keys
 // and ownership never come from editable text. Only canonical numbers reach TOML.
 export function nextGoldQuarter(original: string, opening: number, input: (key: string) => string) {
@@ -62,8 +66,7 @@ export function nextGoldQuarter(original: string, opening: number, input: (key: 
   };
   const prefix = original + "\n# Synthetic next-quarter exercise. No site measurements.\n";
   const result = goldFinding(row, prefix.split("\n").length);
-  const values = Object.entries(row).map(([k, v]) => `${k} = ${JSON.stringify(v)}\n`).join("");
-  return { text: prefix + "[[quarter]]\n" + values, result };
+  return { text: prefix + quarterText(row), result };
 }
 
 export function goldFinding(q: GoldQuarter, line: number) {
