@@ -164,12 +164,17 @@ fn render(
         markdown_cell(&input.target_unit),
         markdown_cell(&input.material_boundary)
     );
-    markdown.push_str("Each origin refits the declared prior using only physically historical, available and committed observations. Refitting each origin after removing withheld observations and unrelated ancestry reproduced its forecast digest and posterior. Predictive uncertainty includes parameter uncertainty and declared future observation noise.\n\n| Origin | Available observations | Mean | Predictive interval | Outcome | Learned CRPS | Prior CRPS |\n|---|---:|---:|---|---:|---:|---:|\n");
+    markdown.push_str("Each origin refits the declared prior using only physically historical, available and committed observations. Refitting each origin after removing withheld observations and unrelated ancestry reproduced its forecast digest and posterior. Predictive uncertainty includes parameter uncertainty and declared future observation noise.\n\n");
+    markdown.push_str(&format!(
+        "Nominal interval probability {}. A hit means the outcome fell inside the interval, including its endpoints. Lower CRPS is better.\n\n",
+        input.model.confidence_level.value()
+    ));
+    markdown.push_str("| Origin | Available observations | Mean | Learned interval | Prior interval | Outcome | Learned CRPS | Prior CRPS |\n|---|---:|---:|---|---|---:|---:|---:|\n");
     let mut paired = 0;
     let mut sums = [0.0_f64; 2];
     let mut coverage = [0_usize; 2];
     for f in forecasts {
-        let (score_json, outcome_text, learned_text, prior_text) = if let Some(outcome) =
+        let (score_json, outcome_text, learned_text, prior_text, hits) = if let Some(outcome) =
             outcomes.get(&f.origin_id)
         {
             let learned = Scores::calculate(f, outcome.value, false)?;
@@ -191,6 +196,7 @@ fn render(
                 outcome.value.to_string(),
                 learned.crps.to_string(),
                 prior.crps.to_string(),
+                [learned.covered, prior.covered].map(|hit| if hit { " hit" } else { " miss" }),
             )
         } else {
             (
@@ -198,6 +204,7 @@ fn render(
                 "unresolved".into(),
                 "—".into(),
                 "—".into(),
+                ["", ""],
             )
         };
         let admitted = f
@@ -222,12 +229,16 @@ fn render(
             f.observation_variance.value(), f.lower.value(), f.upper.value(), f.confidence_level.value(), f.prior_mean.value(), f.prior_standard_deviation.value(), f.prior_lower.value(), f.prior_upper.value(),
             admitted, f.withheld_observations, f.posterior.update_event.requires_investigation_case, score_json));
         markdown.push_str(&format!(
-            "| {} | {} | {} | [{}, {}] | {} | {} | {} |\n",
+            "| {} | {} | {} | [{}, {}]{} | [{}, {}]{} | {} | {} | {} |\n",
             markdown_cell(&f.origin_id),
             f.admitted_observations.len(),
             f.mean.value(),
             f.lower.value(),
             f.upper.value(),
+            hits[0],
+            f.prior_lower.value(),
+            f.prior_upper.value(),
+            hits[1],
             outcome_text,
             learned_text,
             prior_text
@@ -250,7 +261,23 @@ fn render(
         coverage[0],
         coverage[1]
     );
-    markdown.push_str(&format!("\nScored {paired} of {} frozen origins against the same outcomes for both forecasts. {} remain unresolved. No calibration or skill claim follows from this descriptive comparison.\n\n", forecasts.len(), forecasts.len() - paired));
+    markdown.push_str(&format!(
+        "\nScored {paired} of {} frozen origins against the same outcomes for both forecasts. The full population includes {} unresolved.\n\n",
+        forecasts.len(),
+        forecasts.len() - paired
+    ));
+    if paired == 0 {
+        markdown
+            .push_str("Coverage and mean CRPS are unavailable until outcomes are supplied.\n\n");
+    } else {
+        markdown.push_str(&format!(
+            "| Forecast | Outcomes inside interval | Mean CRPS |\n|---|---:|---:|\n| Learned | {} of {paired} | {} |\n| Prior | {} of {paired} | {} |\n\n",
+            coverage[0], averages[0], coverage[1], averages[1]
+        ));
+        markdown.push_str(&format!(
+            "A single additional hit at this sample size changes the covered fraction by 1/{paired}. Small samples can give a misleading impression of accuracy. These results establish neither calibration nor predictive skill.\n\n"
+        ));
+    }
     for f in forecasts {
         markdown.push_str(&format!("- **{}**: cut {} ns, future support [{}, {}) ns; forecast `{}`; admitted [{}]; {} withheld.\n",
             markdown_cell(&f.origin_id), f.origin_cut_ns, f.physical_window.start_ns, f.physical_window.end_ns, f.digest,

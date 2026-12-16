@@ -309,6 +309,8 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   on identical outcomes; missing outcomes remain unresolved in the original population. JSON and
   Markdown are read-only, Assumed, Internal and uncalibrated. Neither output establishes external
   registration, authentic site history, calibrated skill, factor-multiplier authority or issuance.
+  DESIGN (bd-7ehc.7). Markdown shows both intervals and their hits or misses, paired coverage counts
+  and mean CRPS. The denominator is the number scored. With no outcomes both measures are unavailable.
   Native-binary controls use `tests/recon/hindcast.toml` and `hindcast_outcomes.toml` as invented
   conjugate known answers, with late-ancestor, stale-pin, future-edit and mismatched-outcome refusals.
 
