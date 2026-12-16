@@ -154,8 +154,37 @@ hashes. Keep that output separately if you want to check the page bytes later. A
 - Filter for **Ownership conflict** to compare the printed and registered Porgera shares. **Regional
   boundary** shows the E461 filing note. Neither comparison generates a numeric change.
 - **Print finding** includes the selected evidence, workbook hashes and coverage limits. The review
-  covers Mine Stats changes, groups of incompatible Mine Stats figures and cost-table exceptions.
+  covers Mine Stats changes, groups of incompatible Mine Stats figures, cost-table exceptions and
+  year-over-year changes in gold-site all-in sustaining costs (AISC).
   It supplies no independent human confirmation or external-use clearance.
+
+#### Explain a change in cost per ounce
+
+**DESIGN (bd-kr93.4).** Select **AISC changes** and search for **North Mara 2026Q2**. To open
+that comparison directly, pass the later quarter's original AISC rate cell when creating the review.
+
+```sh
+python3 -IB repro/barrick/check_assurance.py "$review/assurance.json" --through 2026Q3 \
+  --cell 'Barrick_Q2_2026_AISC.xlsx:Q2 2026!M21' --review "$review/north-mara.html"
+```
+
+**INFERENCE (E877).** North Mara's printed rate rose from USD 1,292 to USD 2,577 per ounce sold.
+Recomputing both rates from the displayed costs and ounces explains USD 1,233.51 of the USD 1,285
+change. The remaining USD 51.49 is the change in the gap between printed and recomputed rates.
+The six effects split only the recomputed amount. The grade illustration shows why even a breakdown
+that adds up cannot establish what caused the change.
+
+- **FACT (E877).** Veladero reports recovery as `n/a`. Its comparison uses total cash costs, signed
+  sustaining adjustments and sales volume. A range containing zero leaves the direction uncertain.
+  Search **Hemlo 2025Q3 vintage:2024Q3** for a refusal where the site header omits the ownership share.
+- **DESIGN.** The checker reads only original same-quarter gold-site pairs through the cutoff. It checks
+  the input Claims and cells, exact rates and gaps, signed contributions, closure and rounding ranges
+  before exporting. It recounts other scopes without independently checking their arithmetic.
+  The `gold_aisc` summary is separate from visible and hidden worksheet findings.
+- **FACT (E860, E877, E878).** The standalone historical census retains its earlier Kibali refusal. For
+  `Barrick_Q3_2026_AISC.xlsx`, sheet `Q3 2026`, the registered check uses operating non-controlling
+  interests at L9 for the cost-of-sales test. The sustaining adjustment at L16 belongs to a later
+  subtotal. This admits the Kibali comparison without applying the ownership share twice.
 
 #### Check a total on a hidden worksheet
 
@@ -207,9 +236,9 @@ on other checks, including regional subtotals.
   inputs, units, scope and bases even when the cells move. The arithmetic cannot decide which
   reported figure to change or establish the legal ownership terms.
 
-From the repository root, with the web dependencies, Chrome and Poppler installed, exercise a 2026Q2
-or 2026Q3 export offline with `bun web/tests/workbook-review.ts "$review/review.html"`. The test reads the
-selected printout in memory with `pdftotext`.
+From the repository root, with the web dependencies, Chrome and Poppler installed, exercise exports
+from 2024Q1 through 2026Q3 offline with `bun web/tests/workbook-review.ts "$review/review.html"`.
+For 2026Q2 and 2026Q3 the test reads selected printouts in memory with `pdftotext`.
 
 ## Run it
 

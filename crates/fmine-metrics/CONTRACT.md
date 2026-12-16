@@ -698,7 +698,9 @@ The other modules have local errors with no refusal code:
 - **The registries.**
   - `test_seven_corpus_cutoffs_e182_e184` runs every reference row of `registries/published_cutoffs.toml` and pins each row's state. It recomputes the registered tokens; it does not read the source report.
   - The `definitions` tests read `registries/metrics.toml`, including `test_price_decks_read_from_the_registry`.
-- **`repro/barrick/waterfall_census.py` and `repro/barrick/recovery_census.py`** are independent readers for hand-entered public cells. No workflow runs them.
+- **FACT (bd-kr93.4).** The registered workbook check uses `repro/barrick/waterfall_census.py` to replay
+  same-quarter gold-site AISC changes. Its standalone census preserves the historical E877 ownership
+  test. The workbook check uses E860 for cost of sales. `repro/barrick/recovery_census.py` remains standalone.
 - **No fixture** under `fixtures/`.
 
 ### Explicit copper cost bridges (BD-064 / BD-333)

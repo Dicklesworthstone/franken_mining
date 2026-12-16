@@ -2093,3 +2093,22 @@ against them and run on the 18 registered workbooks (BD-321, BD-322).
     (`2024Q1`/`2024Q2` lack original AISC workbooks), copper/aggregate exclusions, strict
     same-release selected-operand consistency and ownership guards, and conservative `k/2` interval
     bounds. No figures were tuned to match E699.
+
+- **E878** Original-release gold-site AISC changes after the E860 cost-of-sales correction
+  (FACT, 2026-12-16 UTC, BD-333.S3, bd-kr93.4). `tests/e2e/m0_public.sh --issuer barrick --through 2026Q3`
+  checked the 20 files and SHA-256 values in `registries/sources/barrick.toml`. Two runs gave identical bytes.
+  - Explicit Q3 cutoff: anchor `anc_d22409f6582f4c2124d8936a135cd8ac`,
+    state root `fa0d47067f89a851c28947f2d5b123f14eabce1bc7acbf9371520368d2114c43`.
+    The expanding run without a cutoff gave anchor `anc_1282186d05d053b54a81058ef97160d7`,
+    state root `c3189fbfe470affbb08db68234fcbd13bc81777d58f7a2afaf48fa4f10d8df4f`.
+    Both used executable SHA-256 `98931a0a6ef80b73e068da7fcef3c7610fa7fee46c2aebce2a9f3951d8e93ed6`.
+  - `repro/barrick/check_assurance.py` independently checked all 98 gold pairs against the original
+    workbooks. There were 50 LMDI, 5 additive (Veladero, unavailable recovery), 43 refused and 0
+    unclassified. Rounding included zero for 85/300 LMDI effects and 27/40 additive effects. The gold
+    denominator excludes 21 copper, 16 regional and 14 company pairs. All seven Zaldívar pairs in the
+    receipt refused with `FMINE-REF-105`. E877's scope differences from E699 still apply.
+  - INFERENCE. Exactly one classification differs from E877. Kibali `2025Q3 → 2026Q3` now admits LMDI.
+    E860 distinguishes operating L9 from sustaining L16 in `Barrick_Q3_2026_AISC.xlsx:Q3 2026`. Using
+    `Barrick_Q3_2025_AISC.xlsx:Q3 2025!M18,M19,M23` and `Barrick_Q3_2026_AISC.xlsx:Q3 2026!L17,L18,L21`
+    gives recomputed rates 9000/7 and 133000/93 USD/oz. The printed-rate gap changes by −256/651 USD/oz.
+    The tonnes and balance ranges include zero. The historical standalone E877 census is unchanged.

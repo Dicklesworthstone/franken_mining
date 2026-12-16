@@ -62,7 +62,7 @@ def main():
     parser.add_argument("--expected-population", help="require the earlier --prepare result before reading the report")
     parser.add_argument("--report-sha256", help="require these exact report bytes")
     parser.add_argument("--extract", type=Path, help="retain the W1 extraction at a new private path")
-    parser.add_argument("--review", type=Path, help="write a new self-contained HTML review of changes and exceptions")
+    parser.add_argument("--review", type=Path, help="write a new offline HTML review of workbook findings and gold AISC changes")
     args = parser.parse_args()
     if args.prepare == bool(args.report) or (args.prepare and any(
             arg is not None for arg in (args.cell, args.expected_population, args.report_sha256, args.review))):

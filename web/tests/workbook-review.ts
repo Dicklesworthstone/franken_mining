@@ -5,7 +5,7 @@ import { resolve } from "node:path";
 import { chromium } from "playwright-core";
 
 const files = Bun.argv.slice(2);
-if (!files.length) throw Error("Supply workbook reviews through 2024Q1–Q3 or 2026Q2–Q3");
+if (!files.length) throw Error("Supply workbook reviews through 2024Q1–2026Q3");
 const browser = await chromium.launch({ channel: "chrome", headless: true });
 try {
   for (const file of files) for (const width of [1366, 375, 320]) {
@@ -32,6 +32,8 @@ try {
       const quarter = Number(report.latest.at(-1));
       assert.equal(report.summary.aisc_targets, quarter === 3 ? 425 : 0);
       assert.equal(report.summary.hidden_aisc.instances, 0);
+      assert.equal(report.summary.gold_aisc.pairs, 0);
+      assert.deepEqual(report.bridges, []);
       assert.equal(await page.locator("#sheets").isVisible(), false);
       assert.equal(await index.count(), [0, 1, 8, 29][quarter]);
       assert.equal(await page.locator(".metrics button[value=iv]").isEnabled(), quarter === 3);
@@ -41,6 +43,36 @@ try {
       await page.close();
       console.log(file, width, "early release scope checked offline");
       continue;
+    }
+    if (/^(2024Q4|2025Q[1-4]|2026Q1)$/.test(report.latest)) {
+      // E451–E452 and E877. A same-quarter pair can precede the first two original AISC sheets.
+      const quarters = (Number(report.latest.slice(0, 4)) - 2025) * 4 + Number(report.latest.at(-1));
+      assert.equal(await page.locator("#gold").isVisible(), quarters > 0);
+      assert.equal(await page.locator("#hidden").isVisible(), true);
+      if (quarters > 0) {
+        await page.click("#gold");
+        assert.equal(await index.count(), quarters * 14);
+        if (quarters <= 2) {
+          assert.equal(report.summary.gold_aisc.refused, quarters * 14);
+          assert.match(await detail.innerText(), /FMINE-REF-104[\s\S]*No original cost column/);
+          assert.equal(await detail.locator(".effect").count(), 0);
+        } else {
+          await page.fill("#query", "Veladero 2025Q3");
+          assert.equal(await detail.locator(".effect").count(), 8);
+        }
+        await page.click("#visible");
+        assert.equal(await index.count(), report.cases.length);
+      }
+      assert.deepEqual(problems, []);
+      await page.close();
+      console.log(file, width, "original cost coverage checked offline");
+      continue;
+    }
+    if (report.selected_rate) {
+      assert.equal(await page.locator("#gold").getAttribute("aria-pressed"), "true");
+      assert.ok((await detail.innerText()).includes(report.selected_rate));
+      assert.equal(await page.locator('#index button[aria-current="true"]').count(), 1);
+      await page.click("#visible");
     }
     if (report.selected_hidden) {
       assert.equal(await page.locator("#hidden").getAttribute("aria-pressed"), "true");
@@ -229,9 +261,44 @@ try {
     await page.click("#hidden");
     assert.equal(await index.count(), 19);
     await checkEveryFinding();
+    await page.click("#gold");
+    assert.equal(await index.count(), q3 ? 98 : 84);
+    assert.match(await page.locator("#scope").innerText(), q3 ?
+      /50 LMDI · 5 by cost line · 43 refused · 112 of 340 effects include zero/ :
+      /40 LMDI · 4 by cost line · 40 refused · 92 of 272 effects include zero/);
+    await checkEveryFinding();
+    await page.fill("#query", "North Mara 2026Q2 M21");
+    assert.equal(await index.count(), 1);
+    assert.equal(await detail.locator(".effect").count(), 6);
+    const north = await detail.innerText();
+    for (const text of ["84% ATTRIBUTABLE", "1,292 USD/oz", "2,577 USD/oz", "Printed change +1,285",
+      "Gap +12 USD/oz", "Gap +63.49 USD/oz", "+1,233.51 USD/oz", "+51.49 USD/oz", "+1,028.72", "-494.78",
+      "-174.22", "cannot establish a cause"]) {
+      assert.ok(north.includes(text), text);
+    }
+    const bridgePrint = await printSelection();
+    for (const ref of ["Q22025!P23", "Q22026!M21", "waterfall.lmdi.grade", "Minestats3!", "H18",
+      "1cbd6b739a276d64e4752ebbc67c369720ccb8eec16845a4858dccd04fd6d178"]) {
+      assert.ok(bridgePrint.includes(ref), ref);
+    }
+    assert.doesNotMatch(bridgePrint, /Veladero|Hiddenworksheet/);
+    await page.fill("#query", "Veladero 2026Q2");
+    assert.equal(await detail.locator(".effect").count(), 8);
+    assert.match(await detail.innerText(), /n\/a recovery[\s\S]*Direction uncertain[\s\S]*Sales volume[\s\S]*\+558\.21/);
+    await page.fill("#query", "Hemlo 2025Q3 vintage:2024Q3");
+    assert.equal(await index.count(), 1);
+    assert.match(await detail.innerText(), /FMINE-REF-105[\s\S]*omits the ownership share/);
+    assert.doesNotMatch(await detail.innerText(), /Printed change|USD\/oz/);
+    await page.fill("#query", "Kibali 2026Q3 L19");
+    assert.equal(await index.count(), 0); // The separate COS rate is not an input to this AISC calculation.
+    await page.fill("#query", "Kibali 2026Q3 L21");
+    assert.equal(await detail.locator(".effect").count(), q3 ? 6 : 0);
+    await page.click("#visible");
+    assert.equal(await index.count(), count);
+    assert.equal(await page.locator("#scope").innerText(), scope);
     assert.deepEqual(problems, []);
     await page.close();
-    console.log(file, width, count, "visible and 19 excluded findings and selected print checked offline");
+    console.log(file, width, count, "visible, 19 excluded,", report.bridges.length, "gold comparisons and print checked offline");
   }
 } finally {
   await browser.close();

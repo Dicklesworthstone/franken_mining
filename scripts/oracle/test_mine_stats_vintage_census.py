@@ -6,6 +6,7 @@ import tomllib
 import unittest
 from collections import Counter
 from contextlib import redirect_stdout
+from copy import deepcopy
 from decimal import Decimal
 from fractions import Fraction
 from pathlib import Path
@@ -33,6 +34,8 @@ from mine_stats_vintage_census import (
     check_claims,
     check_cost_rates,
     check_exception,
+    check_gold_bridges,
+    check_gold_pair,
     check_hidden_aisc,
     check_histories,
     check_mine_components,
@@ -45,6 +48,7 @@ from mine_stats_vintage_census import (
     independent_cells,
     locator,
     mine_conflicts,
+    original_gold_pairs,
     rate_difference,
     receipt_pairs,
     regional_note,
@@ -921,6 +925,58 @@ class VisibleIdentitiesTest(unittest.TestCase):
         alt["scored"] = True
         with self.assertRaisesRegex(ValueError, "declared AISC construction"):
             check()
+
+
+class GoldChangesTest(unittest.TestCase):
+    def test_cut_with_no_annual_pairs_still_requires_a_descriptive_report(self):
+        report = dict(schema="fmine.waterfall.v1", rules_version="m0-waterfall/1", pairs=[],
+                      descriptive_only=True, identifying=False, interpretation="non_identifying",
+                      counts=dict(gold_site_pairs=0, copper_site_pairs=0, company_pairs=0, region_pairs=0,
+                                  pairs=0, bars=0, lmdi=0, additive_fallback=0, refused=0, sign_not_determined=0))
+        self.assertEqual(check_gold_bridges(report, {}, {})[1]["bars"], 0)
+        for change in [dict(identifying=0), dict(descriptive_only=False), dict(interpretation="causal"),
+                       dict(counts=report["counts"] | dict(gold_site_pairs=False)),
+                       dict(counts=report["counts"] | dict(bars=1))]:
+            with self.subTest(change=change), self.assertRaises(ValueError):
+                check_gold_bridges(report | change, {}, {})
+
+    @unittest.skipUnless(os.environ.get("FMINE_REAL_FILES") == "1", "needs fmine and registered workbooks")
+    def test_original_cost_changes_reject_altered_amounts_intervals_and_evidence(self):
+        root = Path(__file__).resolve().parents[2]
+        profile = tomllib.loads((root / "registries/sources/barrick.toml").read_text())
+        # E877. These three controls have no affected iii/v identities. Read only their four releases.
+        profile["source"] = [s for s in profile["source"] if s["quarter"] in ("2024Q3", "2025Q3", "2025Q2", "2026Q2")]
+        expected = original_gold_pairs(profile, root / profile["corpus_dir"], [], {}, {})
+        raw = subprocess.check_output(["fmine", "assure", "public", "--issuer", "barrick", "--through", "2026Q3",
+                                       "--json"], cwd=root, timeout=250)
+        payload = json.loads(raw, parse_float=Decimal)["payload"]
+        rows = {(r["subject"], r["from"], r["to"]): r for r in payload["waterfall"]["pairs"]}
+        claims = {v["at"]: v for v in payload["public_claims"]["cells"]}
+        north = ("North Mara", "2025Q2", "2026Q2")
+        veladero = ("Veladero", "2025Q2", "2026Q2")
+        hemlo = ("Hemlo", "2024Q3", "2025Q3")
+        case = check_gold_pair(rows[north], expected[north], claims)
+        self.assertEqual((case["printed"], case["delta"], case["gap"]), (1285, 45640 / 37, 1905 / 37))
+        self.assertAlmostEqual(case["grade_shift"], -174.21850713853705)
+        additive = check_gold_pair(rows[veladero], expected[veladero], claims)
+        self.assertEqual(len(additive["effects"]), 8)
+        self.assertEqual(check_gold_pair(rows[hemlo], expected[hemlo], claims)["code"], "FMINE-REF-105")
+        for key, path, bad in [
+            (north, ("total_delta", "exact"), "1285"), (north, ("printed_rate_gap", "v"), 0),
+            (north, ("bars", 2, "v"), 0), (north, ("bars", 0, "in"), []),
+            (north, ("context", 0, "sha256"), "0" * 64), (north, ("inputs", 0, "vintage"), "2026Q2"),
+            (north, ("inputs", 0, "ownership_basis"), dict(kind="consolidated100")),
+            (north, ("closure_residual", "v"), 1), (north, ("bars", 1, "interval", 0), 24),
+            (veladero, ("bars", -1, "exact"), None), (veladero, ("bars", 0, "sign_not_determined"), False),
+            (veladero, ("bars", -1, "interval", 1), 9999), (hemlo, ("total_delta",), 0),
+            (hemlo, ("refusal", "code"), "FMINE-REF-104"),
+        ]:
+            with self.subTest(site=key[0], path=path), self.assertRaisesRegex(ValueError, "gold AISC"):
+                row = target = deepcopy(rows[key])
+                for name in path[:-1]:
+                    target = target[name]
+                target[path[-1]] = bad
+                check_gold_pair(row, expected[key], claims)
 
 
 class AiscArithmeticTest(unittest.TestCase):
