@@ -40,6 +40,18 @@ change only G5 in the reported file from `0.98` to `1` and select both together.
 from 23/24 to 24/24. **Next exception** still takes you through three flagged quarters. The first
 quarter's 180 kg discrepancy survives the reporting correction.
 
+**DESIGN.** Use **View changed quarter** to inspect the correction. The review compares all
+five gold amounts and three reported ratios by quarter, even when a ratio stays the same.
+It shows each changed value at the old and new cell addresses. The original sample is the
+default baseline. To compare two other submissions offline, select the earlier pair, choose
+**Keep these files as baseline**, then select the later pair. The baseline stays in the tab
+until you replace it, return to the original example or reload. A quarter outside the new
+window never counts as a cleared flag. The baseline hash identifies the earlier worksheet.
+
+**FACT (synthetic example).** Choose **Check next close**. The ninth quarter moves 2025Q1
+from row 5 to row 6 in the report. Its F2 has reverted to 98%. The review separates this
+reopened mismatch from the new 2026Q1 exception. All 40 earlier balance values stayed the same.
+
 **DESIGN.** Use invented data only. This offline exercise accepts the Example Ridge templates
 with 1–40 consecutive quarters, whole kilograms and decimal ratios, up to 64 KiB per UTF-8 CSV.
 Set the first and last quarters from the close calendar before selecting the files.

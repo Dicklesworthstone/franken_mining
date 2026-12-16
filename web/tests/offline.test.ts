@@ -72,6 +72,25 @@ test("offline export handoff follows the disputed cell through a correction and 
     const correctedWorksheet = await download("gold_matched.toml");
     expect(correctedWorksheet.toString()).toContain(digest(revised));
     const csv = (buffer: Buffer) => ({ buffer, name: "export.csv", mimeType: "text/csv" });
+    await page.getByRole("button", { name: "Check next close" }).click();
+    await status.filter({ hasText: "25/27" }).waitFor();
+    expect(await page.locator("#pair-prior").innerText()).toContain(digest(correctedWorksheet));
+    expect(await page.locator("#pair-summary").innerText()).toContain("1 newly flagged. Added 2026Q1");
+    expect(await page.locator("#pair-edits").innerText()).toContain("2025Q1 · Reported F2 · G5 100% → G6 98%");
+    expect(await page.locator("#pair-action").innerText()).toContain("Check G6");
+    const next = await download("gold_matched.toml");
+    for (const name of ["next-balance.csv", "next-reported.csv"])
+      expect(next.toString()).toContain(digest(await download(name)));
+    await page.getByLabel("Inspect a matched quarter").selectOption({ index: 8 });
+    expect(await page.locator("#pair-action").innerText()).toContain("Check G2");
+    expect(await current.innerText()).toContain("−180 kg");
+    await page.getByLabel("Print only the selected quarter").check();
+    const follow = Bun.spawnSync(["pdftotext", "-layout", "-", "-"], { stdin: await page.pdf({ format: "A4" }) });
+    expect(follow.exitCode).toBe(0);
+    expect(follow.stdout.toString().split("\f").filter(p => p.trim())).toHaveLength(1);
+    const printed = follow.stdout.toString().replace(/\s/g, "");
+    for (const value of ["2025Q1·ReportedF2·G5100%→G698%", "2026Q1·CheckG2", digest(correctedWorksheet), digest(next)])
+      expect(printed).toContain(value);
     await picker.setInputFiles([csv(report), csv(balance)]);
     await page.locator("#pair-status").filter({ hasText: "Selected CSVs" }).waitFor();
     expect(await download("gold_matched.toml")).toEqual(sample);
@@ -94,6 +113,12 @@ test("offline export handoff follows the disputed cell through a correction and 
     expect(await status.innerText()).toContain("3 of 8 quarters flagged");
     expect(await download("gold_matched.toml")).toEqual(correctedWorksheet);
     expect(await current.innerText()).toContain("−180 kg");
+    const summary = page.locator("#pair-summary");
+    expect(await summary.innerText()).toContain("0/40 balance values and 1/24 reported ratios changed");
+    expect(await summary.innerText()).toContain("1 no longer flagged, 3 still flagged, 0 newly flagged");
+    expect(await page.locator("#pair-edits").innerText()).toContain("2025Q1 · Reported F2 · G5 98% → G5 100%");
+    expect(await page.locator("#pair-prior").innerText()).toContain(digest(sample));
+    expect(await page.locator("#gold").evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
     for (const period of ["2025Q2", "2025Q3", "2024Q1"]) {
       await page.getByRole("button", { name: "Next exception" }).click();
       expect(await current.innerText()).toContain(period);
@@ -110,10 +135,13 @@ test("offline export handoff follows the disputed cell through a correction and 
     await status.filter({ hasText: "Missing quarter 2024Q1 in both" }).waitFor();
     expect(await saved.getAttribute("href")).toBeNull();
     expect(await current.textContent()).toBe("");
+    expect(await summary.textContent()).toBe("");
+    expect(await page.locator("#pair-prior").textContent()).toBe("");
     await first.fill("2024Q2");
     await picker.setInputFiles(short);
     await status.filter({ hasText: "21/21" }).waitFor();
     expect(await status.innerText()).toContain("Expected 2024Q2 to 2025Q4");
+    expect(await summary.innerText()).toContain("Outside this window 2024Q1");
     await last.fill("2026Q1");
     expect(await status.innerText()).toContain("Select both CSV files again");
     expect(await saved.getAttribute("href")).toBeNull();
@@ -151,6 +179,49 @@ test("offline export handoff follows the disputed cell through a correction and 
     expect(await original.innerText()).toContain("2025Q4");
     expect(await saved.getAttribute("href")).toBeNull();
     expect(await current.textContent()).toBe("");
+  });
+}, 30000);
+
+test("a kept close exposes a reversed correction and changed amounts after a failed retry", async () => {
+  await offline(async page => {
+    await page.getByText("Edit and recheck the two CSV files").click();
+    const template = (name: string) => page.locator(`a[download="${name}.csv"]`).evaluate(el =>
+      decodeURIComponent(el.getAttribute("href")!.split(",")[1]!));
+    const balance = await template("balance");
+    const revised = await template("revised");
+    const reported = await template("reported");
+    const select = (...files: string[]) => page.locator("#pair-files").setInputFiles(files.map((file, i) =>
+      ({ name: `${i}.csv`, mimeType: "text/csv", buffer: Buffer.from(file) })));
+    const status = page.locator("#pair-status");
+    const edits = page.locator("#pair-edits");
+    const summary = page.locator("#pair-summary");
+    await select(balance, revised);
+    await status.filter({ hasText: "24/24" }).waitFor();
+    const hash = (await page.locator("#pair-digests").textContent())!.split(" ").at(-1)!;
+    expect(hash).toHaveLength(64);
+    await page.getByRole("button", { name: "Keep these files as baseline" }).click();
+    expect(await page.locator("#pair-reference").innerText()).toContain(hash.slice(0, 12));
+    expect(await page.locator("#pair-download").getAttribute("href")).toBeNull();
+    await select(balance, balance);
+    await status.filter({ hasText: "No comparison" }).waitFor();
+    expect(await summary.textContent()).toBe("");
+    await select(reported, balance.replace("1000,1200,100,220,900", "1000,1200,100,220,901"));
+    await summary.filter({ hasText: "Against kept files" }).waitFor();
+    expect(await page.locator("#pair-prior").innerText()).toContain(hash);
+    expect(await summary.innerText()).toContain("1/40 balance values and 1/24 reported ratios changed");
+    expect(await summary.innerText()).toContain("1 newly flagged");
+    expect(await edits.innerText()).toContain("2024Q1 · Balance · Mill feed J2 900 kg → J2 901 kg");
+    await page.locator("#pair-change").click();
+    expect(await edits.innerText()).toContain("2025Q1 · Reported F2 · G5 100% → G5 98%");
+    expect(await page.locator("#pair-result").innerText()).toContain("F2 mismatch");
+    await page.locator("#pair-change").click();
+    expect(await edits.innerText()).toContain("Mill feed J2");
+    await page.locator("#pair-clear").click();
+    expect(await page.locator("#pair-reference").innerText()).not.toContain(hash.slice(0, 12));
+    await select(balance, reported);
+    await summary.filter({ hasText: "Against original sample" }).waitFor();
+    expect(await summary.innerText()).toContain("No input values changed");
+    expect(await edits.textContent()).toBe("");
   });
 }, 30000);
 

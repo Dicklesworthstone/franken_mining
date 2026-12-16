@@ -184,12 +184,17 @@ export function goldExample(read = (name: string) => readFileSync(resolve(root, 
 function exportExercise(rows: GoldQuarter[], offline: boolean) {
   const { balance, reported } = goldTemplates(rows);
   const revised = goldTemplates(rows.map(q => q.period === "2025Q1" ? { ...q, pack_f2_ratio: "1" } : q));
+  // DESIGN. The next export starts from the original workbook. This reintroduces
+  // last quarter's reporting error on a different row alongside a new exception.
+  const next = goldTemplates([...rows, { ...rows[0]!, period: "2026Q1",
+    opening_au_kg: rows.at(-1)!.closing_au_kg, pack_f2_ratio: "1" }]);
   return `<div class="screen" id="gold-import" hidden data-interactive>
     <h3>Do the two spreadsheets agree?</h3>
-    <p>The files list quarters in opposite orders. Compare them, then change one reported figure. Which differences still need investigation?</p>
+    <p>The files list quarters in opposite orders. Correct one reported figure. Did the correction survive the next close?</p>
     <div class="actions">
       <button class="btn go" type="button" id="pair-sample">Compare sample files</button>
       <button class="btn" type="button" id="pair-revised">Try sample G5 at 100%</button>
+      <button class="btn" type="button" id="pair-follow">Check next close</button>
       <button type="button" class="btn" id="pair-clear" hidden>Return to original example</button>
     </div>
     <details><summary>${offline ? "Edit and recheck the two CSV files" : "Inspect the sample files or repeat offline"}</summary>
@@ -197,6 +202,8 @@ function exportExercise(rows: GoldQuarter[], offline: boolean) {
         <a download="balance.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(balance)}">Balance CSV ↓</a>
         <a download="reported.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(reported)}">Reported ratios CSV ↓</a>
         <a download="revised.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(revised.reported)}">Reported with G5 at 100% ↓</a>
+        <a download="next-balance.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(next.balance)}">Next balance ↓</a>
+        <a download="next-reported.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(next.reported)}">Next reported ratios ↓</a>
       </div>
       ${offline ? `<p>Try changing G5 in the reported file from 0.98 to 1. Select both files together. Which quarters still need review?</p>
       <p>Use invented data only. Keep the headers and Example Ridge identifiers. Use whole kg and decimal ratios (1 = 100%). Each UTF-8 CSV must fit within 64 KiB.</p>
@@ -205,16 +212,22 @@ function exportExercise(rows: GoldQuarter[], offline: boolean) {
         <label>First quarter<input id="pair-first" value="${sampleWindow.first}" autocomplete="off" spellcheck="false"></label>
         <label>Last quarter<input id="pair-last" value="${sampleWindow.last}" autocomplete="off" spellcheck="false"></label>
       </div>
+      <p id="pair-reference">Local files are compared with the original sample. After matching a pair, you can keep it as the baseline for the next comparison.</p>
       <label>Compare two local CSVs<input type="file" id="pair-files" multiple accept=".csv" autocomplete="off"></label>`
       : `<p>Only the built-in examples run here. To change other measurements, <a href="/mine-review.html" download="FrankenMining-review.html">save the offline review</a> and open it locally. Use invented data only.</p>`}
     </details>
   </div>
   <p role="status" id="pair-status" hidden></p>
   <div id="paired" hidden>
+    <div id="pair-revision" hidden>
+      <strong id="pair-summary"></strong>
+      <p id="pair-edits"></p>
+    </div>
     <div class="actions screen">
       <label for="pair-period">Inspect a matched quarter</label>
       <select id="pair-period" autocomplete="off"></select>
       <button class="btn" type="button" id="pair-next" hidden>Next exception →</button>
+      <button class="btn" type="button" id="pair-change" hidden>View changed quarter →</button>
     </div>
     <p id="pair-action" hidden></p>
     <div class="gold-findings" id="pair-result" aria-live="polite"></div>
@@ -222,6 +235,8 @@ function exportExercise(rows: GoldQuarter[], offline: boolean) {
     <a id="pair-download" class="screen" download="gold_matched.toml">Download matched worksheet</a>
     <code class="screen">fmine recon run --input gold_matched.toml --json</code>
     <small id="pair-digests"></small>
+    <small id="pair-prior" hidden></small>
+    ${offline ? '<button class="btn screen" type="button" id="pair-pin" hidden>Keep these files as baseline</button>' : ""}
   </div>`;
 }
 

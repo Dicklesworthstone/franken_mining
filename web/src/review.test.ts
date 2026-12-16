@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { frozen, goldExample, pairs, review } from "./review";
 import { assessGold, goldFinding, nextGoldQuarter, type GoldQuarter } from "./gold";
-import { compareExports, goldTemplates, sampleWindow } from "./gold-exports";
+import { compareExports, goldRevision, goldTemplates, sampleWindow } from "./gold-exports";
 import { decision, holdbacks, micro, pocketResult, quantity, score, shift } from "./reconciliation";
 
 const root = resolve(import.meta.dir, "../..");
@@ -80,6 +80,50 @@ test("the close calendar catches silent truncation, shifts and invalid ranges in
   const decade = Array.from({ length: 40 }, (_, i) =>
     ({ ...rows[3]!, period: `${2024 + Math.floor(i / 4)}Q${1 + i % 4}` }));
   expect((await run(decade.reverse(), "2024Q1", "2033Q4")).entries).toHaveLength(40);
+});
+
+test("revision checks follow each original and revised cell even when the reported ratios still match", async () => {
+  const { rows, text } = goldExample();
+  const admit = (quarters: GoldQuarter[], first = "2024Q1", last = "2025Q4") =>
+    compareExports(Object.values(goldTemplates(quarters)).map(csv => new Blob([csv])), text, { first, last });
+  const original = await admit(rows);
+  const reversed = await admit(rows.toReversed().map(q => ({ ...q, pack_f1_ratio: Number(q.pack_f1_ratio).toFixed(6) })));
+  expect(reversed.hash).not.toBe(original.hash);
+  expect(goldRevision(original, reversed).changes.size).toBe(0);
+  const corrected = await admit(rows.toReversed().map(q => q.period === "2025Q1" ? { ...q, pack_f2_ratio: "1" } : q));
+  const diff = goldRevision(original, corrected);
+  expect([...diff.changes]).toEqual([["2025Q1", ["Reported F2 · G5 98% → G6 100%"]]]);
+  expect(diff).toMatchObject({ shared: 8, added: [], omitted: [], balanceChanges: 0,
+    reportedChanges: 1, stillFlagged: 3, newlyFlagged: 0, noLongerFlagged: 1 });
+  expect(goldRevision(corrected, original).newlyFlagged).toBe(1);
+
+  // All five amounts doubled, but every ratio and the zero residual survive.
+  const q = rows[3]!;
+  const doubled = { ...q, resource_au_kg: 2000, grade_control_au_kg: 2000, opening_au_kg: 200,
+    closing_au_kg: 200, mill_feed_au_kg: 2000 };
+  const one = (row: GoldQuarter) => admit([row], row.period, row.period);
+  const before = await one(q);
+  const after = await one(doubled);
+  const sameRatios = goldRevision(before, after);
+  expect(sameRatios.balanceChanges).toBe(5);
+  expect(sameRatios.reportedChanges).toBe(0);
+  expect(sameRatios.changes.get(q.period)).toEqual([
+    "Balance · Resource model F2 1000 kg → F2 2000 kg", "Balance · Grade control G2 1000 kg → G2 2000 kg",
+    "Balance · Opening stock H2 100 kg → H2 200 kg", "Balance · Closing stock I2 100 kg → I2 200 kg",
+    "Balance · Mill feed J2 1000 kg → J2 2000 kg",
+  ]);
+  const fine = await one({ ...q, pack_f1_ratio: "0.999999", pack_f2_ratio: "1.000001", pack_f3_ratio: "1" });
+  expect(goldRevision(before, fine).changes.get(q.period)).toEqual([
+    "Reported F1 · F2 100% → F2 99.9999%", "Reported F2 · G2 100% → G2 100.0001%",
+    "Reported F3 · H2 99.99% → H2 100%",
+  ]);
+  expect(goldRevision(before, fine).newlyFlagged).toBe(0);
+  const shorter = await admit(rows.slice(1), "2024Q2");
+  expect(goldRevision(original, shorter)).toMatchObject({ shared: 7, stillFlagged: 3,
+    noLongerFlagged: 0, omitted: ["2024Q1"], added: [] });
+  expect(goldRevision(shorter, original)).toMatchObject({ shared: 7, newlyFlagged: 0, added: ["2024Q1"] });
+  expect(goldRevision(before, await one(rows[0]!))).toMatchObject({ shared: 0, added: ["2024Q1"],
+    omitted: ["2024Q4"], noLongerFlagged: 0, newlyFlagged: 0 });
 });
 
 test("a broken join or a bad cell withholds the whole comparison", async () => {

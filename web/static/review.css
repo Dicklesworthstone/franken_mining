@@ -100,9 +100,12 @@
 #gold-import h3 { font-size: 1.3rem; color: var(--text) }
 #gold-import details p, #gold-import details label { display: block; margin-top: .6rem }
 #pair-status { font-weight: 650; color: var(--text); overflow-wrap: anywhere }
+#pair-revision { border-inline-start: 3px solid var(--life); background: var(--panel); padding: .7rem 1rem; overflow-wrap: anywhere }
+#pair-revision strong { color: var(--text) }
+#pair-edits { color: var(--life-2); white-space: pre-line }
 #pair-action { color: var(--life-2); font-weight: 650 }
 #pair-source { font: .85rem/1.5 var(--mono); color: var(--soft) }
-#pair-digests { white-space: pre-line; font: .73rem/1.5 var(--mono) }
+#pair-digests, #pair-prior { white-space: pre-line; font: .73rem/1.5 var(--mono) }
 #gold > small { font: .73rem/1.5 var(--mono) }
 #gold-trial fieldset { margin-top: 1rem }
 .gold-inputs { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: .8rem; align-items: end }
@@ -173,6 +176,7 @@
   #gold h2.print { color: var(--text); font-size: 21pt }
   #gold:has(#paired:not([hidden])) :is(#pair-digests, small) { font-size: 8pt }
   #gold:has(#paired:not([hidden])) :is(#paired, #pair-result) > * + * { margin-top: .6rem }
+  #pair-revision { font-size: 9pt; padding: .3rem .6rem }
   .review {
     --text: #161616; --soft: #26221f; --muted: #554e48; --life: #a34808; --life-2: #90410a;
     --sky: #1e6388; --panel: #faf8f5; --line-2: #ddd2c8; --line-3: #9e8875;

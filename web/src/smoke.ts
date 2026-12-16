@@ -93,6 +93,15 @@ try {
   assert.match(await status.innerText(), /3 of 8 quarters flagged/);
   assert((await page.locator("#pair-digests").innerText()).includes("feb3ae07e8d06d27fb169348441ce9a3fc4c4009d53f733caeaacdfba3abc942"));
   assert.match(await page.locator("#pair-result").innerText(), /−180 kg/);
+  assert.match(await page.locator("#pair-summary").innerText(), /0\/40 balance values and 1\/24 reported ratios changed/);
+  assert.match(await page.locator("#pair-edits").innerText(), /2025Q1.*G5 98% → G5 100%/);
+  await page.locator("#pair-change").click();
+  assert.match(await page.locator("#pair-result").innerText(), /All three reported ratios reproduce/);
+  await page.getByRole("button", { name: "Check next close" }).click();
+  await status.filter({ hasText: "25/27" }).waitFor();
+  assert.match(await page.locator("#pair-summary").innerText(), /Against corrected sample.*1 newly flagged.*Added 2026Q1/);
+  assert.match(await page.locator("#pair-edits").innerText(), /2025Q1.*G5 100% → G6 98%/);
+  assert.match(await page.locator("#pair-digests").innerText(), /67c6ce22a6c82306a1ec3058d1792922cb520b35bbe4fe54c7132800c3df99ff/);
   await page.getByRole("button", { name: "Return to original example" }).click();
   assert.equal(await page.locator("#pair-download").getAttribute("href"), null);
   await page.goBack();

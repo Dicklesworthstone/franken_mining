@@ -122,9 +122,52 @@ export async function compareExports(files: Blob[], original: string, expected: 
     lines.push("", "# " + source);
     const line = lines.length + 1;
     lines.push(...quarterText(q).trimEnd().split("\n"));
-    return { q, line, source, reportedCells, result };
+    return { q, line, source, balanceRow: b.line, reportedCells, result };
   });
   const text = lines.join("\n") + "\n";
   return { entries, text, hash: await fingerprint(new TextEncoder().encode(text).buffer),
     balanceHash: balance.hash, reportedHash: reported.hash };
+}
+
+type Submission = Awaited<ReturnType<typeof compareExports>>;
+const amounts = ["Resource model", "Grade control", "Opening stock", "Closing stock", "Mill feed"];
+
+// DESIGN. Only compare admitted Example Ridge submissions. A change in period
+// coverage never resolves an exception. Compare each input even if ratios cancel.
+export function goldRevision(prior: Submission, current: Submission) {
+  const previous = new Map(prior.entries.map(e => [e.q.period, e]));
+  const added: string[] = [];
+  const changes = new Map<string, string[]>();
+  let balanceChanges = 0, reportedChanges = 0;
+  let stillFlagged = 0, newlyFlagged = 0, noLongerFlagged = 0;
+  for (const entry of current.entries) {
+    const period = entry.q.period;
+    const old = previous.get(period);
+    if (!old) {
+      added.push(period);
+      continue;
+    }
+    previous.delete(period);
+    if (old.result.review && entry.result.review) stillFlagged++;
+    else if (old.result.review) noLongerFlagged++;
+    else if (entry.result.review) newlyFlagged++;
+    const edits: string[] = [];
+    kg.forEach((key, i) => {
+      if (old.q[key] === entry.q[key]) return;
+      const column = "FGHIJ"[i];
+      edits.push(`Balance · ${amounts[i]} ${column}${old.balanceRow} ${old.q[key]} kg → ${column}${entry.balanceRow} ${entry.q[key]} kg`);
+      balanceChanges++;
+    });
+    entry.result.factors.forEach((f, i) => {
+      const before = old.result.factors[i]!.reported;
+      if (before === f.reported) return;
+      edits.push(`Reported F${i + 1} · ${old.reportedCells[i]} ${before}% → ${entry.reportedCells[i]} ${f.reported}%`);
+      reportedChanges++;
+    });
+    if (edits.length) changes.set(period, edits);
+  }
+  const omitted = [...previous.keys()];
+  const shared = current.entries.length - added.length;
+  return { changes, added, omitted, shared, balanceChanges, reportedChanges,
+    stillFlagged, newlyFlagged, noLongerFlagged };
 }
