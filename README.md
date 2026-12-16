@@ -243,6 +243,12 @@ them, not to replace them (plan §1.5, NONGOAL-001).
 - **The ERP stays the ledger.** franken_accounting rebuilds the ERP's trial balance from extracts and must agree
   with it, and every difference is a cited register item. Estimates that move money reach the controllers as
   workpapers for entries they post in their own ERP.
+- **Try a missing posting reference** (synthetic, bd-l7mc.5). Run
+  `fmine acct check --input tests/metrics/erp_review.toml` from the repository root.
+  A survey adjustment of $412,000 appears in ERP document 100063 without its origin token.
+  The report counts the posting once and asks the controller to check the proposed link.
+  Add `--json` to inspect the signed account totals and the open match (`i2_closed = false`).
+  This read-only example needs no ERP credentials and makes no ledger entries.
 - **Incremental adoption.** The public demonstration needs no system access. A pilot needs a handful of read-only
   extracts, and each further source is one more registered dialect, never a migration.
 

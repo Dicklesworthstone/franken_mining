@@ -567,6 +567,24 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
 ## 2. Inputs
 ### Command grammars and domain formulation
 
+- DESIGN (bd-l7mc.5, §21.1). `acct check --input <worksheet.toml>` reviews every folded workpaper.
+  For an ERP worksheet set `schema = "fmine.acct-check.v1"`, `ledger_of_record = "erp:sap"`,
+  `trunk_channel = "erp_mirror"`, `book_id`, `site_id`, `company_code`, `period`, `effective_date`,
+  `currency`, integer `decimals` and the reserved document type `fm_doc_type`. Each `[[movement]]`
+  supplies `movement_id`, `debit_account`, `credit_account` and positive integer `amount_minor`.
+  With movements alone, `erp_match.basis` is `no_extract`. Review the `origin_token` of each
+  `merkle_fold.batches` entry. Append independently sourced, sanitized `[[sap_line]]` rows
+  repeating `book_id`, `company_code`, `period`, `currency` with `doc_ref`, `doc_type`, optional
+  `token`, `account` and integer `signed_minor` (debit positive, credit negative). Each document
+  must balance. This worksheet accepts ordinary postings only and refuses reversal metadata.
+  The declared extract totals include ERP-native entries once. Each match item shows document
+  references and workpaper minus ERP amounts by account as exact minor-unit strings.
+  Check `i2_closed` even on exit 0. A missing token can yield advisory `proposals` for human review.
+  Worksheets default to `assumed` evidence. Set `evidence_class = "synthetic"` for generated examples.
+  The certificate hashes the canonical JSON payload excluding `source`, which separately identifies
+  the exact worksheet bytes. `--synthetic` and explicit FA-only `sap_delta_minor` controls use
+  simulated observations. No mode attests FA balances, signs a review or submits a posting.
+
 - DESIGN (bd-137.1). `plant balance --feed <material> --concentrate <material> --tailings <material>`
   compares three `fmine.plant-material.v1` worksheets. JSON and Markdown report feed-minus-outlets dry and
   elemental kg, concentrate/feed ratios and assay-implied splits. The CLI preserves source hashes, full

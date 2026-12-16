@@ -21,22 +21,28 @@ use fmine_fa_bridge::merkle_fold::{
     decode_fmt_post_1, encode_fmt_post_1, fa_external_detail_wire_bytes, fold_slot,
     verify_folded_batch,
 };
-use fmine_fa_bridge::token::{SiteExtractProfile, derive_token};
+use fmine_fa_bridge::mirror::{
+    build_mirror_idempotency_key, compute_erp_trial_balance, compute_extract_digest,
+    group_and_validate_erp_documents, mirror_currency_scale,
+};
+use fmine_fa_bridge::token::{SiteExtractProfile, TokenRegistry, issue_token};
 use fmine_fa_bridge::trunk_guard::{TrunkChannel, TrunkPostIntent, plan_trunk_post};
 use fmine_registry::books::{BookRow, BooksRegistry, LedgerOfRecord};
 use fmine_registry::toml_subset::TomlDoc;
 
 use crate::geotech::{
-    SliceInput, default_next_actions, invalid_input, load_worksheet, parse_slice_args, row_opt_str,
-    row_req_str, row_req_u64, top_opt_str, top_req_str, top_req_u64,
+    SliceInput, default_next_actions, fmt_str_array, invalid_input, load_worksheet,
+    parse_slice_args, row_opt_i64, row_opt_str, row_req_str, row_req_u64, top_opt_str, top_req_str,
+    top_req_u64,
 };
+use crate::worksheet_input::markdown_cell;
 use crate::{Envelope, json_string as js};
 
 pub(super) const VERB: &str = "acct check";
 pub(super) const USAGE: &str = "acct check (--synthetic | --input <worksheet.toml>)";
 pub(super) const SCHEMA: &str = "fmine.acct-check.v1";
 
-const NO_CLAIM: &str = "Checks posting automaton A1 reachability, FMT-POST-1 Merkle batch folding, FA-ACC-04 wire limits, ERP I2 period matching, and trunk-guard channel rules in memory only. Never invokes franken_accounting or mutates any ledger (INV-002).";
+const NO_CLAIM: &str = "Read-only review of declared movements and supplied or simulated lines. No proof of extract completeness, human review, FA trial-balance parity or posting authority. Never invokes franken_accounting or mutates any ledger (INV-002).";
 
 pub(super) fn parse(words: &[String]) -> Result<SliceInput, String> {
     parse_slice_args(words, "acct", "check", USAGE)
@@ -58,6 +64,7 @@ fn match_state_str(s: MatchState) -> &'static str {
 }
 
 struct AcctInputs {
+    evidence_class: &'static str,
     book_id: String,
     site_id: String,
     company_code: String,
@@ -69,7 +76,9 @@ struct AcctInputs {
     currency: String,
     decimals: u8,
     movements: Vec<SourceMovement>,
-    sap_delta_minor: i128,
+    sap_lines: Vec<SapLine>,
+    fm_doc_type: String,
+    simulated_delta: Option<i128>,
 }
 
 fn synthetic_inputs() -> AcctInputs {
@@ -143,6 +152,7 @@ fn synthetic_inputs() -> AcctInputs {
         },
     ];
     AcctInputs {
+        evidence_class: "synthetic",
         book_id: "syn-gold".to_string(),
         site_id: "syn01".to_string(),
         company_code: "1000".to_string(),
@@ -154,7 +164,9 @@ fn synthetic_inputs() -> AcctInputs {
         currency: "USD".to_string(),
         decimals: 2,
         movements,
-        sap_delta_minor: 0,
+        sap_lines: Vec::new(),
+        fm_doc_type: "ZFM".into(),
+        simulated_delta: Some(0),
     }
 }
 
@@ -190,16 +202,112 @@ fn parse_worksheet(doc: &TomlDoc) -> Result<AcctInputs, Refusal> {
     let currency = top_opt_str(doc, "currency")?.unwrap_or("USD").to_string();
     let decimals = u8::try_from(top_req_u64(doc, "decimals")?)
         .map_err(|_| invalid_input("decimals must be 0..=255"))?;
-    let sap_delta_minor = match doc.top_get("sap_delta_minor").map(|f| &f.value) {
-        Some(fmine_registry::toml_subset::TomlValue::Int(i)) => i128::from(*i),
+    let simulated_delta = match doc.top_get("sap_delta_minor").map(|f| &f.value) {
+        Some(fmine_registry::toml_subset::TomlValue::Int(i)) => Some(i128::from(*i)),
         Some(_) => return Err(invalid_input("sap_delta_minor must be an integer")),
-        None => 0,
+        None => None,
     };
+    let evidence_class = match top_opt_str(doc, "evidence_class")? {
+        Some("synthetic") => "synthetic",
+        Some("assumed") | None if simulated_delta.is_none() => "assumed",
+        None => "synthetic",
+        _ => {
+            return Err(invalid_input(
+                "worksheet evidence must be assumed or synthetic, simulations are synthetic",
+            ));
+        }
+    };
+    if doc
+        .rows
+        .iter()
+        .any(|r| !matches!(r.table.as_str(), "movement" | "sap_line"))
+    {
+        return Err(invalid_input(
+            "acct check accepts only [[movement]] and [[sap_line]]",
+        ));
+    }
+    let fm_doc_type = if ledger_of_record.is_erp() && trunk_channel == TrunkChannel::ErpMirror {
+        if simulated_delta.is_some() {
+            return Err(invalid_input(
+                "sap_delta_minor is a simulation control for FA books only",
+            ));
+        }
+        top_req_str(doc, "company_code")?;
+        top_req_str(doc, "currency")?;
+        if mirror_currency_scale(&currency)? != decimals {
+            return Err(invalid_input("decimals differ from the ERP currency scale"));
+        }
+        top_req_str(doc, "fm_doc_type")?.to_owned()
+    } else {
+        "ZFM".into()
+    };
+    let mut sap_lines = Vec::new();
+    for row in doc.rows_of("sap_line") {
+        if !ledger_of_record.is_erp() {
+            return Err(invalid_input("SAP lines require an ERP book"));
+        }
+        if simulated_delta.is_some() || row_req_str(row, "currency")? != currency {
+            return Err(invalid_input(
+                "SAP lines require the worksheet currency and no simulation",
+            ));
+        }
+        // DESIGN. Admit only sanitized postings. Do not silently drop reversal metadata or a misspelled token.
+        if row.fields.iter().any(|f| {
+            !matches!(
+                f.key.as_str(),
+                "book_id"
+                    | "company_code"
+                    | "period"
+                    | "currency"
+                    | "doc_ref"
+                    | "doc_type"
+                    | "token"
+                    | "account"
+                    | "signed_minor"
+            )
+        }) {
+            return Err(invalid_input(
+                "unsupported SAP field, supply only ordinary sanitized posting lines",
+            ));
+        }
+        sap_lines.push(SapLine {
+            book_id: row_req_str(row, "book_id")?.into(),
+            company_code: row_req_str(row, "company_code")?.into(),
+            period: row_req_str(row, "period")?.into(),
+            doc_ref: row_req_str(row, "doc_ref")?.into(),
+            doc_type: row_req_str(row, "doc_type")?.into(),
+            token: row_opt_str(row, "token")?
+                .map(str::trim)
+                .filter(|t| !t.is_empty())
+                .map(str::to_owned),
+            account: row_req_str(row, "account")?.into(),
+            signed_minor: i128::from(
+                row_opt_i64(row, "signed_minor")?
+                    .ok_or_else(|| invalid_input("missing SAP signed_minor"))?,
+            ),
+            reversed_doc_ref: None,
+        });
+    }
 
     let mut movements = Vec::new();
     let batch_digest = sha256(format!("{book_id}:{period}:{effective_date}").as_bytes());
     let mut seq = 1u32;
     for row in doc.rows_of("movement") {
+        if row.fields.iter().any(|f| {
+            !matches!(
+                f.key.as_str(),
+                "movement_id"
+                    | "cost_center"
+                    | "product"
+                    | "debit_account"
+                    | "credit_account"
+                    | "amount_minor"
+            )
+        }) {
+            return Err(invalid_input(
+                "unsupported movement field, declare currency and scope on the worksheet",
+            ));
+        }
         let amount = i128::from(row_req_u64(row, "amount_minor")?);
         let debit_acct = row_req_str(row, "debit_account")?.to_string();
         let credit_acct = row_req_str(row, "credit_account")?.to_string();
@@ -246,6 +354,7 @@ fn parse_worksheet(doc: &TomlDoc) -> Result<AcctInputs, Refusal> {
         ));
     }
     Ok(AcctInputs {
+        evidence_class,
         book_id,
         site_id,
         company_code,
@@ -257,7 +366,9 @@ fn parse_worksheet(doc: &TomlDoc) -> Result<AcctInputs, Refusal> {
         currency,
         decimals,
         movements,
-        sap_delta_minor,
+        sap_lines,
+        fm_doc_type,
+        simulated_delta,
     })
 }
 
@@ -274,33 +385,33 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
         }
     };
 
+    review(mode, &source_json, ai, root)
+        .unwrap_or_else(|r| Envelope::refused(VERB, r, default_next_actions()))
+}
+
+fn balances_json(balances: &BTreeMap<String, i128>) -> String {
+    let entries = balances
+        .iter()
+        .map(|(account, n)| format!(r#"{}:"{n}""#, js(account)))
+        .collect::<Vec<_>>()
+        .join(",");
+    format!("{{{entries}}}")
+}
+
+fn review(mode: &str, source_json: &str, ai: AcctInputs, root: &Path) -> Result<Envelope, Refusal> {
     // 1. Validate the real workspace posting automaton (A1 reachability & obligation conservation).
-    let automaton = match PostingAutomaton::load_from_root(root) {
-        Ok(a) => a,
-        Err(e) => {
-            return Envelope::refused(
-                VERB,
-                Refusal::new(
-                    RefusalCode::InputMissingOrUnreadable506,
-                    format!("posting_automaton.toml load failed: {e}"),
-                ),
-                default_next_actions(),
-            );
-        }
-    };
-    let a1 = match check_a1(&automaton) {
-        Ok(r) => r,
-        Err(errs) => {
-            return Envelope::refused(
-                VERB,
-                Refusal::new(
-                    RefusalCode::OutsidePhysicalDomain109,
-                    format!("posting automaton A1 check failed: {}", errs.join("; ")),
-                ),
-                default_next_actions(),
-            );
-        }
-    };
+    let automaton = PostingAutomaton::load_from_root(root).map_err(|e| {
+        Refusal::new(
+            RefusalCode::InputMissingOrUnreadable506,
+            format!("posting_automaton.toml load failed: {e}"),
+        )
+    })?;
+    let a1 = check_a1(&automaton).map_err(|errs| {
+        Refusal::new(
+            RefusalCode::OutsidePhysicalDomain109,
+            format!("posting automaton A1 check failed: {}", errs.join("; ")),
+        )
+    })?;
 
     // Optional count from workspace books.toml if present.
     let workspace_books_count = BooksRegistry::load_from_root(root)
@@ -322,29 +433,27 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
         unit_decimals,
         granularity: ai.granularity,
     };
-    let folded = match fold_slot(&req, &ai.movements) {
-        Ok(f) => f,
-        Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
-    };
+    let folded = fold_slot(&req, &ai.movements)?;
+    let mut tokens = TokenRegistry::new();
+    let mut workpapers = Vec::with_capacity(folded.batches.len());
     let mut verified_batches_json = Vec::with_capacity(folded.batches.len());
     let mut max_wire_bytes = 0usize;
-    let mut roundtrip_verified = true;
     for batch in &folded.batches {
-        let verified_digest = match verify_folded_batch(batch) {
-            Ok(d) => d,
-            Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
-        };
-        let encoded = match encode_fmt_post_1(batch) {
-            Ok(b) => b,
-            Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
-        };
-        let decoded = match decode_fmt_post_1(&encoded) {
-            Ok(d) => d,
-            Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
-        };
+        let verified_digest = verify_folded_batch(batch)?;
+        let encoded = encode_fmt_post_1(batch)?;
+        let decoded = decode_fmt_post_1(&encoded)?;
         if decoded.batch_digest != batch.batch_digest || verified_digest != batch.batch_digest {
-            roundtrip_verified = false;
+            return Err(Refusal::new(
+                RefusalCode::NumericalCertificateFailed207,
+                "FMT-POST-1 round trip changed a workpaper digest",
+            ));
         }
+        let token = issue_token(
+            &ai.book_id,
+            &batch.idempotency_key,
+            verified_digest.0,
+            &mut tokens,
+        )?;
         let recomputed_wire = fa_external_detail_wire_bytes(
             &batch.feed,
             &batch.batch_key,
@@ -352,7 +461,7 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
         );
         max_wire_bytes = max_wire_bytes.max(batch.fa_wire_bytes);
         verified_batches_json.push(format!(
-            "{{\"idempotency_key\":{},\"split_label\":{},\"rows\":{},\"summary_legs\":{},\"fa_wire_bytes\":{},\"recomputed_wire_bytes\":{},\"fmt_post_1_bytes\":{},\"batch_digest\":{}}}",
+            "{{\"idempotency_key\":{},\"split_label\":{},\"rows\":{},\"summary_legs\":{},\"fa_wire_bytes\":{},\"recomputed_wire_bytes\":{},\"fmt_post_1_bytes\":{},\"batch_digest\":{},\"origin_token\":{}}}",
             js(&batch.idempotency_key),
             js(&batch.split_label),
             batch.rows.len(),
@@ -361,19 +470,31 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
             recomputed_wire,
             encoded.len(),
             js(&batch.batch_digest.to_string()),
+            js(token.as_str()),
         ));
+        workpapers.push(ReviewedWorkpaper {
+            book_id: ai.book_id.clone(),
+            period: ai.period.clone(),
+            idempotency_key: batch.idempotency_key.clone(),
+            workpaper_digest: verified_digest.0,
+            token,
+            legs: batch
+                .summary_legs
+                .iter()
+                .map(|l| PostingLeg {
+                    account: l.key.account.clone(),
+                    signed_minor: match l.key.side {
+                        PostingSide::Debit => l.amount_minor,
+                        PostingSide::Credit => -l.amount_minor,
+                    },
+                })
+                .collect(),
+        });
     }
-
-    let first_batch = match folded.batches.first() {
-        Some(b) => b,
-        None => {
-            return Envelope::refused(
-                VERB,
-                invalid_input("fold_slot returned zero batches"),
-                default_next_actions(),
-            );
-        }
-    };
+    let first_batch = folded
+        .batches
+        .first()
+        .ok_or_else(|| invalid_input("empty posting fold"))?;
 
     // 3. Enforce I3 trunk-guard rule on the declared (ledger_of_record, trunk_channel) pair.
     let book_row = BookRow {
@@ -382,80 +503,101 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
         legal_entity: format!("LE-{}", ai.company_code),
         ledger_of_record: ai.ledger_of_record,
     };
+    let mut sap_lines = ai.sap_lines;
+    let digest = compute_extract_digest(&ai.book_id, &ai.company_code, &ai.period, &sap_lines);
+    let (key, path, evidence) = match ai.trunk_channel {
+        TrunkChannel::BridgePost => (
+            first_batch.idempotency_key.clone(),
+            format!("workpapers/{}.post1", first_batch.batch_key),
+            first_batch.batch_digest,
+        ),
+        TrunkChannel::ErpMirror => (
+            build_mirror_idempotency_key(&ai.book_id, &ai.company_code, &ai.period, 0, None)?,
+            format!("extracts/{digest}"),
+            digest,
+        ),
+    };
     let intent = TrunkPostIntent {
         book_id: ai.book_id.clone(),
         period: ai.period.clone(),
-        idempotency_key: first_batch.idempotency_key.clone(),
-        intent_path: format!("workpapers/{}.post1", first_batch.batch_key),
-        workpaper_digest: first_batch.batch_digest.0,
+        idempotency_key: key,
+        intent_path: path,
+        workpaper_digest: evidence.0,
     };
-    let trunk_cmd = match plan_trunk_post(&book_row, ai.trunk_channel, &intent) {
-        Ok(c) => c,
-        Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
-    };
+    let trunk_cmd = plan_trunk_post(&book_row, ai.trunk_channel, &intent)?;
 
-    // 4. Run ERP I2 period match on the folded summary legs.
-    let wp_legs: Vec<PostingLeg> = first_batch
-        .summary_legs
+    // 4. Only an explicit simulation may construct observations from the workpapers.
+    let (basis, extract, totals) = if let Some(delta) = ai.simulated_delta {
+        for (i, wp) in workpapers.iter().enumerate() {
+            for leg in &wp.legs {
+                let adjustment = if sap_lines.is_empty() { delta } else { 0 };
+                sap_lines.push(SapLine {
+                    book_id: ai.book_id.clone(),
+                    company_code: ai.company_code.clone(),
+                    period: ai.period.clone(),
+                    doc_ref: format!("SIM-{}", i + 1),
+                    doc_type: "ZFM".into(),
+                    token: Some(wp.token.as_str().into()),
+                    account: leg.account.clone(),
+                    signed_minor: leg.signed_minor + adjustment,
+                    reversed_doc_ref: None,
+                });
+            }
+        }
+        ("simulated", "null".into(), "null".into())
+    } else if sap_lines.is_empty() {
+        ("no_extract", "null".into(), "null".into())
+    } else {
+        let docs =
+            group_and_validate_erp_documents(&book_row, &ai.company_code, &ai.period, &sap_lines)?;
+        let tb = compute_erp_trial_balance(&docs)?;
+        ("declared", js(&digest.to_string()), balances_json(&tb))
+    };
+    let profile = SiteExtractProfile::new("token", ai.fm_doc_type)?;
+    let match_rep = match_period(&profile, &workpapers, &sap_lines)?;
+    let items = match_rep.items.iter().map(|item| format!(
+        r#"{{"token":{},"state":{},"doc_refs":{},"workpaper_minor":{},"sap_minor":{},"residual_minor":{}}}"#,
+        item.token.as_deref().map_or_else(|| "null".into(), js),
+        js(match_state_str(item.state)), fmt_str_array(&item.doc_refs),
+        balances_json(&item.workpaper_by_account), balances_json(&item.sap_by_account),
+        balances_json(&item.residual_by_account)
+    )).collect::<Vec<_>>().join(",");
+
+    let proposals = match_rep
+        .proposals
         .iter()
-        .map(|l| PostingLeg {
-            account: l.key.account.clone(),
-            signed_minor: match l.key.side {
-                PostingSide::Debit => l.amount_minor,
-                PostingSide::Credit => -l.amount_minor,
-            },
+        .map(|p| {
+            format!(
+                r#"{{"doc_ref":{},"candidate_token":{},"requires_human_review":true}}"#,
+                js(&p.doc_ref),
+                js(p.candidate_token.as_str())
+            )
         })
-        .collect();
-    let token = derive_token(&first_batch.idempotency_key, &first_batch.batch_digest.0);
-    let workpaper = ReviewedWorkpaper {
-        book_id: ai.book_id.clone(),
-        period: ai.period.clone(),
-        idempotency_key: first_batch.idempotency_key.clone(),
-        workpaper_digest: first_batch.batch_digest.0,
-        token: token.clone(),
-        legs: wp_legs.clone(),
-    };
-    let mut sap_lines = Vec::with_capacity(wp_legs.len());
-    for (idx, leg) in wp_legs.iter().enumerate() {
-        let amt = if idx == 0 {
-            leg.signed_minor + ai.sap_delta_minor
-        } else {
-            leg.signed_minor
-        };
-        sap_lines.push(SapLine {
-            book_id: ai.book_id.clone(),
-            company_code: ai.company_code.clone(),
-            period: ai.period.clone(),
-            doc_ref: "SAP-DOC-0001".to_string(),
-            doc_type: "ZFM".to_string(),
-            token: Some(token.as_str().to_string()),
-            account: leg.account.clone(),
-            signed_minor: amt,
-            reversed_doc_ref: None,
-        });
-    }
-    let profile = SiteExtractProfile {
-        token_column: "XBLNR".to_string(),
-        fm_doc_type: "ZFM".to_string(),
-    };
-    let match_rep = match match_period(&profile, &[workpaper], &sap_lines) {
-        Ok(m) => m,
-        Err(r) => return Envelope::refused(VERB, r, default_next_actions()),
-    };
-
+        .collect::<Vec<_>>()
+        .join(",");
     let by_state_json = match_rep
         .by_state
         .iter()
         .map(|(&st, &cnt)| format!("{}:{cnt}", js(match_state_str(st))))
         .collect::<Vec<_>>()
         .join(",");
-    let cert_hex = first_batch.batch_digest.to_string();
     let books_json = workspace_books_count.map_or_else(|| "null".to_string(), |n| n.to_string());
 
-    let payload = format!(
-        "{{\"schema\":{},\"mode\":{},\"source\":{source_json},\"automaton\":{{\"automaton_id\":{},\"schema_version\":{},\"states_total\":{},\"transitions_total\":{},\"reachable_states\":{},\"fa_reachable_states\":{},\"erp_reachable_states\":{},\"max_live_obligations\":{},\"a1_passed\":true}},\"workspace_books_count\":{books_json},\"merkle_fold\":{{\"batch_count\":{},\"was_split\":{},\"max_fa_wire_bytes\":{},\"fa_acc_04_within_limit\":{},\"fmt_post_1_roundtrip_verified\":{},\"batches\":[{}]}},\"trunk_guard\":{{\"book_id\":{},\"channel\":{},\"idempotency_key\":{},\"authorized_for_review_only\":true}},\"erp_match\":{{\"workpaper_count\":{},\"sap_line_count\":{},\"i2_accounting_identity_holds\":{},\"i2_closed\":{},\"by_state\":{{{by_state_json}}}}}}}",
+    let review_fields = format!(
+        "\"schema\":{},\"mode\":{},\"evidence_class\":{},\"site_id\":{},\"effective_date\":{},\
+         \"automaton\":{{\"automaton_id\":{},\"schema_version\":{},\"states_total\":{},\"transitions_total\":{},\
+         \"reachable_states\":{},\"fa_reachable_states\":{},\"erp_reachable_states\":{},\"max_live_obligations\":{},\"a1_passed\":true}},\
+         \"workspace_books_count\":{books_json},\"merkle_fold\":{{\"batch_count\":{},\"was_split\":{},\"max_fa_wire_bytes\":{},\
+         \"fa_acc_04_within_limit\":{},\"fmt_post_1_roundtrip_verified\":true,\"batches\":[{}]}},\
+         \"trunk_guard\":{{\"book_id\":{},\"ledger_of_record\":{},\"channel\":{},\"idempotency_key\":{},\"authorized_for_review_only\":true}},\
+         \"erp_match\":{{\"basis\":\"{basis}\",\"company_code\":{},\"period\":{},\"currency\":{},\"decimals\":{},\"fm_doc_type\":{},\
+         \"extract_digest\":{extract},\"erp_by_account_minor\":{totals},\"workpaper_count\":{},\"sap_line_count\":{},\
+         \"i2_accounting_identity_holds\":{},\"i2_closed\":{},\"by_state\":{{{by_state_json}}},\"items\":[{items}],\"proposals\":[{proposals}]}}",
         js(SCHEMA),
         js(mode),
+        js(ai.evidence_class),
+        js(&ai.site_id),
+        js(&ai.effective_date),
         js(&automaton.automaton_id),
         automaton.schema_version,
         a1.states_total,
@@ -468,23 +610,40 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
         folded.was_split,
         max_wire_bytes,
         max_wire_bytes <= 8192,
-        roundtrip_verified,
         verified_batches_json.join(","),
         js(&trunk_cmd.book_id),
+        js(&book_row.ledger_of_record.to_string()),
         js(match trunk_cmd.channel {
             TrunkChannel::BridgePost => "bridge_post",
             TrunkChannel::ErpMirror => "erp_mirror",
         }),
         js(&trunk_cmd.idempotency_key),
+        js(&ai.company_code),
+        js(&ai.period),
+        js(&ai.currency),
+        ai.decimals,
+        js(&profile.fm_doc_type),
         match_rep.workpaper_count,
         match_rep.sap_line_count,
         match_rep.i2_accounting_identity_holds,
         match_rep.i2_closed,
     );
-    let md = format!(
-        "# Accounting Bridge Verification (`{}` / `{}`)\n\n- Mode: `{mode}`\n- Posting automaton `{}`: A1 PASS (`{}` states, `{}` transitions, max live obligations `{}`)\n- Merkle fold: `{}` batch(es), max wire `{} B` (`<= 8192 B`), FMT-POST-1 roundtrip `{roundtrip_verified}`\n- ERP I2 match: identity holds `{}`, closed `{}`\n- Primary batch digest: `{cert_hex}`\n\n{NO_CLAIM}\n",
-        ai.book_id,
-        ai.period,
+    // DESIGN. Keep the exact worksheet hash as provenance. Bind the review to all splits and
+    // the canonical extract so copying the worksheet or reordering SAP rows preserves the result.
+    let cert_hex = sha256(format!("{{{review_fields}}}").as_bytes()).to_string();
+    let payload = format!(r#"{{"source":{source_json},{review_fields}}}"#);
+    let mut md = format!(
+        "# Accounting review for {} / {}\n\n\
+         - Input `{mode}` with `{}` evidence and ERP basis `{basis}`\n\
+         - Posting automaton {} passed A1 ({} states, {} transitions, max {} live obligations)\n\
+         - Verified {} batches with a maximum wire size of {} B and FMT-POST-1 round trips\n\
+         - I2 identity holds `{}`, closed `{}`\n\
+         - Review SHA-256 `{cert_hex}`\n\n{NO_CLAIM}\n\n\
+         | Origin token | Documents | State | Workpaper minus ERP ({} minor units) |\n\
+         |---|---|---|---|\n",
+        markdown_cell(&ai.book_id),
+        markdown_cell(&ai.period),
+        ai.evidence_class,
         automaton.automaton_id,
         a1.states_total,
         a1.transitions_total,
@@ -493,10 +652,35 @@ pub(super) fn execute(input: &SliceInput, root: &Path) -> Envelope {
         max_wire_bytes,
         match_rep.i2_accounting_identity_holds,
         match_rep.i2_closed,
+        markdown_cell(&ai.currency),
     );
+    for item in &match_rep.items {
+        let residuals = item
+            .residual_by_account
+            .iter()
+            .map(|(account, n)| format!("{} {n:+}", markdown_cell(account)))
+            .collect::<Vec<_>>()
+            .join(", ");
+        md.push_str(&format!(
+            "| {} | {} | {} | {residuals} |\n",
+            markdown_cell(item.token.as_deref().unwrap_or("—")),
+            markdown_cell(&item.doc_refs.join(", ")),
+            match_state_str(item.state)
+        ));
+    }
+    if !match_rep.proposals.is_empty() {
+        md.push_str("\n## Controller review required\n\nThe accounts and amounts agree. Confirm the missing reference against the original documents before treating these as matches.\n\n");
+        for p in &match_rep.proposals {
+            md.push_str(&format!(
+                "- Check document {} against token `{}`.\n",
+                markdown_cell(&p.doc_ref),
+                p.candidate_token
+            ));
+        }
+    }
     let mut env = Envelope::ok(VERB, payload, default_next_actions());
     env.certificate = Some(cert_hex);
     env.no_claim = Some(NO_CLAIM);
     env.rendered_markdown = Some(md);
-    env
+    Ok(env)
 }

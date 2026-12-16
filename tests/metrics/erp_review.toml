@@ -1,0 +1,39 @@
+# Synthetic W3 survey true-up from bd-l7mc, 2027-P03. The ERP document lost its origin token.
+schema = "fmine.acct-check.v1"
+evidence_class = "synthetic"
+book_id = "BK-SYN-USD-IFRS"
+site_id = "SYN"
+company_code = "SYN1"
+period = "2027-P03"
+effective_date = "2027-03-31"
+ledger_of_record = "erp:sap"
+trunk_channel = "erp_mirror"
+fm_doc_type = "ZFM"
+currency = "USD"
+decimals = 2
+
+[[movement]]
+movement_id = "survey"
+debit_account = "1410"
+credit_account = "5100"
+amount_minor = 41200000
+
+[[sap_line]]
+book_id = "BK-SYN-USD-IFRS"
+company_code = "SYN1"
+period = "2027-P03"
+currency = "USD"
+doc_type = "ZFM"
+doc_ref = "100063"
+account = "1410"
+signed_minor = 41200000
+
+[[sap_line]]
+book_id = "BK-SYN-USD-IFRS"
+company_code = "SYN1"
+period = "2027-P03"
+currency = "USD"
+doc_type = "ZFM"
+doc_ref = "100063"
+account = "5100"
+signed_minor = -41200000

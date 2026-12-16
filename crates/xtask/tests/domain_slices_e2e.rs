@@ -217,6 +217,7 @@ fn all_11_domain_slices_synthetic_deterministic_and_inv002() {
                 "\"a1_passed\":true",
                 "\"fa_acc_04_within_limit\":true",
                 "\"fmt_post_1_roundtrip_verified\":true",
+                "\"basis\":\"simulated\"",
                 "\"i2_accounting_identity_holds\":true",
                 "\"i2_closed\":true",
             ],
@@ -421,6 +422,10 @@ amount_minor = 50000
         "bridge_post on erp:sap book must be refused by I3 trunk guard"
     );
     assert!(
+        out.contains("FMINE-REF-101") && out.contains("rule I3"),
+        "{out}"
+    );
+    assert!(
         out.contains("\"status\":\"refused\""),
         "expected refusal envelope in {out}"
     );
@@ -466,6 +471,252 @@ amount_minor = 50000
     let (code, out, _) = run_fmine(&["view", "export", "--input", ws_wrong.path.to_str().unwrap()]);
     assert_ne!(code, 0);
     assert!(out.contains("FMINE-REF-105"));
+}
+
+#[test]
+fn acct_survey_true_up_with_missing_reference_requires_controller_review() {
+    use fmine_io::omf::json::parse;
+
+    let path = "tests/metrics/erp_review.toml";
+    let check = |file: &str| {
+        let (code, out, err) = run_fmine(&["acct", "check", "--input", file]);
+        assert_eq!(code, 0, "{out} {err}");
+        assert_inv002_all_false(&out, "survey");
+        let envelope = parse(out.trim().as_bytes()).unwrap();
+        let payload = envelope.get("payload").unwrap();
+        assert_eq!(
+            payload.get("evidence_class").unwrap().as_str(),
+            Some("synthetic")
+        );
+        let report = payload.get("erp_match").unwrap();
+        assert_eq!(report.get("i2_closed").unwrap().as_bool(), Some(false));
+        report
+            .get("proposals")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .to_vec()
+    };
+    let proposals = check(path);
+    assert_eq!(proposals.len(), 1);
+    assert_eq!(
+        proposals[0].get("doc_ref").unwrap().as_str(),
+        Some("100063")
+    );
+    assert_eq!(
+        proposals[0].get("requires_human_review").unwrap().as_bool(),
+        Some(true)
+    );
+    let markdown = Command::new(fmine_bin())
+        .current_dir(workspace_root())
+        .args(["acct", "check", "--input", path, "--format", "markdown"])
+        .output()
+        .unwrap();
+    assert!(markdown.status.success());
+    let text = String::from_utf8(markdown.stdout).unwrap();
+    assert!(
+        text.contains("Controller review required") && text.contains("100063"),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            proposals[0]
+                .get("candidate_token")
+                .unwrap()
+                .as_str()
+                .unwrap()
+        )
+    );
+
+    let input = std::fs::read_to_string(workspace_root().join(path)).unwrap();
+    let changed = TempWorksheet::new(
+        "changed.toml",
+        &input.replace("amount_minor = 41200000", "amount_minor = 41200001"),
+    );
+    assert!(check(changed.path.to_str().unwrap()).is_empty());
+}
+
+#[test]
+fn acct_reconciles_every_split_and_keeps_native_erp_entries_separate() {
+    use fmine_io::omf::json::{Json, parse};
+    use std::fmt::Write;
+
+    let mut worksheet = r#"schema = "fmine.acct-check.v1"
+book_id = "sap-book"
+site_id = "syn01"
+company_code = "1000"
+period = "2026-P12"
+effective_date = "2026-12-08"
+ledger_of_record = "erp:sap"
+trunk_channel = "erp_mirror"
+fm_doc_type = "ZFM"
+granularity = "per_movement_slice"
+currency = "USD"
+decimals = 2
+"#
+    .to_string();
+    // DESIGN. 96 detail rows exceed the wire limit. Each cost center fits in one part.
+    for (cc, amount) in [("A", 100), ("B", 200)] {
+        for i in 0..24 {
+            writeln!(
+                worksheet,
+                r#"
+[[movement]]
+movement_id = "{cc}-{i}"
+cost_center = "{cc}"
+debit_account = "1410"
+credit_account = "5100"
+amount_minor = {amount}"#
+            )
+            .unwrap();
+        }
+    }
+    let run = |body: &str, expected| {
+        let ws = TempWorksheet::new("erp.toml", body);
+        let (code, out, err) = run_fmine(&["acct", "check", "--input", ws.path.to_str().unwrap()]);
+        assert_eq!(code, expected, "{out} {err}");
+        assert_inv002_all_false(&out, "acct ERP");
+        parse(out.trim().as_bytes()).unwrap()
+    };
+    fn field<'a>(value: &'a Json, path: &[&str]) -> &'a Json {
+        path.iter().fold(value, |v, k| v.get(k).unwrap())
+    }
+    fn matched(value: &Json) -> &Json {
+        field(value, &["payload", "erp_match"])
+    }
+    let prep = run(&worksheet, 0);
+    let batches = field(&prep, &["payload", "merkle_fold", "batches"])
+        .as_array()
+        .unwrap();
+    assert_eq!(batches.len(), 2);
+    assert_eq!(
+        field(matched(&prep), &["basis"]).as_str(),
+        Some("no_extract")
+    );
+    assert_eq!(
+        field(matched(&prep), &["by_state", "unposted"]).u64(),
+        Some(2)
+    );
+    assert_eq!(field(matched(&prep), &["i2_closed"]).as_bool(), Some(false));
+    let a = batches[0].get("origin_token").unwrap().as_str().unwrap();
+    let b = batches[1].get("origin_token").unwrap().as_str().unwrap();
+    assert_ne!(a, b);
+    // Only the correlation tokens come from preparation. Enter amounts and accounts independently.
+    let document = |id: &str, token: &str, amount: i64| {
+        let mut rows = String::new();
+        for (account, signed) in [("1410", amount), ("5100", -amount)] {
+            writeln!(
+                rows,
+                r#"
+[[sap_line]]
+book_id = "sap-book"
+company_code = "1000"
+period = "2026-P12"
+currency = "USD"
+doc_ref = "{id}"
+doc_type = "ZFM"
+token = "{token}"
+account = "{account}"
+signed_minor = {signed}"#
+            )
+            .unwrap();
+        }
+        rows
+    };
+    let first = worksheet.clone() + &document("D1", a, 2400);
+    let missing = run(&first, 0);
+    assert_eq!(
+        field(matched(&missing), &["by_state", "unposted"]).u64(),
+        Some(1)
+    );
+    assert_eq!(
+        field(matched(&missing), &["i2_closed"]).as_bool(),
+        Some(false)
+    );
+    let second = document("D2", b, 4800);
+    let native = document("D3", "", 7).replace("ZFM", "SA");
+    let full = format!("{first}{second}{native}");
+    let ok = run(&full, 0);
+    let report = matched(&ok);
+    assert_eq!(field(report, &["basis"]).as_str(), Some("declared"));
+    assert_eq!(field(report, &["workpaper_count"]).u64(), Some(2));
+    assert_eq!(field(report, &["sap_line_count"]).u64(), Some(6));
+    assert_eq!(field(report, &["by_state", "matched"]).u64(), Some(2));
+    assert_eq!(field(report, &["i2_closed"]).as_bool(), Some(true));
+    assert_eq!(
+        field(report, &["erp_by_account_minor", "1410"]).as_str(),
+        Some("7207")
+    );
+    assert_eq!(
+        field(report, &["erp_by_account_minor", "5100"]).as_str(),
+        Some("-7207")
+    );
+    let reordered = run(&format!("{first}{native}{second}"), 0);
+    assert_eq!(ok.get("certificate"), reordered.get("certificate"));
+    assert_ne!(
+        field(&ok, &["payload", "source", "sha256"]),
+        field(&reordered, &["payload", "source", "sha256"])
+    );
+
+    let edited = run(&full.replace("4800", "4801"), 0);
+    assert_ne!(ok.get("certificate"), edited.get("certificate"));
+    assert_eq!(
+        field(matched(&edited), &["i2_closed"]).as_bool(),
+        Some(false)
+    );
+    let exception = field(matched(&edited), &["items"])
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|item| field(item, &["token"]).as_str() == Some(b))
+        .unwrap();
+    assert_eq!(
+        field(exception, &["state"]).as_str(),
+        Some("amount_differs")
+    );
+    assert_eq!(
+        field(exception, &["doc_refs"]).as_array().unwrap()[0].as_str(),
+        Some("D2")
+    );
+    assert_eq!(
+        field(exception, &["residual_minor", "1410"]).as_str(),
+        Some("-1")
+    );
+    assert_eq!(
+        field(exception, &["residual_minor", "5100"]).as_str(),
+        Some("1")
+    );
+
+    let duplicate = run(&format!("{full}{}", document("D4", b, 4800)), 0);
+    assert_eq!(
+        field(matched(&duplicate), &["by_state", "duplicate"]).u64(),
+        Some(1)
+    );
+    let stripped = run(&full.replace(b, ""), 0);
+    assert_eq!(
+        field(matched(&stripped), &["i2_closed"]).as_bool(),
+        Some(false)
+    );
+    assert_eq!(
+        field(matched(&stripped), &["by_state", "doc_type_without_token"]).u64(),
+        Some(1)
+    );
+    for bad in [
+        second.replacen("4800", "4801", 1),
+        second.replace("1000", "2000"),
+        second.replace("P12", "P11"),
+        second.replace("sap-book", "other"),
+        second.replace("USD", "CAD"),
+        second.replace("token =", "reversed_doc_ref ="),
+    ] {
+        let refused = run(&format!("{first}{bad}"), 3);
+        assert_eq!(refused.get("certificate"), Some(&Json::Null));
+    }
+    run(&full.replace("decimals = 2", "decimals = 4"), 3);
+    run(
+        &full.replace("decimals = 2", "decimals = 2\nsap_delta_minor = 0"),
+        3,
+    );
 }
 
 #[test]
