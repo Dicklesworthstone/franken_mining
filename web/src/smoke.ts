@@ -78,6 +78,24 @@ try {
   await page.keyboard.press("Escape");
   await palette.waitFor({ state: "hidden" });
 
+  // The two digests are the actual worksheets replayed by recon run.
+  await page.locator(".field-review a[href='/review/#gold']").click();
+  await page.locator(".review.interactive").waitFor();
+  assert.equal(new URL(page.url()).hash, "#gold");
+  assert.equal(await page.locator("#gold input[type=file]").count(), 0);
+  await page.getByRole("button", { name: "Compare sample files" }).click();
+  const status = page.locator("#pair-status");
+  await status.filter({ hasText: "23/24" }).waitFor();
+  assert.match(await page.locator("#pair-action").innerText(), /G5.*98%.*100%/);
+  assert((await page.locator("#pair-digests").innerText()).includes("ac0f7af2dd3eb016f08986da872eb6d90550f9ce44c73a296c0d328a8d07d31c"));
+  await page.getByRole("button", { name: "Try sample G5 at 100%" }).click();
+  await status.filter({ hasText: "24/24" }).waitFor();
+  assert.match(await status.innerText(), /3 of 8 quarters flagged/);
+  assert((await page.locator("#pair-digests").innerText()).includes("feb3ae07e8d06d27fb169348441ce9a3fc4c4009d53f733caeaacdfba3abc942"));
+  assert.match(await page.locator("#pair-result").innerText(), /−180 kg/);
+  await page.getByRole("button", { name: "Return to original example" }).click();
+  assert.equal(await page.locator("#pair-download").getAttribute("href"), null);
+  await page.goBack();
   await page.locator(".hero-copy a[href='/review/']").click();
   await page.locator(".review.interactive").waitFor();
   assert.equal(await page.locator(".pairs details").count(), 7);

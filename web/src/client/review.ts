@@ -111,12 +111,12 @@ document.getElementById("gold-reset")!.addEventListener("click", () => {
   showGold();
 });
 
-// The CSV controls ship only in the standalone document, which has no network access.
+// Only the standalone document can select CSV files. Both views run the same sample.
 const csvFiles = document.querySelector<HTMLInputElement>("#pair-files");
-const pairedPeriod = document.querySelector<HTMLSelectElement>("#pair-period");
+const pairedPeriod = document.querySelector<HTMLSelectElement>("#pair-period")!;
 let comparison: Awaited<ReturnType<typeof compareExports>> | undefined;
 function showPeriod() {
-  if (!comparison || !pairedPeriod) return;
+  if (!comparison) return;
   if (pairedPeriod.selectedIndex < 0) pairedPeriod.selectedIndex = 0;
   const entry = comparison.entries[pairedPeriod.selectedIndex]!;
   const action = document.getElementById("pair-action")!;
@@ -130,7 +130,7 @@ function showPeriod() {
   document.getElementById("pair-source")!.textContent = entry.source;
 }
 
-if (csvFiles && pairedPeriod) {
+function setupComparison() {
   const paired = document.getElementById("paired")!;
   const status = document.getElementById("pair-status")!;
   const clear = document.getElementById("pair-clear")!;
@@ -144,14 +144,14 @@ if (csvFiles && pairedPeriod) {
       document.getElementById(id)!.hidden = active;
     clear.hidden = status.hidden = !active;
     paired.hidden = true;
-    pairedPeriod!.replaceChildren();
+    pairedPeriod.replaceChildren();
     document.getElementById("pair-result")!.replaceChildren();
     document.getElementById("pair-action")!.textContent = "";
     document.getElementById("pair-source")!.textContent = hashes.textContent = status.textContent = "";
     download.removeAttribute("href");
     return version;
   }
-  async function load(files: Blob[], sample: boolean) {
+  async function load(files: Blob[], source: "Sample CSVs" | "Sample with G5 at 100%" | "Selected CSVs") {
     const current = reset(true);
     status.textContent = "Matching quarters…";
     try {
@@ -162,7 +162,7 @@ if (csvFiles && pairedPeriod) {
       const mismatches = factors.filter(f => !f.matches).length;
       const reviews = entries.filter(e => e.result.review).length;
       const offsets = entries.filter(e => e.result.masked).length;
-      status.textContent = `${sample ? "Sample" : "Selected"} CSVs · ${entries[0]!.q.period} to ${entries.at(-1)!.q.period} · ` +
+      status.textContent = `${source} · ${entries[0]!.q.period} to ${entries.at(-1)!.q.period} · ` +
         `${entries.length} matched · ${factors.length - mismatches}/${factors.length} ratios agree. ` +
         `${reviews} of ${entries.length} quarters flagged, including ${offsets} with offsetting deviations.`;
       let first = -1;
@@ -170,9 +170,9 @@ if (csvFiles && pairedPeriod) {
         const cues = result.factors.flatMap((f, i) => f.matches ? [] : [`F${i + 1} mismatch`]);
         if (cues.length && first < 0) first = index;
         if (result.masked) cues.push("Offset");
-        pairedPeriod!.add(new Option(`${q.period} · ${cues.join(" + ") || (result.review ? "Outside band" : "In band")}`));
+        pairedPeriod.add(new Option(`${q.period} · ${cues.join(" + ") || (result.review ? "Outside band" : "In band")}`));
       }
-      pairedPeriod!.selectedIndex = first >= 0 ? first : Math.max(0, entries.findIndex(e => e.result.review));
+      pairedPeriod.selectedIndex = first >= 0 ? first : Math.max(0, entries.findIndex(e => e.result.review));
       hashes.textContent = `SHA-256 · Balance CSV ${data.balanceHash}\nReported CSV ${data.reportedHash}\ngold_matched.toml ${data.hash}`;
       download.href = "data:text/plain;charset=utf-8," + encodeURIComponent(data.text);
       comparison = data;
@@ -194,14 +194,18 @@ if (csvFiles && pairedPeriod) {
     showPeriod();
   });
   clear.addEventListener("click", () => reset(false));
+  const sample = (name: string) => new Blob([embedded(`a[download="${name}.csv"]`)]);
   document.getElementById("pair-sample")!.addEventListener("click", () =>
-    load(["balance", "reported"].map(k => new Blob([embedded(`a[download="${k}.csv"]`)])), true));
-  csvFiles.addEventListener("change", () => {
+    load([sample("balance"), sample("reported")], "Sample CSVs"));
+  document.getElementById("pair-revised")!.addEventListener("click", () =>
+    load([sample("balance"), sample("revised")], "Sample with G5 at 100%"));
+  csvFiles?.addEventListener("change", () => {
     const files = [...(csvFiles.files ?? [])];
     csvFiles.value = "";
-    void load(files, false);
+    void load(files, "Selected CSVs");
   });
 }
+setupComparison();
 
 // History traversal can restore form values after the module and pageshow run.
 function refresh() {

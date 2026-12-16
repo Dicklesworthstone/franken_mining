@@ -181,23 +181,27 @@ export function goldExample(read = (name: string) => readFileSync(resolve(root, 
   return { text, rows: quarter, lines, sheetHash, registryHash };
 }
 
-function exportExercise(rows: GoldQuarter[]) {
+function exportExercise(rows: GoldQuarter[], offline: boolean) {
   const { balance, reported } = goldTemplates(rows);
+  const revised = goldTemplates(rows.map(q => q.period === "2025Q1" ? { ...q, pack_f2_ratio: "1" } : q));
   return `<div class="screen" id="gold-import" hidden data-interactive>
     <h3>Do the two spreadsheets agree?</h3>
-    <p>One file starts with the newest quarter. The other starts with the oldest. Match them by quarter to find the reporting error.</p>
+    <p>The files list quarters in opposite orders. Compare them, then change one reported figure. Which differences still need investigation?</p>
     <div class="actions">
       <button class="btn go" type="button" id="pair-sample">Compare sample files</button>
+      <button class="btn" type="button" id="pair-revised">Try sample G5 at 100%</button>
       <button type="button" class="btn" id="pair-clear" hidden>Return to original example</button>
     </div>
-    <details><summary>Edit and recheck the two CSV files</summary>
+    <details><summary>${offline ? "Edit and recheck the two CSV files" : "Inspect the sample files or repeat offline"}</summary>
       <div class="actions">
         <a download="balance.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(balance)}">Balance CSV ↓</a>
         <a download="reported.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(reported)}">Reported ratios CSV ↓</a>
+        <a download="revised.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(revised.reported)}">Reported with G5 at 100% ↓</a>
       </div>
-      <p>Try changing G5 in the reported file from 0.98 to 1. Select both files together. Which quarters still need review?</p>
+      ${offline ? `<p>Try changing G5 in the reported file from 0.98 to 1. Select both files together. Which quarters still need review?</p>
       <p>Use invented data only. Keep the headers and Example Ridge identifiers. Use 1–40 consecutive quarters, whole kg and decimal ratios (1 = 100%). Only submitted periods are checked. Each UTF-8 CSV must fit within 64 KiB.</p>
-      <label>Compare two local CSVs<input type="file" id="pair-files" multiple accept=".csv" autocomplete="off"></label>
+      <label>Compare two local CSVs<input type="file" id="pair-files" multiple accept=".csv" autocomplete="off"></label>`
+      : `<p>Only the built-in examples run here. To change other measurements, <a href="/mine-review.html" download="FrankenMining-review.html">save the offline review</a> and open it locally. Use invented data only.</p>`}
     </details>
   </div>
   <p role="status" id="pair-status" hidden></p>
@@ -228,7 +232,7 @@ function goldReview(offline: boolean) {
     <p class="micro">Example Ridge · Synthetic gold reconciliation</p>
     <h2 class="screen">Would you sign off on <em class="g">100%?</em></h2>
     <h2 class="print">Quarterly gold reconciliation</h2>
-    ${offline ? exportExercise(rows) : `<p class="screen note"><a href="/mine-review.html" download="FrankenMining-review.html">Compare two synthetic CSVs offline ↓</a> · Open the downloaded review and choose “Compare sample files” to trace a discrepancy to its spreadsheet cell.</p>`}
+    ${exportExercise(rows, offline)}
     <div id="gold-original">
     <p>Across the original eight quarters, <b>${comparisons.filter(f => f.matches).length} of ${comparisons.length}</b> reported ratios reproduce.
       <b>${results.filter(r => r.review).length} quarters</b> need review, including <b>${results.filter(r => r.masked).length}</b> where opposing deviations cancel out.</p>

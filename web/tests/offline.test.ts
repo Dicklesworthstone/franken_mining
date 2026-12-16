@@ -65,6 +65,12 @@ test("offline export handoff follows the disputed cell through a correction and 
     expect(await page.locator("#pair-action").innerText()).toContain("Check G5 in the reported file. F2 reads 98% against a calculated 100%.");
     expect(await page.locator("#gold").evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
     const sample = await download("gold_matched.toml");
+    await page.getByRole("button", { name: "Try sample G5 at 100%" }).click();
+    await status.filter({ hasText: "24/24" }).waitFor();
+    const revised = await download("revised.csv");
+    expect(revised.toString()).toBe(report.toString().replace("0.98", "1"));
+    const correctedWorksheet = await download("gold_matched.toml");
+    expect(correctedWorksheet.toString()).toContain(digest(revised));
     const csv = (buffer: Buffer) => ({ buffer, name: "export.csv", mimeType: "text/csv" });
     await picker.setInputFiles([csv(report), csv(balance)]);
     await page.locator("#pair-status").filter({ hasText: "Selected CSVs" }).waitFor();
@@ -86,6 +92,7 @@ test("offline export handoff follows the disputed cell through a correction and 
     await picker.setInputFiles([csv(balance), csv(corrected)]);
     await status.filter({ hasText: "24/24" }).waitFor();
     expect(await status.innerText()).toContain("3 of 8 quarters flagged");
+    expect(await download("gold_matched.toml")).toEqual(correctedWorksheet);
     expect(await current.innerText()).toContain("−180 kg");
     for (const period of ["2025Q2", "2025Q3", "2024Q1"]) {
       await page.getByRole("button", { name: "Next exception" }).click();

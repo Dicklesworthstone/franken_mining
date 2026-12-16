@@ -29,12 +29,13 @@ can assess forecasts against later outcomes. Each example below runs on checked-
 
 ### Can you find the wrong cell in two quarterly spreadsheets?
 
-**DESIGN.** Open the downloaded mine review in a browser and choose **Compare two spreadsheets**,
-then **Compare sample files**. The two synthetic CSVs list the same quarters in opposite orders.
+**DESIGN.** In the mine review choose **Compare sample files**, then **Try sample G5 at 100%**.
+The two synthetic CSVs list the same quarters in opposite orders.
 The review matches the declared project, stream, ownership basis, profile and quarter before
 comparing ratios. The reported file's G5 says 98% for 2025Q1. The balance gives 100%.
 
-**FACT (synthetic example).** Expand **Edit and recheck the two CSV files**. Save both files,
+**FACT (synthetic example).** In the offline copy expand **Edit and recheck the two CSV files**.
+Save the balance and original reported CSVs,
 change only G5 in the reported file from `0.98` to `1` and select both together. Agreement rises
 from 23/24 to 24/24. **Next exception** still takes you through three flagged quarters. The first
 quarter's 180 kg discrepancy survives the reporting correction.
