@@ -335,7 +335,7 @@ fn issued_copies_are_recallable_and_withdrawal_blocks_reuse_without_destroying_e
     );
     assert_ne!(one[0].input_manifest_root, Digest32::default());
     assert_ne!(one[0].anchor.state_root, Digest32::default());
-    let report = fmine_public::run_synthetic_assurance(&[]).unwrap();
+    let report = fmine_public::synthetic::demo_assurance().unwrap();
     let mut claims: Vec<_> = report
         .public_claims
         .cells

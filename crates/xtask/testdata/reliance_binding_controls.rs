@@ -21,7 +21,7 @@ fn synthetic_and_registered_bindings_keep_the_existing_envelope_and_sorted_claim
     for issuer in [None, Some("synthetic")] {
         let p = prepare(&root, issuer, None).expect("prepared");
         let mut report = match issuer {
-            None => fmine_public::run_synthetic_assurance(&[]).expect("synthetic"),
+            None => fmine_public::synthetic::demo_assurance().expect("synthetic"),
             Some(i) => {
                 let profile = fmine_public::load_issuer_profile(&root, i).expect("profile");
                 fmine_public::run_public_assurance(&profile, &root).expect("registered")
