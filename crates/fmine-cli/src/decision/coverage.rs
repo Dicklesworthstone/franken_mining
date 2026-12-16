@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use fmine_claim::UuTerm;
 use fmine_claim::origin::{OriginId, OriginRelation, RelationStatus};
 use fmine_core::anchor::SourceAnchor;
+use fmine_decide::bounds::coverage::BandTestPlan;
 use fmine_decide::bounds::{self, Interval, TestworkSample, TestworkSet, UntestedRecoveryBound};
 use fmine_evidence::{EvidenceClass, Refusal, RefusalCode};
 use fmine_plant::cards::coverage::DomainId;
@@ -22,7 +23,14 @@ pub(crate) const USAGE: &str =
     "decide coverage-bounds --coverage <smu-worksheet.toml> --input <policy.toml>";
 const SCHEMA: &str = "fmine.coverage-bounds.v1";
 const NO_CLAIM: &str = "Conditional exact recovery bounds for one declared domain, element and route. The policy assumes that the hull of the declared tested intervals applies to the covered bands and that recovery is additive on contained metal. Coverage gives neither recovery measurements of those bands nor evidence of representative sampling, calibrated probabilities, disclosure eligibility or operating authority.";
-pub(crate) const ROBOT_DOCS_JSON: &str = r#"{"command":"decide coverage-bounds --coverage <smu-worksheet.toml> --input <policy.toml>","schema":"fmine.coverage-bounds.v1","coverage":"Same finite SMU worksheet admitted by plant coverage. The policy must name its population ID, revision, domain, route and element.","header":["schema","model_key","question","coverage_id","coverage_revision","domain","route","metal","transfer_basis","additivity_basis","untested_bound_basis","untested_lower","untested_upper","threshold"],"testwork":["origin_id","lower","upper","available_ns"],"correction":["origin_id","lower","upper","available_ns","supersedes","vintage_rank","reviewer_role"],"uu":["id","description","trigger","downside_usd_m"],"rule":"Recovery fractions and the threshold are quoted exact decimals or n/d. Dates are signed integer UTC Unix nanoseconds. Each used origin must have a declared interval available by the coverage cut. Copies share one origin and cannot tighten its hull. Out-of-range origins supply no tested recovery.","correction_rule":"Each [[correction]] has a unique new ID and supersedes a covered [[testwork]] origin or a correction of that origin. Rows may appear in any order. Positive ranks must increase along a chain, with availability at or after each target and no later than the cut. Take the hull of all highest-ranked corrections per original. A declared reviewer role grants no authority.","output":"Contains both source worksheets and digests, covered and uncovered bands, and the existing exact recovery card with stable/unstable verdict and decisive test condition. Weights come from contained metal with no manual override.","example":"tests/decisions/geomet_coverage_bounds.toml"}"#;
+pub(crate) const ROBOT_DOCS_JSON: &str = concat!(
+    r#"{"command":"decide coverage-bounds --coverage <smu-worksheet.toml> --input <policy.toml>","schema":"fmine.coverage-bounds.v1","coverage":"Same finite SMU worksheet admitted by plant coverage. The policy must name its population ID, revision, domain, route and element.","#,
+    r#""header":["schema","model_key","question","coverage_id","coverage_revision","domain","route","metal","transfer_basis","additivity_basis","untested_bound_basis","untested_lower","untested_upper","threshold"],"testwork":["origin_id","lower","upper","available_ns"],"correction":["origin_id","lower","upper","available_ns","supersedes","vintage_rank","reviewer_role"],"uu":["id","description","trigger","downside_usd_m"],"#,
+    r#""rule":"Recovery fractions and the threshold are quoted exact decimals or n/d. Dates are signed integer UTC Unix nanoseconds. Each used origin must have a declared interval available by the coverage cut. Copies share one origin and cannot tighten its hull. Out-of-range origins supply no tested recovery.","#,
+    r#""correction_rule":"Each [[correction]] has a unique new ID and supersedes a covered [[testwork]] origin or a correction of that origin. Rows may appear in any order. Positive ranks must increase along a chain, with availability at or after each target and no later than the cut. Take the hull of all highest-ranked corrections per original. A declared reviewer role grants no authority.","#,
+    r#""band_tests":"Optional [[band_tests]] with quoted basis for applying the untested range to every uncovered band and transferring a test interval to its entire band. Conditions use contained metal and keep the remaining bands uncertain. No tests are executed.","#,
+    r#""output":"Contains both source worksheets and digests, covered and uncovered bands, and the existing exact recovery card with stable/unstable verdict and decisive test condition. Weights come from contained metal with no manual override.","example":"tests/decisions/geomet_coverage_bounds.toml"}"#,
+);
 
 pub(crate) fn parse(words: &[String]) -> Result<(PathBuf, PathBuf), String> {
     let [verb, mode, first_flag, first_path, second_flag, second_path] = words else {
@@ -78,7 +86,7 @@ fn load_card(
     coverage: &coverage::Worksheet,
     policy: &str,
     source: &SourceAnchor,
-) -> Result<(bounds::TwoStrata, bounds::BoundCard), Refusal> {
+) -> Result<(bounds::TwoStrata, bounds::BoundCard, Option<BandTestPlan>), Refusal> {
     let doc = parse_subset(policy)
         .map_err(|error| bad(RefusalCode::InputMissingOrUnreadable506, error.to_string()))?;
     let header = &doc.top;
@@ -136,9 +144,19 @@ fn load_card(
     let mut corrections = BTreeSet::new();
     let mut samples = Vec::new();
     let mut unknown = None;
+    let mut band_basis = None;
     for row in &doc.rows {
         let f = &row.fields;
         match row.table.as_str() {
+            "band_tests" => {
+                fields(f, &["basis"], row.line)?;
+                if band_basis.replace(text(f, "basis")?).is_some() {
+                    return Err(bad(
+                        RefusalCode::BasisMismatch105,
+                        "duplicate band_tests policy",
+                    ));
+                }
+            }
             "testwork" | "correction" => {
                 let origin = text(f, "origin_id")?;
                 let available_at_ns = integer(f, "available_ns")?;
@@ -296,17 +314,19 @@ fn load_card(
         text(header, "additivity_basis")?,
         text(header, "transfer_basis")?,
     );
-    let card = strata.evaluate_card(
-        text(header, "model_key")?,
-        text(header, "question")?,
-        &coverage.route,
-        &coverage.element,
-        additivity,
-        fraction(header, "threshold")?,
-        coverage.claim.confidentiality().clone(),
-        unknown,
-    )?;
-    Ok((strata, card))
+    let spec = bounds::DomainDecisionSpec {
+        domain_id,
+        model_key: text(header, "model_key")?.into(),
+        question: text(header, "question")?.into(),
+        route: coverage.route.clone(),
+        metal: coverage.element.clone(),
+        additivity_basis: additivity,
+        threshold: fraction(header, "threshold")?,
+        confidentiality: coverage.claim.confidentiality().clone(),
+        uu_term: unknown,
+    };
+    let (card, tests) = strata.evaluate_policy(&spec, band_basis)?;
+    Ok((strata, card, tests))
 }
 
 fn run(coverage: &Path, input: &Path, root: &Path) -> Result<Envelope, Refusal> {
@@ -316,10 +336,13 @@ fn run(coverage: &Path, input: &Path, root: &Path) -> Result<Envelope, Refusal> 
         "coverage decision policy",
         "complete declared coverage decision policy",
     )?;
-    let (strata, card) = load_card(&coverage, &policy, &source)?;
+    let (strata, card, tests) = load_card(&coverage, &policy, &source)?;
+    let extra = tests.as_ref().map_or_else(String::new, |plan| {
+        format!(",\"band_tests\":{}", plan.to_json())
+    });
     let bands = |ids: &[String]| ids.iter().map(|id| js(id)).collect::<Vec<_>>().join(",");
     let payload = format!(
-        "{{\"schema\":\"fmine.coverage-bounds-result.v1\",\"coverage\":{},\"policy_source\":{},\"submitted_policy\":{},\"tested_bands\":[{}],\"untested_bands\":[{}],\"canonical_test_origins\":{},\"card\":{}}}",
+        "{{\"schema\":\"fmine.coverage-bounds-result.v1\",\"coverage\":{},\"policy_source\":{},\"submitted_policy\":{},\"tested_bands\":[{}],\"untested_bands\":[{}],\"canonical_test_origins\":{},\"card\":{}{extra}}}",
         coverage.to_json(),
         worksheet_input::source_json(&source, policy.len()),
         js(&policy),
@@ -331,8 +354,11 @@ fn run(coverage: &Path, input: &Path, root: &Path) -> Result<Envelope, Refusal> 
     let mut envelope = Envelope::ok(VERB, payload, actions());
     envelope.no_claim = Some(NO_CLAIM);
     envelope.rendered_markdown = Some(format!(
-        "{}\n\nCoverage worksheet SHA-256 `{}`. Decision policy SHA-256 `{}`.\n",
+        "{}{}\n\nCoverage worksheet SHA-256 `{}`. Decision policy SHA-256 `{}`.\n",
         card.to_markdown(),
+        tests
+            .as_ref()
+            .map_or_else(String::new, BandTestPlan::to_markdown),
         fmine_core::Digest32(coverage.source.artifact_sha256),
         fmine_core::Digest32(source.artifact_sha256),
     ));

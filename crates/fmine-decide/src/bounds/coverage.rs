@@ -69,6 +69,7 @@ pub struct TwoStrata {
     pub domain_id: DomainId,
     pub bands_tested: Vec<String>,
     pub bands_untested: Vec<String>,
+    untested_band_metal: Vec<(String, Interval)>,
     pub tested_contained_metal_grams: Interval,
     pub untested_contained_metal_grams: Interval,
     /// Contained-metal share of `U` (NEVER a dry-tonne share).
@@ -100,6 +101,60 @@ pub struct DomainDecisionSpec {
     pub threshold: Rat,
     pub confidentiality: Confidentiality,
     pub uu_term: UuTerm,
+}
+
+/// Conditional testwork choices. Only the source-bound evaluation can construct a plan.
+#[derive(Debug, Clone, PartialEq)]
+pub struct BandTestPlan(pub(super) Claim<BandTests>);
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct BandTests {
+    pub basis: String,
+    pub coverage_digest: String,
+    pub card_digest: String,
+    pub singles: Vec<BandChoice>,
+}
+
+#[derive(Debug, Clone, PartialEq)]
+pub(super) struct BandChoice {
+    pub ids: Vec<String>,
+    pub grams: Rat,
+    pub share: Rat,
+    pub proceed: TestCondition,
+    pub stop: TestCondition,
+}
+
+// DESIGN. Apply the original decisive condition a second time, inside U.
+// Unselected metal retains the entire declared range. The tested group
+// must establish a bound on its metal-weighted recovery, not one assay.
+fn band_choice(
+    card: &BoundCard,
+    ids: Vec<String>,
+    grams: Rat,
+    total: Rat,
+) -> CoverageResult<BandChoice> {
+    let share = exact(grams.checked_div(total))?;
+    let weight = Interval {
+        lower: share,
+        upper: share,
+    };
+    let range = card.inputs().value.untested_recovery;
+    let solve = |condition: &TestCondition| match condition {
+        TestCondition::RecoveryLowerAtLeast(bound) => {
+            super::condition(weight, range.lower, range, *bound, true)
+        }
+        TestCondition::RecoveryUpperBelow(bound) => {
+            super::condition(weight, range.upper, range, *bound, false)
+        }
+        other => Ok(other.clone()),
+    };
+    Ok(BandChoice {
+        ids,
+        grams,
+        share,
+        proceed: solve(&card.summary().proceed_condition)?,
+        stop: solve(&card.summary().stop_condition)?,
+    })
 }
 
 /// Outcome of evaluating one domain in a multi-domain coverage batch.
@@ -211,6 +266,82 @@ impl TwoStrata {
         )?;
         evaluate(&claim)
     }
+
+    /// DESIGN (bd-zpu6.7). An aggregate bound alone does not constrain every band.
+    /// Require a separate transfer assumption before inverting it for test design.
+    pub fn evaluate_policy(
+        &self,
+        spec: &DomainDecisionSpec,
+        band_basis: Option<&str>,
+    ) -> CoverageResult<(BoundCard, Option<BandTestPlan>)> {
+        if spec.domain_id != self.domain_id {
+            return Err(bad(
+                RefusalCode::BasisMismatch105,
+                "decision domain differs from coverage",
+            ));
+        }
+        let card = self.evaluate_card(
+            &spec.model_key,
+            &spec.question,
+            &spec.route,
+            &spec.metal,
+            &spec.additivity_basis,
+            spec.threshold,
+            spec.confidentiality.clone(),
+            spec.uu_term.clone(),
+        )?;
+        let Some(basis) = band_basis else {
+            return Ok((card, None));
+        };
+        if basis.trim().is_empty() || basis.trim() != basis || basis.chars().any(char::is_control) {
+            return Err(bad(
+                RefusalCode::BasisMismatch105,
+                "missing band transfer basis",
+            ));
+        }
+        let total = self.untested_contained_metal_grams;
+        if total.lower != total.upper {
+            return Err(bad(
+                RefusalCode::NotObservable202,
+                "band test design requires point contained-metal masses for untested bands",
+            ));
+        }
+        let mut singles = Vec::new();
+        for (id, mass) in &self.untested_band_metal {
+            if mass.upper != ZERO {
+                singles.push(band_choice(
+                    &card,
+                    vec![id.clone()],
+                    mass.upper,
+                    total.upper,
+                )?);
+            }
+        }
+        let tests = BandTests {
+            basis: basis.into(),
+            coverage_digest: self.coverage_digest.clone(),
+            card_digest: card.digest().into(),
+            singles,
+        };
+        let digest = fmine_core::hash::sha256(tests.json().as_bytes());
+        let parent = card.claim();
+        let plan = BandTestPlan(Claim::new(
+            "decision.untested-ore.band-tests/1",
+            tests,
+            &format!("band-tests/v1:{digest}"),
+            Representation::Deterministic,
+            SpatialSupport::PeriodAggregate,
+            AdditivityClass::NonAdditive,
+            parent.evidence.meet(EvidenceClass::Assumed),
+            parent.epistemic,
+            KnowledgeState::Estimated,
+            parent.confidentiality().clone(),
+            parent.uu_terms.clone(),
+            vec![parent.claim_id],
+            parent.anchors.clone(),
+        ));
+        Ok((card, Some(plan)))
+    }
 }
 
 /// Map a domain's [`CoverageReport`] (`BD-300`) and [`TestworkSet`] (`BD-352`) onto S1's
@@ -265,7 +396,7 @@ pub fn strata_from_coverage(
         ));
     }
 
-    let (bands_tested, bands_untested, tested_metal, untested_metal, referenced_sample_ids) =
+    let (bands_tested, untested_band_metal, tested_metal, untested_metal, referenced_sample_ids) =
         partition_bands_and_metal(domain_cov)?;
 
     let untested_metal_fraction = positive_metal_share(tested_metal, untested_metal)?;
@@ -330,7 +461,11 @@ pub fn strata_from_coverage(
     Ok(TwoStrata {
         domain_id: domain.clone(),
         bands_tested,
-        bands_untested,
+        bands_untested: untested_band_metal
+            .iter()
+            .map(|(id, _)| id.clone())
+            .collect(),
+        untested_band_metal,
         tested_contained_metal_grams: tested_metal,
         untested_contained_metal_grams: untested_metal,
         untested_metal_fraction,
@@ -369,16 +504,7 @@ pub fn evaluate_coverage_batch(
             continue;
         };
         match strata_from_coverage(report, &spec.domain_id, testwork).and_then(|strata| {
-            let card = strata.evaluate_card(
-                &spec.model_key,
-                &spec.question,
-                &spec.route,
-                &spec.metal,
-                &spec.additivity_basis,
-                spec.threshold,
-                spec.confidentiality.clone(),
-                spec.uu_term.clone(),
-            )?;
+            let (card, _) = strata.evaluate_policy(spec, None)?;
             Ok((strata, card))
         }) {
             Ok((strata, card)) => outcomes.push(DomainBoundOutcome::Evaluated {
@@ -502,7 +628,7 @@ fn add_interval(a: Interval, b: Interval) -> CoverageResult<Interval> {
 
 type PartitionedBands = (
     Vec<String>,
-    Vec<String>,
+    Vec<(String, Interval)>,
     Interval,
     Interval,
     BTreeSet<String>,
@@ -530,7 +656,7 @@ fn partition_bands_and_metal(domain_cov: &DomainCoverage) -> CoverageResult<Part
                 referenced_samples.insert(sid.clone());
             }
         } else {
-            bands_untested.push(band.band_id.clone());
+            bands_untested.push((band.band_id.clone(), metal));
             untested_metal = add_interval(untested_metal, metal)?;
         }
     }

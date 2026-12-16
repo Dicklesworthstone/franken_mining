@@ -1009,6 +1009,12 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
   tested and untested metal shares, preserves the transfer and additive recovery assumptions, and
   retains both worksheets and the existing recovery card. Tested recovery for unknown or unavailable
   origins cannot enter the card. The command is conditional decision support on declared inputs.
+  DESIGN (bd-zpu6.7). One optional `[[band_tests]]` row with a nonblank quoted `basis` asks which
+  individual uncovered bands could resolve the choice. The basis must justify applying the untested
+  recovery range separately to each band and treating a future test interval as representative of
+  its band. The user supplies this assumption. Without the row the command gives only aggregate
+  conditions. With it the `band_tests` Claim retains the original decision as parent. The hypothetical
+  tests change neither coverage nor the original verdict. See `xtask/tests/coverage_bounds.rs`.
   An optional `[[correction]]` uses the testwork interval and date fields with a unique new
   `origin_id`, a `supersedes` pointing to a covered physical testwork origin or a correction of
   that origin, a positive integer `vintage_rank` and a declared `reviewer_role`. Each step must

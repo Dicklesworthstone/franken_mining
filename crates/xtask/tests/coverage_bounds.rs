@@ -73,6 +73,128 @@ fn card_result(value: &Json) -> &Json {
     get(value, &["card", "result", "value"])
 }
 
+const BAND_TESTS: &str = r#"
+[[band_tests]]
+basis = "Synthetic bounds hold per band. Each proposed composite bounds its entire band."
+"#;
+
+fn two_uncovered() -> String {
+    // Equal 20 t bands but 20 g and 60 g in the uncovered portion.
+    COVERAGE.replace("smu-d\"\nprimary = \"1\"", "smu-d\"\nprimary = \"2\"")
+}
+
+fn singles(value: &Json) -> &[Json] {
+    get(value, &["band_tests", "value", "single_bands"])
+        .as_array()
+        .expect("individual bands")
+}
+
+#[test]
+fn one_high_grade_band_can_decide_either_way_while_equal_tonnage_cannot() {
+    let coverage = two_uncovered();
+    let policy = POLICY.replace("0.85", "0.8");
+    let plain = report(&execute(&coverage, &policy));
+    assert!(plain.get("band_tests").is_none());
+    let env = execute(&coverage, &format!("{policy}{BAND_TESTS}"));
+    let result = report(&env);
+    assert_eq!(card_result(&result), card_result(&plain));
+    let claim = get(&result, &["band_tests"]);
+    let parent = get(&result, &["card", "result"]);
+    assert_eq!(
+        get(claim, &["parents"]).as_array().expect("lineage"),
+        std::slice::from_ref(get(parent, &["id"]))
+    );
+    for field in ["anchors", "uu_terms", "confidentiality", "evidence"] {
+        assert_eq!(get(claim, &[field]), get(parent, &[field]));
+    }
+    assert_eq!(
+        get(claim, &["value", "card_digest"]),
+        get(&result, &["card", "digest"])
+    );
+    let rows = singles(&result);
+    assert_eq!(rows.len(), 2);
+    let by_mass = |grams| {
+        rows.iter()
+            .find(|row| get(row, &["contained_grams"]).as_str() == Some(grams))
+            .expect("band mass")
+    };
+    let small = by_mass("20/1");
+    for side in ["proceed_condition", "stop_condition"] {
+        assert_eq!(get(small, &[side, "kind"]).as_str(), Some("impossible"));
+    }
+    // 112 g required. Tested metal contributes 54 g. The other band can
+    // yield 8..18 g, so the 60 g band needs at least 50 g or strictly under 40 g.
+    let large = by_mass("60/1");
+    assert_eq!(
+        get(large, &["share_of_untested_metal"]).as_str(),
+        Some("3/4")
+    );
+    for (key, comparison, value) in [
+        ("proceed_condition", ">=", "5/6"),
+        ("stop_condition", "<", "2/3"),
+    ] {
+        assert_eq!(get(large, &[key, "comparison"]).as_str(), Some(comparison));
+        assert_eq!(get(large, &[key, "value"]).as_str(), Some(value));
+    }
+    let md = env.rendered_markdown.expect("testwork report");
+    assert!(
+        md.contains("P80-P100 | 60/1 | 3/4 | lower ≥ 5/6 | upper < 2/3"),
+        "{md}"
+    );
+}
+
+#[test]
+fn band_tests_respect_corrections_zero_metal_and_existing_refusals() {
+    let policy = format!("{POLICY}{BAND_TESTS}");
+    let original = report(&execute(COVERAGE, &policy));
+    for side in ["proceed_condition", "stop_condition"] {
+        assert_eq!(
+            get(&singles(&original)[0], &[side]),
+            get(card_result(&original), &[side])
+        );
+    }
+    let zero = COVERAGE.replace("grade_g_per_t = \"3\"", "grade_g_per_t = \"0\"");
+    assert!(singles(&report(&execute(&zero, &policy))).is_empty());
+    let correction = r#"
+[[correction]]
+origin_id = "revision"
+supersedes = "core-01"
+vintage_rank = 1
+reviewer_role = "metallurgist"
+lower = "0.5"
+upper = "0.5"
+available_ns = 200
+"#;
+    let corrected = report(&execute(COVERAGE, &format!("{policy}{correction}")));
+    assert_ne!(
+        get(&original, &["band_tests", "id"]),
+        get(&corrected, &["band_tests", "id"])
+    );
+    assert_eq!(
+        get(&singles(&corrected)[0], &["stop_condition", "kind"]).as_str(),
+        Some("already_stable")
+    );
+    let interaction = format!("{COVERAGE}\n[[interaction]]\nkind = \"blend\"\n");
+    for (source, input, code) in [
+        (interaction.as_str(), policy.clone(), "FMINE-REF-103"),
+        (COVERAGE, format!("{policy}{BAND_TESTS}"), "FMINE-REF-105"),
+        (
+            COVERAGE,
+            format!("{POLICY}\n[[band_tests]]\nbasis = \" \"\n"),
+            "FMINE-REF-107",
+        ),
+        (
+            COVERAGE,
+            format!("{policy}{}", correction.replace("= 200", "= 201")),
+            "FMINE-REF-502",
+        ),
+    ] {
+        let env = execute(source, &input);
+        assert_eq!(env.refusal.expect("invalid scenario").code, code);
+        assert!(!env.payload_json.contains("single_bands"));
+    }
+}
+
 #[test]
 fn coverage_reproduces_the_tonne_trap_and_retains_both_sources() {
     let envelope = execute(COVERAGE, POLICY);

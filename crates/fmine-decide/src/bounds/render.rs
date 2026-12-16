@@ -3,6 +3,7 @@
 
 use std::fmt::Write as _;
 
+use super::coverage::{BandChoice, BandTestPlan, BandTests};
 use super::parcels::{FeedCase, PartialHoldback};
 use crate::card::render::{claim_json, js, rq, short_decimal};
 
@@ -167,6 +168,85 @@ fn condition(value: &TestCondition) -> String {
         TestCondition::Impossible { reason } => {
             format!("{{\"kind\":\"impossible\",\"reason\":{}}}", js(reason))
         }
+    }
+}
+
+impl BandChoice {
+    fn json(&self) -> String {
+        let ids = self
+            .ids
+            .iter()
+            .map(|id| js(id))
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            r#"{{"bands":[{ids}],"contained_grams":{},"share_of_untested_metal":{},"proceed_condition":{},"stop_condition":{}}}"#,
+            rq(self.grams),
+            rq(self.share),
+            condition(&self.proceed),
+            condition(&self.stop)
+        )
+    }
+
+    fn row(&self, out: &mut String) {
+        let requirement = |condition: &TestCondition| match condition {
+            TestCondition::RecoveryLowerAtLeast(x) => format!("lower ≥ {}", ratio(*x)),
+            TestCondition::RecoveryUpperBelow(x) => format!("upper < {}", ratio(*x)),
+            TestCondition::AlreadyStable => "Already stable".into(),
+            TestCondition::Impossible { .. } => "Impossible in range".into(),
+        };
+        let _ = writeln!(
+            out,
+            "| {} | {} | {} | {} | {} |",
+            md(&self.ids.join(", ")),
+            ratio(self.grams),
+            ratio(self.share),
+            requirement(&self.proceed),
+            requirement(&self.stop)
+        );
+    }
+}
+
+impl BandTests {
+    pub(super) fn json(&self) -> String {
+        let rows = self
+            .singles
+            .iter()
+            .map(BandChoice::json)
+            .collect::<Vec<_>>()
+            .join(",");
+        format!(
+            r#"{{"basis":{},"coverage_digest":{},"card_digest":{},"single_bands":[{rows}]}}"#,
+            js(&self.basis),
+            js(&self.coverage_digest),
+            js(&self.card_digest)
+        )
+    }
+}
+
+impl BandTestPlan {
+    #[must_use]
+    pub fn to_json(&self) -> String {
+        claim_json(&self.0, &self.0.value.json())
+    }
+
+    #[must_use]
+    pub fn to_markdown(&self) -> String {
+        let tests = &self.0.value;
+        let mut out = format!(
+            "\n## Which untested bands could settle the decision?\n\nAssumption for individual bands — {}\n\n",
+            md(&tests.basis)
+        );
+        if tests.singles.is_empty() {
+            out.push_str("No uncovered band contains metal. There is no band test to propose.\n");
+            return out;
+        }
+        out.push_str("Each row asks what a representative test must establish for the indicated metal. The declared untested range applies separately to each band. All other bands retain their full uncertainty. Shares refer to untested metal only. Equality with the target meets it.\n\n");
+        out.push_str("| Band | Contained grams | Share | To meet target | To miss target |\n|---|---:|---:|---|---|\n");
+        for choice in &tests.singles {
+            choice.row(&mut out);
+        }
+        out
     }
 }
 

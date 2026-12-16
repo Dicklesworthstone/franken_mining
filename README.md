@@ -108,6 +108,33 @@ audit choice and review target against the sealed records. A changed report cann
 result. A draft stays a draft. Reproducing the calculation establishes neither who reviewed
 it nor whether the site's measurements were accurate.
 
+### Which untested ore could change a recovery decision?
+
+**FACT (synthetic example).** In the [five-block example](tests/plant/geomet_coverage.toml),
+the untested material is 20% of dry tonnes but contains 60 of 140 grams of gold. The
+[decision policy](tests/decisions/geomet_coverage_bounds.toml) asks whether recovery reaches 85%.
+The tested material contributes 72 grams. Meeting the target takes 119 grams, leaving
+47 grams to recover from the untested 60.
+
+```sh
+fmine decide coverage-bounds --coverage tests/plant/geomet_coverage.toml \
+  --input tests/decisions/geomet_coverage_bounds.toml --format markdown
+```
+
+**DESIGN.** To see which percentile bands to investigate, append the following table to
+a copy of the policy and use the copy as `--input`. A metallurgist would need to justify
+both assumptions for a real plant.
+
+```toml
+[[band_tests]]
+basis = "In this example the stated range holds in each band and a composite bounds its entire band."
+```
+
+**INFERENCE.** For the single uncovered band, a lower bound of at least 47/60 settles
+the decision in favor of meeting the target. An upper bound strictly below 47/60 establishes
+a miss. An interval spanning the cutoff leaves the decision open. These are conditions
+on future evidence. No laboratory result or spending approval is implied.
+
 ### Can the plant reproduce recovery from the lab records available at close?
 
 **FACT (synthetic example).** A controller and a metallurgist can compare three monthly statements

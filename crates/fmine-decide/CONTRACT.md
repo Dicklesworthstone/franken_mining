@@ -481,6 +481,15 @@ interactions refuse (`FMINE-REF-103`), and coverage reports older than testwork 
 bound card. `CoverageBoundsBatch::to_ndjson_events` emits `geomet_bound` per domain and a final
 `geomet_bound_summary`. The real metallurgical commitment/testwork choice (COD-28 kill check) remains open.
 
+DESIGN (bd-zpu6.7). `TwoStrata::evaluate_policy` optionally solves the aggregate test condition again
+within the untested stratum. The weight of a proposed band is its contained grams divided by all
+untested grams. Other uncovered metal stays at its admitted lower endpoint when checking whether
+the target can be met and its upper endpoint when checking whether it can be missed. Meeting the
+target includes equality. Missing it is strict. Band test design requires point masses for untested
+metal and a separate transfer assumption. The resulting Claim binds the coverage and decision digests,
+inherits the UU and sources, and remains conditional on the declared bounds. Zero-metal bands have
+no effect. This calculation supplies no likelihood, representativeness finding or authorization.
+
 DESIGN (`BD-353`, `bd-dvp6`, plan §3 & §23.6, `BS-COD-02`, `E605–E608`): `bounds::scheme::{SchemeSpec,
 SchemeComponent, MetricRef, AdjustmentPolicy, MetricDirection, ThresholdOp, PayoutSchedule, StepTier,
 LinearKnot, AdmittedMetricBranch, SchemeEvalInput, ImagePiece, ImageSet, SchemeDisposition,
