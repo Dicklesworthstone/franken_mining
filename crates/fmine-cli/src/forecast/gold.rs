@@ -15,6 +15,7 @@ use fmine_calib::{
 use fmine_claim::forecast_journal::MAX_OPERATION_BYTES;
 use fmine_flow::ffactors::FFactorDefinition;
 use fmine_io::forecast::{decode_hex_field, encode_hex_field};
+use fmine_registry::toml_subset::TomlDoc;
 
 use super::{
     Digest32, ExactQty, ForecastPayload, OutcomeCitation, OutcomeKind, Qty, Refusal, RefusalCode,
@@ -29,10 +30,10 @@ use crate::{
 };
 
 pub(crate) const ROBOT_DOCS_JSON: &str = concat!(
-    r#"{"operation":"v20","scope":"F2_metal_au@v1 on one open_pit_standard stream, project_100_pct, UTC calendar quarters","#,
+    r#"{"operation":"v20","outcome_operation":"v21","scope":"F2_metal_au@v1 on one open_pit_standard stream, project_100_pct, UTC calendar quarters","#,
     r#""register":"forecast journal register --request with [[gold_forecast]] and quoted id, model_key, author_role, site, stream, quarter (YYYYQn), lo, hi and nominal","#,
     r#""freeze":"Before the first quarter use gold-pack-f2/v1, eligible_sources = gold-pack, monitor_support = <site> / <stream> / project_100_pct / F2_metal_au@v1 and the complete consecutive coverage monitor order","#,
-    r#""outcome":"forecast journal outcome --request with [[gold_outcome]] and quoted forecast, cohort, input, available_at, vintage. Add integer supersedes for a restatement. The writer retains the pack and computes mill feed / stock-adjusted delivery.","#,
+    r#""outcome":"forecast journal outcome --request with [[gold_outcome]] and quoted forecast, cohort, input, available_at, vintage. Add integer supersedes for a restatement. The writer retains the pack and binds the F2 Claim for mill feed / stock-adjusted delivery. Compare f2_claims.root with recon run on the same bytes.","#,
     r#""inspect":"gold_coverage groups consumed original observations by site-quarter and counts logged false alarms separately from pending investigations. Reviewer declarations are unverified.","#,
     r#""example_pack":"tests/recon/gold_pack.toml","limits":"Synthetic example. Supplied facts and availability are unverified. No backdating. Each retained operation must fit 64 KiB."}"#
 );
@@ -76,6 +77,8 @@ pub(super) struct Admission {
     closing: ExactQty,
     evidence: String,
     pub markdown: String,
+    pub claim: Option<fmine_claim::ClaimId>,
+    pub ratio: ExactQty,
 }
 
 impl Admission {
@@ -98,6 +101,7 @@ pub(super) fn prepare(
     root: &Path,
     path: &Path,
     ordinary: &'static str,
+    state: &Replay,
 ) -> Result<(String, &'static str), Refusal> {
     let request = live::read_request(&root.join(path))?;
     let doc = parse_subset(&request).map_err(|e| invalid(e.to_string()))?;
@@ -121,16 +125,34 @@ pub(super) fn prepare(
     };
     let (bytes, source) =
         worksheet_input::read_bytes(&root.join(input), table, (MAX_OPERATION_BYTES / 2) as u64)?;
-    let stored = format!(
+    let mut stored = format!(
         "{request}\nretained_sha256 = \"{}\"\nretained_hex = \"{}\"\n",
         Digest32(source.artifact_sha256),
         encode_hex_field(&bytes)
     );
+    if table == "gold_outcome" {
+        let id = target_id(state, &row)?;
+        let target = &state.gold_targets[&id];
+        let text = std::str::from_utf8(&bytes).map_err(|_| invalid("expected UTF-8 gold pack"))?;
+        let doc = parse_subset(text).map_err(|e| invalid(e.to_string()))?;
+        let selected = target.select(&doc, row.time("available_at")?)?;
+        let claims = selected.f2_claims(Digest32(source.artifact_sha256), target.registry)?;
+        let _ = writeln!(stored, "retained_f2_claim = \"{}\"", claims.ratio.claim_id);
+    }
     Ok((stored, table))
 }
 
-fn retained(row: &Row<'_>, fields: &[&str]) -> Result<(String, Digest32), Refusal> {
-    row.allowed(fields, &["retained_hex", "retained_sha256"])?;
+fn retained(
+    row: &Row<'_>,
+    fields: &[&str],
+    with_claim: bool,
+) -> Result<(String, Digest32), Refusal> {
+    let extra: &[&str] = if with_claim {
+        &["retained_hex", "retained_sha256", "retained_f2_claim"]
+    } else {
+        &["retained_hex", "retained_sha256"]
+    };
+    row.allowed(fields, extra)?;
     let text = decode_hex_field(row.string("retained_hex")?)
         .and_then(|b| String::from_utf8(b).ok())
         .ok_or_else(|| invalid("expected hex-encoded UTF-8 gold evidence"))?;
@@ -145,7 +167,7 @@ fn retained(row: &Row<'_>, fields: &[&str]) -> Result<(String, Digest32), Refusa
 }
 
 pub(super) fn register(state: &mut Replay, row: Row<'_>, upper: i64) -> Result<(), Refusal> {
-    let (text, registry) = retained(&row, REGISTER)?;
+    let (text, registry) = retained(&row, REGISTER, false)?;
     let quarter = Quarter::parse(row.string("quarter")?)
         .ok_or_else(|| invalid("expected YYYYQ1 through YYYYQ4"))?;
     let target = Target {
@@ -370,13 +392,7 @@ pub(super) fn validate_cohort(state: &mut Replay, name: &str, upper: i64) -> Res
     Ok(())
 }
 
-pub(super) fn observe(
-    state: &mut Replay,
-    row: Row<'_>,
-    lower: i64,
-    upper: i64,
-) -> Result<(), Refusal> {
-    let (text, hash) = retained(&row, OBSERVE)?;
+fn target_id(state: &Replay, row: &Row<'_>) -> Result<super::ObjectId, Refusal> {
     let id = state.forecast_id(row.string("forecast")?)?;
     let target = state
         .gold_targets
@@ -389,6 +405,51 @@ pub(super) fn observe(
     if target.cohort != Some(*cohort) {
         return Err(mismatch("gold forecast outside its frozen cohort"));
     }
+    Ok(id)
+}
+
+impl Target {
+    fn select<'a>(
+        &'a self,
+        doc: &'a TomlDoc,
+        available: i64,
+    ) -> Result<pack::CheckedQuarter<'a>, Refusal> {
+        let checked = pack::evaluate(doc, &self.definitions)?;
+        if checked.site != self.site
+            || checked.stream != self.stream
+            || checked.keys != pack::GOLD_KEYS
+        {
+            return Err(mismatch(
+                "worksheet site, stream or convention differs from frozen F2 support",
+            ));
+        }
+        let last = checked
+            .rows
+            .last()
+            .ok_or_else(|| absent("empty gold pack"))?;
+        if nanos(last.balance.quarter.end_utc())? > available {
+            return Err(live::late(
+                "gold pack includes a quarter still in progress at declared availability",
+            ));
+        }
+        checked
+            .rows
+            .into_iter()
+            .find(|r| r.balance.quarter == self.quarter)
+            .ok_or_else(|| mismatch("registered quarter absent from gold pack"))
+    }
+}
+
+pub(super) fn observe(
+    state: &mut Replay,
+    row: Row<'_>,
+    lower: i64,
+    upper: i64,
+    with_claim: bool,
+) -> Result<(), Refusal> {
+    let (text, hash) = retained(&row, OBSERVE, with_claim)?;
+    let id = target_id(state, &row)?;
+    let target = &state.gold_targets[&id];
     let available = row.time("available_at")?;
     if available > lower {
         return Err(live::late(
@@ -396,29 +457,7 @@ pub(super) fn observe(
         ));
     }
     let doc = parse_subset(&text).map_err(|e| invalid(e.to_string()))?;
-    let checked = pack::evaluate(&doc, &target.definitions)?;
-    if checked.site != target.site
-        || checked.stream != target.stream
-        || checked.keys != pack::GOLD_KEYS
-    {
-        return Err(mismatch(
-            "worksheet site, stream or convention differs from frozen F2 support",
-        ));
-    }
-    let last = checked
-        .rows
-        .last()
-        .ok_or_else(|| absent("empty gold pack"))?;
-    if nanos(last.balance.quarter.end_utc())? > available {
-        return Err(live::late(
-            "gold pack includes a quarter still in progress at declared availability",
-        ));
-    }
-    let selected = checked
-        .rows
-        .iter()
-        .find(|r| r.balance.quarter == target.quarter)
-        .ok_or_else(|| mismatch("registered quarter absent from gold pack"))?;
+    let selected = target.select(&doc, available)?;
     let b = &selected.balance;
     // DESIGN. Separate packs must also join. Keep both original and restated series continuous.
     for ((other, _), prior) in &state.gold_admissions {
@@ -430,19 +469,42 @@ pub(super) fn observe(
             return Err(mismatch("gold stock balance breaks across admitted packs"));
         }
     }
-    let locator = format!(
+    let mut locator = format!(
         "{} {} F2_metal_au@v1 line {}",
         row.string("input")?,
         b.quarter,
-        selected.line
+        selected.source.line
     );
+    // DESIGN. Changing a v20 citation would invalidate previously saved assessments.
+    let mut trace = String::new();
+    let mut graph = String::new();
+    let (ratio, claim) = if with_claim {
+        let claims = selected.f2_claims(hash, target.registry)?;
+        let root = claims.ratio.claim_id;
+        if row.string("retained_f2_claim")? != root.to_string() {
+            return Err(Refusal::new(
+                RefusalCode::DigestMismatch505,
+                "F2 Claim differs from the frozen registry and retained worksheet",
+            ));
+        }
+        let _ = write!(locator, " Claim {root}");
+        let _ = write!(graph, ",\"f2_claims\":{}", claims.json());
+        let _ = writeln!(
+            trace,
+            "\nDelivery Claim {}. F2 Claim {root}.",
+            claims.delivery_id()
+        );
+        (claims.ratio.value, Some(root))
+    } else {
+        (selected.f2, None)
+    };
     let citation = OutcomeCitation {
         source: SOURCE.into(),
         vintage: row.string("vintage")?.into(),
         locator,
         sha256: hash.0,
     };
-    let value = Qty::new(selected.f2.to_f64());
+    let value = Qty::new(ratio.to_f64());
     let kind = match row.optional_integer("supersedes")? {
         None => OutcomeKind::Published { value, citation },
         Some(seq) => OutcomeKind::Restated {
@@ -455,18 +517,18 @@ pub(super) fn observe(
     let seq = state.ledger.append_outcome(id, available, upper, kind)?;
     let exact = |v| js(&fraction(v));
     let evidence = format!(
-        r#"{{"schema":"fmine.gold-observation.v1","site":{},"stream":{},"quarter":"{}","worksheet_line":{},"worksheet_sha256":"{hash}","registry_sha256":"{}","key":"F2_metal_au@v1","ownership_basis":"project_100_pct","grade_control_au_kg":{},"opening_au_kg":{},"closing_au_kg":{},"mill_feed_au_kg":{},"delivered_au_kg":{},"ratio":{},"pack_ratio":{},"reproduced":{},"evidence":"assumed","calibration":"uncalibrated","site_verified":false}}"#,
+        r#"{{"schema":"fmine.gold-observation.v1","site":{},"stream":{},"quarter":"{}","worksheet_line":{},"worksheet_sha256":"{hash}","registry_sha256":"{}","key":"F2_metal_au@v1","ownership_basis":"project_100_pct","grade_control_au_kg":{},"opening_au_kg":{},"closing_au_kg":{},"mill_feed_au_kg":{},"delivered_au_kg":{},"ratio":{},"pack_ratio":{},"reproduced":{},"evidence":"assumed","calibration":"uncalibrated","site_verified":false{graph}}}"#,
         js(&target.site),
         js(&target.stream),
         b.quarter,
-        selected.line,
+        selected.source.line,
         target.registry,
         exact(b.gc),
         exact(b.opening),
         exact(b.closing),
         exact(b.mill),
         exact(b.delivered),
-        exact(selected.f2),
+        exact(ratio),
         exact(selected.pack_f2),
         selected.reproduced,
     );
@@ -474,7 +536,7 @@ pub(super) fn observe(
         "\n### {} · {} · {} · F2 event {seq}\n\n\
          100% project basis, kg of contained gold. Grade control {} + opening {} − closing {} = {} delivered. \
          Mill feed {} / delivery {} = **{}**. Pack ratio {} ({}).\n\n\
-         {} line {} (SHA-256 {hash}). Registry {}. Assumed, uncalibrated inputs. Site and availability unverified.\n",
+         {} line {} (SHA-256 {hash}). Registry {}. Assumed, uncalibrated inputs. Site and availability unverified.\n{trace}",
         markdown_cell(&target.site),
         markdown_cell(&target.stream),
         b.quarter,
@@ -484,7 +546,7 @@ pub(super) fn observe(
         kg(b.delivered),
         kg(b.mill),
         kg(b.delivered),
-        fraction(selected.f2),
+        fraction(ratio),
         fraction(selected.pack_f2),
         if selected.reproduced {
             "within tolerance"
@@ -492,7 +554,7 @@ pub(super) fn observe(
             "mismatch"
         },
         markdown_cell(row.string("input")?),
-        selected.line,
+        selected.source.line,
         target.registry
     );
     state.gold_admissions.insert(
@@ -502,6 +564,8 @@ pub(super) fn observe(
             closing: b.closing,
             evidence,
             markdown,
+            claim,
+            ratio,
         },
     );
     Ok(())

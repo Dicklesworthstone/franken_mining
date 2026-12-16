@@ -403,6 +403,7 @@ fn gold_outcome_requires_matching_closed_source_and_continuous_stock() {
     for rejected in [
         format!("{request}value = \"1\"\n"),
         format!("{request}retained_hex = \"61\"\n"),
+        format!("{request}retained_f2_claim = \"supplied\"\n"),
         request.replace("2026-01-02", "2026-01-04"),
         request.replace("2026-01-02", "2024-04-02"),
         request.replace("cohort = \"original\"", "cohort = \"other\""),
@@ -503,6 +504,167 @@ fn gold_replay_checks_registry_and_pack_bytes_even_before_the_first_assessment()
 }
 
 #[test]
+fn gold_f2_links_four_exact_worksheet_cells_to_delivery_and_ratio() {
+    use fmine_core::hash::sha256;
+    use fmine_io::omf::json::{Json, parse};
+    let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let result = fmine_cli::invoke(
+        &["recon", "run", "--input", "tests/recon/gold_pack.toml"].map(String::from),
+        &root,
+    )
+    .0;
+    assert_eq!(result.exit_code, 0, "{result:?}");
+    let doc = parse(result.payload_json.as_bytes()).expect("reconciliation");
+    let graph = doc
+        .get("quarters")
+        .and_then(Json::as_array)
+        .expect("quarters")[0]
+        .get("f2_claims")
+        .expect("Q1 trace");
+    for (key, value) in [
+        ("evidence", "assumed"),
+        ("calibration", "uncalibrated"),
+        ("confidentiality", "internal"),
+    ] {
+        assert_eq!(graph.get(key).and_then(Json::as_str), Some(value));
+    }
+    let nodes = graph.get("nodes").and_then(Json::as_array).expect("nodes");
+    assert_eq!(nodes.len(), 6);
+    let worksheet = sha256(GOLD_PACK.as_bytes()).to_hex();
+    let registry = sha256(REGISTRY.as_bytes()).to_hex();
+    let mut ids = Vec::new();
+    // FACT. tests/recon/gold_pack.toml lines 18–21 give 1200 + 100 − 220 = 1080,
+    // then 900 / 1080 = 5/6. Neither the model nor the printed 0.8333 is a parent.
+    for (i, (key, value, parents)) in [
+        ("grade_control_au_kg", "1200/1", vec![]),
+        ("opening_au_kg", "100/1", vec![]),
+        ("closing_au_kg", "220/1", vec![]),
+        ("mill_feed_au_kg", "900/1", vec![]),
+        ("delivered_au_kg", "1080/1", vec![0usize, 1, 2]),
+        ("F2_metal_au@v1", "5/6", vec![3, 4]),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let node = &nodes[i];
+        let field = |k| node.get(k).and_then(Json::as_str).expect("Claim field");
+        let id = field("id");
+        assert!(id.starts_with("clm_") && !ids.contains(&id));
+        assert_eq!(field("key"), key);
+        assert_eq!(field("exact"), value);
+        let linked = node
+            .get("parents")
+            .and_then(Json::as_array)
+            .expect("parents");
+        assert_eq!(linked.len(), parents.len());
+        for (link, index) in linked.iter().zip(parents) {
+            assert_eq!(link.as_str(), Some(ids[index]));
+        }
+        if i < 4 {
+            assert_eq!(field("artifact"), format!("sha256:{worksheet}"));
+            assert_eq!(field("sha256"), worksheet);
+            assert_eq!(field("locator"), format!("2024Q1 {key} line {}", i + 18));
+        } else {
+            assert_eq!(field("artifact"), "registries/ffactors.toml");
+            assert_eq!(field("sha256"), registry);
+            assert_eq!(field("locator"), "F2_metal_au@v1");
+        }
+        ids.push(id);
+    }
+    assert_eq!(graph.get("root").and_then(Json::as_str), Some(ids[5]));
+    assert!(
+        result
+            .rendered_markdown
+            .expect("Claim table")
+            .contains(&format!("| 2024Q1 | {} | {} |", ids[4], ids[5]))
+    );
+}
+
+#[test]
+fn gold_replay_checks_claim_binding_without_rewriting_legacy_outcomes() {
+    use fmine_core::hash::sha256;
+    use fmine_io::forecast::encode_hex_field;
+    let mut journal = gold_journal();
+    journal.append(&gold_forecast(1, "0.8", "1.1"), "2023-12-02T00:00:00Z");
+    journal.append(&gold_cohort("q1"), "2023-12-03T00:00:00Z");
+    journal.append(&gold_outcome(1), "2026-01-03T00:00:00Z");
+    let saved = DurableJournal::open_read(&journal.path, Some(journal.head)).expect("saved");
+    for name in ["legacy", "missing", "downgrade", "worksheet", "registry"] {
+        let mut records = saved.records().to_vec();
+        for record in &mut records {
+            let Entry::Operation(request) = &mut record.entry else {
+                continue;
+            };
+            if request.contains("[[gold_outcome]]") {
+                assert!(request.contains("fmine.forecast-operation.v21"));
+                let (before, _) = request
+                    .split_once("retained_f2_claim = ")
+                    .expect("writer bound a Claim");
+                if matches!(name, "missing" | "legacy") {
+                    *request = before.to_string();
+                }
+                if matches!(name, "legacy" | "downgrade") {
+                    *request = request.replacen("operation.v21", "operation.v20", 1);
+                }
+            }
+            // Preserve the exact arithmetic and replace BOTH bytes and their SHA.
+            // The outer chain and source checksum alone cannot detect this change.
+            let original = match name {
+                "worksheet" if request.contains("[[gold_outcome]]") => GOLD_PACK,
+                "registry" if request.contains("[[gold_forecast]]") => REGISTRY,
+                _ => continue,
+            };
+            let changed = format!("{original}\n");
+            *request = request
+                .replace(
+                    &sha256(original.as_bytes()).to_hex(),
+                    &sha256(changed.as_bytes()).to_hex(),
+                )
+                .replace(
+                    &encode_hex_field(original.as_bytes()),
+                    &encode_hex_field(changed.as_bytes()),
+                );
+        }
+        let path = journal.root.join(format!("{name}.journal"));
+        let head = write_chain(&path, &mut records);
+        let result = execute_with_clock(
+            &Command::Inspect {
+                journal: path.clone(),
+                head: Some(head),
+            },
+            &journal.root,
+            &NoClock,
+        );
+        if name == "legacy" {
+            assert_eq!(result.exit_code, 0, "{result:?}");
+            assert!(result.payload_json.contains(r#""v20":2"#));
+            assert!(!result.payload_json.contains("f2_claims"));
+            journal.path = path;
+            journal.head = head;
+            let saved = journal.assess("2026-01-05T00:00:00Z");
+            assert!(
+                assessment(&saved)
+                    .contains(r#""locator":"gold_pack.toml 2024Q1 F2_metal_au@v1 line 15""#)
+            );
+            assert!(assessment(&saved).contains(r#""ratio":"5/6""#));
+            let report = journal.report(digest_field(assessment(&saved), "digest"));
+            assert_eq!(assessment(&report.payload_json), assessment(&saved));
+        } else {
+            let refusal = result.refusal.expect("invalid claim binding");
+            if matches!(name, "worksheet" | "registry") {
+                assert_eq!(refusal.code, "FMINE-REF-505", "{name}");
+                assert!(refusal.what.contains("F2 Claim"), "{name}: {refusal:?}");
+            } else {
+                assert!(
+                    refusal.what.contains("retained_f2_claim"),
+                    "{name}: {refusal:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
     use fmine_io::omf::json::{Json, parse};
     let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
@@ -549,6 +711,8 @@ fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
             .get("quarters")
             .and_then(Json::as_array)
             .expect("quarters");
+        let graph = |i: usize| rows[i].get("f2_claims").expect("linked worksheet");
+        let root_id = |i: usize| graph(i).get("root").and_then(Json::as_str).expect("root");
         for (i, row) in rows[..4].iter().enumerate() {
             let q = i + 1;
             let f = &row
@@ -562,9 +726,19 @@ fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
                 journal.append(&gold_outcome(q), &format!("2026-01-0{}T00:00:00Z", q + 2));
             assert!(receipt.contains(&format!(r#""worksheet_sha256":"{hash}""#)));
             assert!(receipt.contains(&format!(r#""ratio":"{ratio}""#)));
+            let doc = parse(receipt.as_bytes()).expect("outcome");
+            let admitted = doc
+                .get("source_admissions")
+                .and_then(Json::as_array)
+                .expect("admissions")
+                .iter()
+                .filter_map(|a| a.get("evidence"))
+                .find(|e| e.get("quarter") == row.get("period"))
+                .expect("selected quarter");
+            assert_eq!(admitted.get("f2_claims"), Some(graph(i)));
         }
         let saved = journal.assess("2026-01-07T00:00:00Z");
-        assert!(saved.contains(r#""v20":8"#));
+        assert!(saved.contains(r#""v20":4,"v21":4"#));
         let saved_json = parse(saved.as_bytes()).expect("assessment JSON");
         assert_eq!(
             saved_json
@@ -637,6 +811,36 @@ fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
         );
         assert_eq!(at.get("support").and_then(Json::as_str), Some(SUPPORT));
         assert_eq!(at.get("n_observed").and_then(Json::u64), Some(3));
+        let prefix = at
+            .get("original_f2")
+            .and_then(Json::as_array)
+            .expect("alarm prefix");
+        assert_eq!(
+            prefix.len(),
+            3,
+            "the subsequent hit did not cause the alarm"
+        );
+        for (i, original) in prefix.iter().enumerate() {
+            assert_eq!(
+                original.get("claim_id").and_then(Json::as_str),
+                Some(root_id(i))
+            );
+            assert_eq!(original.get("event_seq").and_then(Json::u64), Some(1));
+            assert_eq!(original.get("hit").and_then(Json::as_bool), Some(false));
+            assert_eq!(original.get("interval"), at.get("interval"));
+            assert_eq!(
+                original.get("ratio").and_then(Json::as_str),
+                Some(if i == 0 { "5/6" } else { "1/1" })
+            );
+            assert!(assessment(&saved).contains(&format!("Claim {}", root_id(i))));
+        }
+        let crossing = trigger.get("member").expect("crossing member");
+        assert_eq!(prefix[2].get("forecast_id"), crossing.get("forecast_id"));
+        assert_eq!(
+            prefix[2].get("event_digest"),
+            crossing.get("selected_event").and_then(|e| e.get("digest"))
+        );
+        assert_ne!(root_id(1), root_id(2), "same ratio from different inputs");
         assert_eq!(at.get("hits").and_then(Json::u64), Some(0));
         assert_eq!(at.get("hit").and_then(Json::as_bool), Some(false));
         assert_eq!(
@@ -674,6 +878,10 @@ fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
         let md = inspected.rendered_markdown.expect("markdown");
         assert!(md.contains("0 of 3 original observations"));
         assert!(md.contains("31.250000 against a threshold of 20.000000"));
+        assert!(md.contains(&format!(
+            "q1 event 1. Original F2 5/6 outside [1.02, 1.08]. Claim {}",
+            root_id(0)
+        )));
         let resolution = resolve("original-f2")
             .replace("false_alarm_logged", kind)
             .replace("a retained false alarm", kind);
@@ -692,6 +900,36 @@ fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
         );
         assert!(assessment(&updated).contains(r#""ratio":"21/20""#));
         assert!(assessment(&updated).contains(r#""supersedes":1"#));
+        let latest = parse(assessment(&updated).as_bytes()).expect("latest assessment");
+        let corrected = latest
+            .get("members")
+            .and_then(Json::as_array)
+            .expect("scores")
+            .iter()
+            .find(|m| m.get("alias").and_then(Json::as_str) == Some("q3"))
+            .expect("q3");
+        let new_root = corrected
+            .get("source_admission")
+            .and_then(|a| a.get("f2_claims"))
+            .and_then(|g| g.get("root"))
+            .and_then(Json::as_str)
+            .expect("corrected root");
+        assert_ne!(new_root, root_id(2));
+        let original = &latest
+            .get("coverage_monitor")
+            .and_then(|m| m.get("observations"))
+            .and_then(Json::as_array)
+            .expect("original monitor")[2];
+        assert_eq!(original.get("member"), Some(crossing));
+        assert!(
+            corrected
+                .get("outcome")
+                .and_then(|o| o.get("citation"))
+                .and_then(|c| c.get("locator"))
+                .and_then(Json::as_str)
+                .expect("citation")
+                .ends_with(new_root)
+        );
         let reviewed = inspect_gold(&journal);
         let logged = usize::from(kind == "false_alarm_logged");
         assert!(reviewed.payload_json.contains(&format!(r#""first_crossings":1,"pending_reviews":0,"logged_false_alarms":{logged},"logged_per_observed_site_quarter":"{logged}/4""#)));
@@ -720,6 +958,7 @@ fn gold_coverage_case_retains_first_crossing_after_a_hit_and_restatement() {
         let md = original.rendered_markdown.expect("original worksheet");
         assert!(md.contains("Grade control 1200 + opening 100 − closing 220 = 1080 delivered"));
         assert!(md.contains("Mill feed 900 / delivery 1080 = **5/6**"));
+        assert!(md.contains(&format!("F2 Claim {}", root_id(2))));
         assert!(
             !md.contains("**21/20**"),
             "later evidence leaked into saved report"
@@ -891,6 +1130,11 @@ fn semantic_replay_rejects_schema_downgrades_and_unrelated_upgrades_after_rechai
             "gold-table-required",
             "fmine.forecast-operation.v2",
             "fmine.forecast-operation.v20",
+        ),
+        (
+            "gold-outcome-required",
+            "fmine.forecast-operation.v2",
+            "fmine.forecast-operation.v21",
         ),
     ] {
         let mut records = snapshot.records().to_vec();

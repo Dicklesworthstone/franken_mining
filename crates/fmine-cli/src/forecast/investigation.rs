@@ -30,10 +30,23 @@ pub(super) struct CoverageAlarm {
     interval: (Qty<ForecastValue>, Qty<ForecastValue>),
     hit: bool,
     snapshot: CoverageSnapshot,
+    originals: Vec<OriginalF2>,
+}
+
+/// DESIGN. Link to the exact (forecast, sequence) admission, never the latest vintage.
+#[derive(Debug)]
+struct OriginalF2 {
+    id: super::ObjectId,
+    seq: u64,
+    digest: Digest32,
+    claim: Option<fmine_claim::ClaimId>,
+    ratio: String,
+    interval: (Qty<ForecastValue>, Qty<ForecastValue>),
+    hit: bool,
 }
 
 impl CoverageAlarm {
-    fn from_report(report: &Assessment) -> Result<Self, Refusal> {
+    fn from_report(report: &Assessment, state: &Replay) -> Result<Self, Refusal> {
         let coverage = report
             .coverage_monitor
             .as_ref()
@@ -42,7 +55,28 @@ impl CoverageAlarm {
         let mut process =
             BernoulliCoverageProcess::new(probability, coverage.policy.alarm_alpha.value())
                 .map_err(|e| invalid(e.to_string()))?;
+        let mut originals = Vec::new();
         for observation in &coverage.observations {
+            let id = observation.member.forecast_id;
+            if state.gold_targets.contains_key(&id) {
+                let (seq, digest) = observation
+                    .member
+                    .selected_event
+                    .ok_or_else(|| invalid("missing original F2 event"))?;
+                let admission = state
+                    .gold_admissions
+                    .get(&(id, seq))
+                    .ok_or_else(|| invalid("missing original F2 worksheet"))?;
+                originals.push(OriginalF2 {
+                    id,
+                    seq,
+                    digest,
+                    claim: admission.claim,
+                    ratio: crate::recon::fraction(admission.ratio),
+                    interval: observation.interval,
+                    hit: observation.hit,
+                });
+            }
             let snapshot = process
                 .observe(observation.hit)
                 .map_err(|e| invalid(e.to_string()))?;
@@ -58,6 +92,7 @@ impl CoverageAlarm {
                     interval: observation.interval,
                     hit: observation.hit,
                     snapshot,
+                    originals,
                 });
             }
         }
@@ -66,8 +101,17 @@ impl CoverageAlarm {
 
     fn json(&self) -> String {
         let s = self.snapshot;
+        let mut prefix = String::new();
+        if !self.originals.is_empty() {
+            let links = self.originals.iter().map(|o| format!(
+                r#"{{"forecast_id":"{}","event_seq":{},"event_digest":"{}","claim_id":{},"ratio":{},"interval":{},"hit":{}}}"#,
+                o.id, o.seq, o.digest, o.claim.map_or_else(|| "null".into(), |id| js(&id.to_string())),
+                js(&o.ratio), super::pair(o.interval), o.hit,
+            )).collect::<Vec<_>>().join(",");
+            prefix = format!(",\"original_f2\":[{links}]");
+        }
         format!(
-            r#"{{"assessment_cut_ns":{},"support":{},"conditional_null":{},"assumption_verified":false,"null_probability":{},"interval":{},"hit":{},"n_observed":{},"hits":{},"log_e_value":{},"log_threshold":{},"e_value":{},"threshold":{}}}"#,
+            r#"{{"assessment_cut_ns":{},"support":{},"conditional_null":{},"assumption_verified":false,"null_probability":{},"interval":{},"hit":{},"n_observed":{},"hits":{},"log_e_value":{},"log_threshold":{},"e_value":{},"threshold":{}{prefix}}}"#,
             self.cut_ns,
             js(&self.support),
             js(&self.conditional_null),
@@ -83,7 +127,7 @@ impl CoverageAlarm {
         )
     }
 
-    fn markdown(&self) -> String {
+    fn markdown(&self, state: &Replay) -> String {
         use crate::guidance::text;
         let s = self.snapshot;
         let evidence = match (s.e_value(), s.threshold()) {
@@ -95,7 +139,7 @@ impl CoverageAlarm {
                 s.log_e_value, s.log_threshold
             ),
         };
-        format!(
+        let mut description = format!(
             "At first crossing, {} of {} original observations fell inside their intervals. The crossing observation {} [{}, {}]. {evidence} The assessment uses evidence available by {} for {}. The assumed conditional hit probability of {} is unverified ({}).",
             s.hits,
             s.n,
@@ -110,7 +154,23 @@ impl CoverageAlarm {
             text(&self.support),
             self.probability,
             text(&self.conditional_null),
-        )
+        );
+        for o in &self.originals {
+            let claim = o
+                .claim
+                .map_or_else(|| "unbound (v20)".into(), |id| id.to_string());
+            let _ = write!(
+                description,
+                "\n\n- {} event {}. Original F2 {} {} [{}, {}]. Claim {claim}.",
+                text(state.alias(o.id)),
+                o.seq,
+                o.ratio,
+                if o.hit { "inside" } else { "outside" },
+                o.interval.0.value(),
+                o.interval.1.value()
+            );
+        }
+        description
     }
 }
 
@@ -288,9 +348,9 @@ pub(super) fn apply(
                 .investigations
                 .open(&report, monitor, opening(&row, upper_ns)?)?;
             if monitor == MonitorKind::Coverage {
-                state
-                    .coverage_alarms
-                    .insert(case.case_id.clone(), CoverageAlarm::from_report(&report)?);
+                let id = case.case_id.clone();
+                let alarm = CoverageAlarm::from_report(&report, state)?;
+                state.coverage_alarms.insert(id, alarm);
             }
         }
         "investigation_resolution" => {
@@ -431,7 +491,7 @@ pub(super) fn markdown(state: &Replay, recorded_ns: i64) -> String {
                 let evidence = state
                     .coverage_alarms
                     .get(&case.case_id)
-                    .map_or_else(String::new, |alarm| format!(" {}", alarm.markdown()));
+                    .map_or_else(String::new, |alarm| format!(" {}", alarm.markdown(state)));
                 format!(
                     "{} alarm at original observation {}; forecast {}; event {event}.{evidence}",
                     trigger.monitor.as_str(),

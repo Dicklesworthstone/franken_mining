@@ -232,7 +232,18 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
      including retained revisions. Scoring uses the binary64 projection of exact mill feed
      over stock-adjusted delivery. A printed mismatch remains visible. The original alarm
      continues to use the first publication after a restatement.
-  Operation v20 retains hex-encoded evidence within 64 KiB per operation. Replay reads no
+  DESIGN (bd-1k70.4). Registration uses v20. New v21 outcomes bind a computed Claim ID
+  in the retained operation and the event citation. Replay checks it before scoring.
+  Compare a quarter's `f2_claims.root` from `recon run --json` with the same field on the
+  journal admission. Four worksheet fields cite exact lines. Delivery depends on grade
+  control, opening and closing stock in that order. F2 depends on mill feed and delivery.
+  These exact fractions describe the submitted figures only. The Claims remain internal,
+  assumed and uncalibrated. A file move preserves IDs. A change to the pack or registry
+  bytes changes the root, even at the same ratio. In a coverage case, join each
+  `trigger.at_first_crossing.original_f2` item to `source_admissions` by `forecast_id`
+  and `event_seq`. The list ends at the original crossing. Older v20 outcomes replay
+  with their original citations and a null Claim link in this list.
+  Both versions retain hex-encoded evidence within 64 KiB per operation. Replay reads no
   mutable registry or worksheet. Source declarations, availability and host clocks remain
   unverified. The invented historical example in `xtask/tests/forecast_investigations.rs`
   uses a synthetic clock. A current live writer refuses to backdate that exercise.

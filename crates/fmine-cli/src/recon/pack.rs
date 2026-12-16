@@ -2,6 +2,8 @@
 //! DESIGN (bd-7ehc.1, §20.4). R0 arithmetic on a single declared stream of contained Au.
 //! A printed ratio can reproduce exactly even when opposing deviations warrant review.
 
+mod claims;
+
 use fmine_calib::record::Quarter;
 use fmine_flow::ffactors::{
     ExactPosteriorTriplet, FFactorDefinition, FFactorFamily, decompose_f3, format_exact_pct_4dp,
@@ -176,9 +178,9 @@ pub(crate) fn forecast_registry(text: &str) -> Result<Vec<FFactorDefinition>, Re
     Ok(defs)
 }
 
-pub(crate) struct CheckedQuarter {
+pub(crate) struct CheckedQuarter<'a> {
     pub balance: Balance,
-    pub line: usize,
+    pub source: &'a TomlRow,
     pub f2: ExactQty,
     pub pack_f2: ExactQty,
     pub reproduced: bool,
@@ -189,7 +191,7 @@ pub(crate) struct CheckedQuarter {
 pub(crate) struct CheckedPack<'a> {
     pub site: &'a str,
     pub stream: &'a str,
-    pub rows: Vec<CheckedQuarter>,
+    pub rows: Vec<CheckedQuarter<'a>>,
     pub keys: [&'a str; 3],
     defs: [&'a FFactorDefinition; 3],
     rounding: u32,
@@ -297,7 +299,7 @@ pub(crate) fn evaluate<'a>(
         }
         rows.push(CheckedQuarter {
             balance: b,
-            line: row.line,
+            source: row,
             f2: second.computed.ratio.p50,
             pack_f2: second.published_ratio_p50,
             reproduced: second.within_tolerance,
@@ -343,11 +345,21 @@ pub(super) fn run(
     let mut reviews = 0;
     let mut table = String::new();
     let mut comparisons = String::new();
+    let mut trace = String::new();
     let exact = |q| quote(&fraction(q));
     for row in rows {
+        let claims = row.f2_claims(
+            Digest32(source.artifact_sha256),
+            Digest32(registry.artifact_sha256),
+        )?;
         let b = row.balance;
         let report = row.report;
         let period = &format!("{:04}Q{}", b.quarter.year, b.quarter.q);
+        trace.push_str(&format!(
+            "| {period} | {} | {} |\n",
+            claims.delivery_id(),
+            claims.ratio.claim_id
+        ));
         let compensation = row.compensation;
         masked += usize::from(compensation);
         let mut review = !report.all_reproduced;
@@ -391,7 +403,7 @@ pub(super) fn run(
         };
         table.push_str(&format!(
             "| {period} | {} | {} | {} | {} | {} | {} | {} | {} | {finding} |\n",
-            row.line,
+            row.source.line,
             kg(b.model),
             kg(b.gc),
             kg(b.opening),
@@ -401,9 +413,9 @@ pub(super) fn run(
             kg(residual)
         ));
         quarters.push(format!(
-            r#"{{"period":{},"worksheet_line":{},"resource_au_kg":{},"grade_control_au_kg":{},"opening_au_kg":{},"closing_au_kg":{},"delivered_au_kg":{},"mill_feed_au_kg":{},"mill_minus_delivery_au_kg":{},"factors":[{}],"mutual_compensation":{compensation},"review":{review}}}"#,
-            quote(period), row.line, exact(b.model), exact(b.gc), exact(b.opening), exact(b.closing),
-            exact(b.delivered), exact(b.mill), exact(residual), factors.join(","),
+            r#"{{"period":{},"worksheet_line":{},"resource_au_kg":{},"grade_control_au_kg":{},"opening_au_kg":{},"closing_au_kg":{},"delivered_au_kg":{},"mill_feed_au_kg":{},"mill_minus_delivery_au_kg":{},"factors":[{}],"mutual_compensation":{compensation},"review":{review},"f2_claims":{}}}"#,
+            quote(period), row.source.line, exact(b.model), exact(b.gc), exact(b.opening), exact(b.closing),
+            exact(b.delivered), exact(b.mill), exact(residual), factors.join(","), claims.json(),
         ));
     }
     let count = quarters.len();
@@ -425,6 +437,7 @@ pub(super) fn run(
          | Quarter | Line | Resource | Grade control | Opening | Closing | Delivery | Mill | Mill − delivery | Finding |\n|---|---:|---:|---:|---:|---:|---:|---:|---:|---|\n{table}\n\
          The composite multiplies grade control / resource by mill / delivery. Review any pack mismatch or deviation over {threshold} bp from 100%. Percentages are rounded for display.\n\n\
          | Quarter | Definition | Calculated | Pack | Comparison | Review band |\n|---|---|---:|---:|---|---|\n{comparisons}\n\
+         | Quarter | Delivery Claim | F2 Claim |\n|---|---|---|\n{trace}\n\
          Worksheet {} (SHA-256 `{}`). Registry {} (SHA-256 `{}`).\n\n{LIMITS}\n",
         markdown_cell(site),
         markdown_cell(stream),

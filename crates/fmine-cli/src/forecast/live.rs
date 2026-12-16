@@ -53,6 +53,7 @@ const V17_SCHEMA: &str = "fmine.forecast-operation.v17";
 const V18_SCHEMA: &str = "fmine.forecast-operation.v18";
 const V19_SCHEMA: &str = "fmine.forecast-operation.v19";
 const V20_SCHEMA: &str = "fmine.forecast-operation.v20";
+const V21_SCHEMA: &str = "fmine.forecast-operation.v21";
 
 /// An offline receipt for a retained prefix, verified under explicitly selected PEM trust roots.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -85,6 +86,7 @@ enum OperationVersion {
     V18 = 17,
     V19 = 18,
     V20 = 19,
+    V21 = 20,
 }
 
 fn operation_version(doc: &TomlDoc) -> Result<OperationVersion, Refusal> {
@@ -113,6 +115,7 @@ fn operation_version(doc: &TomlDoc) -> Result<OperationVersion, Refusal> {
             V18_SCHEMA => Ok(OperationVersion::V18),
             V19_SCHEMA => Ok(OperationVersion::V19),
             V20_SCHEMA => Ok(OperationVersion::V20),
+            V21_SCHEMA => Ok(OperationVersion::V21),
             _ => Err(invalid("unknown stored forecast operation schema")),
         },
         _ => Err(invalid("unknown stored forecast operation schema")),
@@ -127,7 +130,9 @@ fn version_request(request: &str, expected_table: &str) -> Result<String, Refusa
             "a {expected_table} request needs exactly its one table and no top-level fields"
         )));
     }
-    let schema = if matches!(expected_table, "gold_forecast" | "gold_outcome") {
+    let schema = if expected_table == "gold_outcome" {
+        V21_SCHEMA
+    } else if expected_table == "gold_forecast" {
         V20_SCHEMA
     } else if expected_table == "spatial_investigation" {
         V19_SCHEMA
@@ -679,7 +684,7 @@ fn perform(
     let mut plant_fit_cut = None;
     let (request, table, selected) = match command {
         Command::Register { request, .. } => {
-            let (text, table) = super::gold::prepare(root, request, "forecast")?;
+            let (text, table) = super::gold::prepare(root, request, "forecast", &state)?;
             (text, table, None)
         }
         Command::RegisterAssumption { input, .. } => (
@@ -757,7 +762,7 @@ fn perform(
         }
         Command::Freeze { request, .. } => (read_request(&root.join(request))?, "cohort", None),
         Command::Outcome { request, .. } => {
-            let (text, table) = super::gold::prepare(root, request, "outcome")?;
+            let (text, table) = super::gold::prepare(root, request, "outcome", &state)?;
             (text, table, None)
         }
         Command::Investigate { request, .. } => {
@@ -1544,14 +1549,14 @@ fn apply(
     let vintage_declared = row.get("public_vintages").is_some();
     let weighted_declared = matches!(row.get("kind").map(|field| &field.value), Some(TomlValue::Str(kind)) if kind == "weighted_empirical");
     use OperationVersion::{
-        V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20,
+        V4, V5, V6, V7, V8, V9, V10, V11, V12, V13, V14, V15, V16, V17, V18, V19, V20, V21,
     };
     // A feature's accepted schemas and each schema's required operation are separate constraints.
     // Keeping both directions explicit prevents incomplete receipts from downgrading their semantics.
     let features: &[(bool, &[OperationVersion], &str)] = &[
         (
             matches!(row.table.as_str(), "gold_forecast" | "gold_outcome"),
-            &[V20],
+            &[V20, V21],
             "quarterly gold reconciliation",
         ),
         (
@@ -1651,6 +1656,7 @@ fn apply(
         ),
         V19 => row.table == "spatial_investigation",
         V20 => matches!(row.table.as_str(), "gold_forecast" | "gold_outcome"),
+        V21 => row.table == "gold_outcome",
         _ => true,
     };
     if !required {
@@ -1680,7 +1686,7 @@ fn apply(
     let row = Row(row);
     match row.0.table.as_str() {
         "gold_forecast" => super::gold::register(state, row, upper)?,
-        "gold_outcome" => super::gold::observe(state, row, lower, upper)?,
+        "gold_outcome" => super::gold::observe(state, row, lower, upper, version == V21)?,
         "investigation"
         | "investigation_resolution"
         | "investigation_rearm"
@@ -1798,7 +1804,7 @@ fn apply(
 }
 
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
-struct VersionCounts([usize; 20]);
+struct VersionCounts([usize; 21]);
 
 impl VersionCounts {
     fn record(&mut self, version: OperationVersion) {
