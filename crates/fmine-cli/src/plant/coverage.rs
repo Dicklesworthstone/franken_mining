@@ -117,6 +117,18 @@ pub(crate) struct Worksheet {
 }
 
 impl Worksheet {
+    pub(crate) fn to_markdown(&self) -> String {
+        let [dx, dy, dz] = self.support_cm;
+        format!(
+            "{}\n{} on {}. Each SMU measures {dx} × {dy} × {dz} cm. Submitted test rows: {}.\n\nCoverage worksheet SHA-256 `{}`.\n\nAssumed inputs, internal and uncalibrated. {NO_CLAIM}\n",
+            self.claim.value.render_markdown(),
+            worksheet_input::markdown_cell(&self.element),
+            worksheet_input::markdown_cell(&self.route),
+            self.submitted_test_count,
+            fmine_core::Digest32(self.source.artifact_sha256)
+        )
+    }
+
     pub(crate) fn to_json(&self) -> String {
         let [dx, dy, dz] = self.support_cm;
         format!(
@@ -306,6 +318,7 @@ pub(super) fn execute(input: &Path, root: &Path) -> Envelope {
     match load(input, root) {
         Ok(worksheet) => {
             let mut envelope = Envelope::ok(VERB, worksheet.to_json(), actions());
+            envelope.rendered_markdown = Some(worksheet.to_markdown());
             envelope.no_claim = Some(NO_CLAIM);
             envelope
         }

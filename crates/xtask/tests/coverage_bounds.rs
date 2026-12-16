@@ -97,7 +97,14 @@ fn one_high_grade_band_can_decide_either_way_while_equal_tonnage_cannot() {
     let policy = POLICY
         .replace("0.85", "0.8")
         .replace("85 percent", "80 percent");
-    let plain = report(&execute(&coverage, &policy));
+    let aggregate = execute(&coverage, &policy);
+    let plain = report(&aggregate);
+    assert!(
+        !aggregate
+            .rendered_markdown
+            .expect("aggregate brief")
+            .contains("# Geometallurgical coverage")
+    );
     assert!(plain.get("band_tests").is_none());
     let env = execute(&coverage, &format!("{policy}{BAND_TESTS}"));
     let result = report(&env);
@@ -141,6 +148,15 @@ fn one_high_grade_band_can_decide_either_way_while_equal_tonnage_cannot() {
         assert_eq!(get(large, &[key, "value"]).as_str(), Some(value));
     }
     let md = env.rendered_markdown.expect("testwork report");
+    assert!(
+        md.contains(
+            "| P80-P100 | P80–P100 | `(2/1, 3/1]` | 20/1 | 60/1 | Uncovered (OutsideValidity)"
+        ),
+        "{md}"
+    );
+    for input in [&coverage, &format!("{policy}{BAND_TESTS}")] {
+        assert!(md.contains(&sha256(input.as_bytes()).to_hex()), "{md}");
+    }
     assert!(
         md.contains("P80-P100 | 60/1 | 3/4 | lower ≥ 5/6 | upper < 2/3"),
         "{md}"

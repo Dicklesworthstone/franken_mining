@@ -353,15 +353,23 @@ fn run(coverage: &Path, input: &Path, root: &Path) -> Result<Envelope, Refusal> 
     );
     let mut envelope = Envelope::ok(VERB, payload, actions());
     envelope.no_claim = Some(NO_CLAIM);
-    envelope.rendered_markdown = Some(format!(
-        "{}{}\n\nCoverage worksheet SHA-256 `{}`. Decision policy SHA-256 `{}`.\n",
-        card.to_markdown(),
-        tests
-            .as_ref()
-            .map_or_else(String::new, BandTestPlan::to_markdown),
-        fmine_core::Digest32(coverage.source.artifact_sha256),
-        fmine_core::Digest32(source.artifact_sha256),
+    let mut brief = card.to_markdown();
+    if let Some(plan) = tests {
+        brief.push_str(&plan.to_markdown());
+        brief.push('\n');
+        brief.push_str(&coverage.to_markdown());
+        brief.push('\n');
+    } else {
+        brief.push_str(&format!(
+            "\n\nCoverage worksheet SHA-256 `{}`. ",
+            fmine_core::Digest32(coverage.source.artifact_sha256)
+        ));
+    }
+    brief.push_str(&format!(
+        "Decision policy SHA-256 `{}`.\n",
+        fmine_core::Digest32(source.artifact_sha256)
     ));
+    envelope.rendered_markdown = Some(brief);
     Ok(envelope)
 }
 

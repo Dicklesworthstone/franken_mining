@@ -625,8 +625,8 @@ impl CoverageReport {
         let mut out = String::new();
         let _ = writeln!(
             out,
-            "# Geometallurgical Coverage Report: {}",
-            self.report_id
+            "# Geometallurgical coverage for {}\n",
+            md_label(&self.report_id)
         );
         let _ = writeln!(out, "- `as_of_ns`: `{}`", self.as_of_ns);
         let _ = writeln!(out, "- `digest`: `{}`", self.digest);
@@ -634,14 +634,14 @@ impl CoverageReport {
             let _ = writeln!(out);
             let _ = writeln!(
                 out,
-                "## Domain `{}` — variable `{}` ({})",
-                domain.domain_id,
-                domain.variable_name,
+                "## {} by {} (`{}`)",
+                md_label(domain.domain_id.as_str()),
+                md_label(&domain.variable_name),
                 unit_label(domain.unit)
             );
             let _ = writeln!(
                 out,
-                "- Target mode: `{}` ({} distinct tested samples)",
+                "- Target mode: `{}`\n- Distinct tested origins in range: {}",
                 domain.target_mode.as_str(),
                 domain.distinct_tested_samples
             );
@@ -659,16 +659,28 @@ impl CoverageReport {
             if !domain.declared_interactions.is_empty() {
                 let _ = writeln!(
                     out,
-                    "- Declared blending interactions: {:?}",
-                    domain.declared_interactions
+                    "- Declared blending interactions — {}",
+                    md_label(&domain.declared_interactions.join(", "))
+                );
+            }
+            if !domain.out_of_smu_range_sample_ids.is_empty() {
+                let ids = domain
+                    .out_of_smu_range_sample_ids
+                    .iter()
+                    .map(|id| md_label(id))
+                    .collect::<Vec<_>>();
+                let _ = writeln!(
+                    out,
+                    "- Outside the SMU range, excluded from coverage — {}",
+                    ids.join(", ")
                 );
             }
             let _ = writeln!(out);
             let _ = writeln!(
                 out,
-                "| Band | Percentile | Value Range | Status | Tested Samples |"
+                "| Band | Percentile | Value range | Dry tonnes | Contained grams | Status | Tested origins |"
             );
-            let _ = writeln!(out, "| --- | --- | --- | --- | --- |");
+            let _ = writeln!(out, "| --- | --- | --- | ---: | ---: | --- | --- |");
             for band in &domain.bands {
                 let lo_bracket = if band.lower_inclusive { '[' } else { '(' };
                 let hi_bracket = if band.upper_inclusive { ']' } else { ')' };
@@ -682,20 +694,23 @@ impl CoverageReport {
                 } else {
                     band.tested_sample_ids
                         .iter()
-                        .cloned()
+                        .map(|id| md_label(id))
                         .collect::<Vec<_>>()
                         .join(", ")
                 };
                 let _ = writeln!(
                     out,
-                    "| `{}` | P{}–P{} | `{}{}, {}{}` | {} | {} |",
-                    band.band_id,
+                    "| {} | P{}–P{} | `{}{}, {}{}` | {} | {} | {} | {} |",
+                    md_label(&band.band_id),
                     band.lower_percentile,
                     band.upper_percentile,
                     lo_bracket,
                     format_exact(band.value_bounds.lower),
                     format_exact(band.value_bounds.upper),
                     hi_bracket,
+                    band.dry_tonnes.map_or_else(|| "—".into(), md_mass),
+                    band.contained_metal()
+                        .map_or_else(|r| r.code.to_string(), md_mass),
                     status,
                     samples
                 );
@@ -1142,6 +1157,26 @@ fn unit_label(u: InputUnit) -> &'static str {
         InputUnit::Micrometres => "um",
         InputUnit::Hours => "h",
     }
+}
+
+fn md_mass(iv: ExactInterval) -> String {
+    if iv.lower == iv.upper {
+        format_exact(iv.lower)
+    } else {
+        format!("[{}, {}]", format_exact(iv.lower), format_exact(iv.upper))
+    }
+}
+
+// DESIGN. Preserve label text without letting it add links or columns to the report.
+fn md_label(label: &str) -> String {
+    let mut out = String::new();
+    for ch in label.chars() {
+        if ch.is_ascii_punctuation() && !matches!(ch, '-' | '.' | '/' | ',') {
+            out.push('\\');
+        }
+        out.push(ch);
+    }
+    out
 }
 
 fn format_exact(v: ExactQty) -> String {

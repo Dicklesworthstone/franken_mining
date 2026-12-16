@@ -1146,6 +1146,8 @@ or real-plant validation is claimed. The synthetic fixture has independent fit D
   Empirical construction keeps all equal cut coordinates in one band and coalesces the overlapping
   percentile cuts. Metal is summed per block as dry metric tonnes times elemental grams per dry tonne.
   Bands expose the closed/open endpoints, retained mass and metal intervals and tested origins.
+  DESIGN (bd-300.2). The Markdown table displays these intervals as exact fractions and lists
+  excluded origins separately. A failed contained-metal calculation displays its refusal code.
 - `measurements::sampler` (`BitwisePortable`, zero bare `f64`, `BD-178`, plan §17.5, `E210`, `E239`, `C3 §3.12`): AMIRA P754 per-stream precision audit (`StreamPrecisionSpec`, `StreamPrecisionReport`, `P754CoverageFactor`, `PrecisionComponent`, `evaluate_stream_precision`) comparing combined mass/sampling/prep/analytical precision against policy targets and flagging excess gaps as VOI candidates; paired routine-vs-reference sampler bias test (`SamplerBiasTestRequest`, `SamplerBiasReport`, `evaluate_paired_sampler_bias`); anytime-valid PIT `BettingEProcess` drift monitor per sampler/weightometer (`SamplerDriftRequest`, `SamplerDriftReport`, `run_sampler_drift_monitor`) opening an `InvestigationCase` on alarm without dropping measurements; and separate check-in/check-out MCF accounting (`McfCheckInOutInput`, `McfCheckInOutReport`, `PlantCapacityRecord`, `P754TrainingStatus`, `evaluate_mcf_check_in_out`) flagging shared-flowmeter bias blindness and separating nameplate vs demonstrated capacity.
 - DESIGN (BD-178). `measurements::sampler::correlated::evaluate` estimates a common additive
   sampler-minus-reference offset for 2–64 matched lots on one declared dry assay basis. It reads

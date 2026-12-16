@@ -1003,6 +1003,9 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
   source identity, witnesses, stability, decisive test conditions and Claim/UU metadata. Interactions and
   inadmissible inputs refuse. Examples and independent Fraction/real-binary checks live in
   `tests/decisions/untested_ore*.toml` and `xtask/tests/recovery_bounds.rs`.
+- DESIGN (bd-300.2). `plant coverage --format markdown` shows band limits, dry tonnes, contained grams,
+  tested origins and exclusions with the support and worksheet hash. The optional band test brief below
+  includes this same table so a reviewer can identify the material behind each proposed test.
 - DESIGN (BD-351.S2): `decide coverage-bounds --coverage <smu-worksheet.toml> --input <policy.toml>`
   shares the `plant coverage` loader. Policy testwork provides dated recovery bounds for named physical
   origins. Population revision, domain, route and element must agree. The exact solver derives the

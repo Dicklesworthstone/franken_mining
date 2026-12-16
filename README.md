@@ -117,6 +117,7 @@ The tested material contributes 72 grams. Meeting the target takes 119 grams, le
 47 grams to recover from the untested 60.
 
 ```sh
+fmine plant coverage --input tests/plant/geomet_coverage.toml --format markdown
 fmine decide coverage-bounds --coverage tests/plant/geomet_coverage.toml \
   --input tests/decisions/geomet_coverage_bounds.toml --format markdown
 ```

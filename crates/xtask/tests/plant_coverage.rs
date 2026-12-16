@@ -12,7 +12,7 @@ use fmine_io::omf::json::{self, Json};
 const FIXTURE: &str = include_str!("../../../tests/plant/geomet_coverage.toml");
 static NEXT: AtomicUsize = AtomicUsize::new(0);
 
-fn run(text: &str) -> Envelope {
+fn workspace(text: &str) -> std::path::PathBuf {
     let root = std::env::temp_dir().join(format!(
         "fmine-plant-coverage-{}-{}",
         std::process::id(),
@@ -20,6 +20,11 @@ fn run(text: &str) -> Envelope {
     ));
     std::fs::create_dir_all(&root).expect("synthetic workspace");
     std::fs::write(root.join("coverage.toml"), text).expect("worksheet");
+    root
+}
+
+fn run(text: &str) -> Envelope {
+    let root = workspace(text);
     let command = ["plant", "coverage", "--input", "coverage.toml", "--json"].map(str::to_owned);
     invoke(&command, &root).0
 }
@@ -38,6 +43,37 @@ fn domain(value: &Json) -> &Json {
     &get(get(value, "coverage"), "domains")
         .as_array()
         .expect("domains")[0]
+}
+
+#[test]
+fn coverage_markdown_shows_exact_band_support_and_excluded_origins() {
+    let text = FIXTURE.replace("core-01", "core|raw");
+    let root = workspace(&text);
+    let args = [
+        "plant",
+        "coverage",
+        "--input",
+        "coverage.toml",
+        "--format",
+        "markdown",
+    ]
+    .map(str::to_owned);
+    let (md, code) = fmine_cli::run(&args, &root);
+    assert_eq!(code, 0, "{md}");
+    for field in [
+        "1000 × 1000 × 500 cm",
+        "Au on synthetic-leach",
+        "Submitted test rows: 2",
+        "Distinct tested origins in range: 1",
+        "Outside the SMU range, excluded from coverage — core-02",
+        r"| P00-P80 | P0–P80 | `[1/1, 1/1]` | 80/1 | 80/1 | Covered | core\|raw |",
+        "| P80-P100 | P80–P100 | `(1/1, 3/1]` | 20/1 | 60/1 | Uncovered (OutsideValidity) | - |",
+        "Assumed inputs, internal and uncalibrated",
+        &sha256(text.as_bytes()).to_hex(),
+    ] {
+        assert!(md.contains(field), "missing {field} in {md}");
+    }
+    assert!(!run(&text).to_json().contains("# Geometallurgical coverage"));
 }
 
 #[test]
