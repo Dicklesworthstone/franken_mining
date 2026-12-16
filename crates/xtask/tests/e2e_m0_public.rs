@@ -61,20 +61,34 @@ fn test_bd074_m0_public_e2e_synthetic_double_run_citations_and_refusals() {
         "BD-074 m0_public.sh --synthetic failed (exit {:?}):\n--- stdout ---\n{stdout}\n--- stderr ---\n{stderr}",
         output.status.code()
     );
-    assert!(
-        stdout.contains("\"event\":\"m0_public_e2e\",\"ok\":true,\"lane\":\"synthetic\""),
-        "unexpected m0_public.sh summary output:\n{stdout}"
+    use fmine_io::omf::json::{self, Json};
+    let summary = json::parse(&output.stdout).expect("one M0 summary");
+    assert_eq!(
+        summary.get("event").and_then(Json::as_str),
+        Some("m0_public_e2e")
     );
-    assert!(
-        stdout.contains("\"gate_eligible\":false,\"steps\":5,\"files_logged\":2"),
-        "expected synthetic gate_eligible/steps/files_logged in:\n{stdout}"
+    assert_eq!(summary.get("ok").and_then(Json::as_bool), Some(true));
+    assert_eq!(
+        summary.get("lane").and_then(Json::as_str),
+        Some("synthetic")
     );
-    assert!(
-        stdout.contains("\"uncited_count\":0"),
-        "expected uncited_count == 0 in:\n{stdout}"
+    assert_eq!(
+        summary.get("gate_eligible").and_then(Json::as_bool),
+        Some(false)
     );
+    assert_eq!(summary.get("steps").and_then(Json::u64), Some(5));
+    // BD-333.S2 adds two Q2 workbook pairs to Q1. Count AISC and Mine Stats identities.
+    assert_eq!(summary.get("files_logged").and_then(Json::u64), Some(2 + 4));
+    assert_eq!(
+        summary.get("identities_logged").and_then(Json::u64),
+        Some(95 + 48)
+    );
+    assert_eq!(summary.get("uncited_count").and_then(Json::u64), Some(0));
     let sha = fmine_core::hash::sha256(&std::fs::read(&fmine_bin).expect("fmine bytes")).to_hex();
-    assert!(stdout.contains(&format!(r#""binary_sha256":"{sha}""#)));
+    assert_eq!(
+        summary.get("binary_sha256").and_then(Json::as_str),
+        Some(sha.as_str())
+    );
 
     let wrong = Command::new("bash")
         .arg(root.join("tests/e2e/m0_public.sh"))
