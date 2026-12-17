@@ -27,7 +27,17 @@ fn main() -> Result<(), String> {
         [directory, revision, flag] if flag == "--draft" => january::review(|review| {
             review.export_calendar_draft_to(revision, std::path::Path::new(directory))
         }),
-        [directory, revision, flag, site] if flag == "--site" => {
+        [directory, revision, flag, site, rest @ ..] if flag == "--site" => {
+            let definition = match rest {
+                [] => "aisc@wgc-2018",
+                [opt, id] if opt == "--definition" => id.as_str(),
+                _ => return Err("expected --definition ID after site".into()),
+            };
+            let copper = match definition {
+                "aisc@wgc-2018" | "aic@wgc-2018" => false,
+                "c1.copper@barrick-q2-2026" | "aisc.copper@barrick-q2-2026" => true,
+                _ => return Err("unsupported cost definition".into()),
+            };
             let (book, name, native, ounces, share) = match site.as_str() {
                 "west" => ("WEST", "West", 3, 100, (1, 2)),
                 "west-restated" => ("WEST", "West", 3, 100, (3, 5)),
@@ -35,10 +45,11 @@ fn main() -> Result<(), String> {
                 _ => return Err("expected west, west-restated or east".into()),
             };
             let share = ExactQty::new(share.0, share.1).map_err(|_| "invalid example share")?;
-            scoped_review(book, name, native, ounces, Ownership::Attributable { share },
-                |_| {}, |review| review.export_to(revision, std::path::Path::new(directory)))
+            let (native, quantity) = if copper { (native + 2, ounces * 4) } else { (native, ounces) };
+            march((book, name, native), quantity, Ownership::Attributable { share }, definition,
+                |_| {}, |review| review.export_cost_to(revision, definition, std::path::Path::new(directory)))
         }
-        _ => return Err("expected a new directory and a code revision [--draft | --site west|west-restated|east]".into()),
+        _ => return Err("expected a new directory and a code revision [--draft | --site west|west-restated|east [--definition ID]]".into()),
     }
     .map_err(|e| e.what)?;
     println!("{pin}");
@@ -54,7 +65,6 @@ pub fn review_with<T>(
     scoped_review(book_id, "SITE", 1, 100, Ownership::Full, change, run)
 }
 
-#[allow(clippy::expect_used)]
 pub fn scoped_review<T>(
     book_id: &str,
     site: &str,
@@ -64,7 +74,27 @@ pub fn scoped_review<T>(
     change: impl FnOnce(&mut [SourceMovement]),
     run: impl FnOnce(AiscReview<'_>) -> T,
 ) -> T {
-    let claims = january::scoped_assumptions(site, 2026, 3, ounces, ownership);
+    march(
+        (book_id, site, native),
+        ounces,
+        ownership,
+        "aisc@wgc-2018",
+        change,
+        run,
+    )
+}
+
+#[allow(clippy::expect_used)]
+pub fn march<T>(
+    (book_id, site, native): (&str, &str, u8),
+    quantity: i128,
+    ownership: Ownership,
+    definition: &str,
+    change: impl FnOnce(&mut [SourceMovement]),
+    run: impl FnOnce(AiscReview<'_>) -> T,
+) -> T {
+    let claims = january::cost_assumptions(site, 2026, 3, quantity, ownership, definition);
+    let copper = definition.contains(".copper@");
     let book = BookRow {
         book_id: book_id.into(),
         site: site.into(),
@@ -101,12 +131,17 @@ pub fn scoped_review<T>(
                 amount_minor: if i == 0 { 86_001 } else { 1_000 },
                 dimensions: vec![],
             };
+            let account = match (copper, i) {
+                (true, 1..=10) => "6200",
+                (true, 11..=15) => "6300",
+                _ => "6100",
+            };
             SourceMovement {
                 movement_id: format!("m{i:02}"),
                 cost_center: "mine".into(),
-                product: "Au".into(),
+                product: if copper { "Cu" } else { "Au" }.into(),
                 lines: vec![
-                    line("6100", PostingSide::Debit, 0),
+                    line(account, PostingSide::Debit, 0),
                     line("2100", PostingSide::Credit, 1),
                 ],
             }
@@ -123,24 +158,27 @@ pub fn scoped_review<T>(
             sha256(&[native])
         },
     };
-    let map = AccountCostMap::new(
-        expected.native_book,
-        expected.period,
-        [
-            (
-                "6100",
-                AccountCostTreatment::Map {
-                    item: "on_site_mining_costs",
-                    positive_side: PostingSide::Debit,
-                },
-            ),
-            ("2100", AccountCostTreatment::Exclude),
-        ],
-    )
-    .expect("synthetic account map");
+    let debit = |item| AccountCostTreatment::Map {
+        item,
+        positive_side: PostingSide::Debit,
+    };
+    let mut rules = vec![("2100", AccountCostTreatment::Exclude)];
+    let expenses = if copper {
+        rules.extend([
+            ("6100", debit("cost_of_sales")),
+            ("6200", debit("depreciation_amortization_removed")),
+            ("6300", debit("sustaining_leases")),
+        ]);
+        r#"{"code":"6100","type":"Expense","debits":"1350.01 USD","credits":"0.00 USD","net":"1350.01 USD"},{"code":"6200","type":"Expense","debits":"100.00 USD","credits":"0.00 USD","net":"100.00 USD"},{"code":"6300","type":"Expense","debits":"50.00 USD","credits":"0.00 USD","net":"50.00 USD"}"#
+    } else {
+        rules.push(("6100", debit("on_site_mining_costs")));
+        r#"{"code":"6100","type":"Expense","debits":"1500.01 USD","credits":"0.00 USD","net":"1500.01 USD"}"#
+    };
+    let map = AccountCostMap::new(expected.native_book, expected.period, rules)
+        .expect("synthetic account map");
     let map_hash = sha256(&map.binding_bytes(&claims[0].value));
     let reply = format!(
-        r#"{{"v":1,"event":"trial_balance","book":"{}","certificate":"{}","coordinate":{{"branch":"trunk","known_at":7,"effective":"period:2026-03"}},"data":{{"periods":["2026-03"],"known_at":7,"effective_through":null,"activity":true,"mode":"activity","balanced":true,"dimension":null,"rows":[{{"code":"6100","type":"Expense","debits":"1500.01 USD","credits":"0.00 USD","net":"1500.01 USD"}},{{"code":"2100","type":"Liability","debits":"0.00 USD","credits":"1500.01 USD","net":"-1500.01 USD"}}],"unit_totals":[{{"unit":"USD","debits":"1500.01 USD","credits":"1500.01 USD"}}]}}}}"#,
+        r#"{{"v":1,"event":"trial_balance","book":"{}","certificate":"{}","coordinate":{{"branch":"trunk","known_at":7,"effective":"period:2026-03"}},"data":{{"periods":["2026-03"],"known_at":7,"effective_through":null,"activity":true,"mode":"activity","balanced":true,"dimension":null,"rows":[{expenses},{{"code":"2100","type":"Liability","debits":"0.00 USD","credits":"1500.01 USD","net":"-1500.01 USD"}}],"unit_totals":[{{"unit":"USD","debits":"1500.01 USD","credits":"1500.01 USD"}}]}}}}"#,
         format!("{native:02x}").repeat(16),
         expected.certificate
     );

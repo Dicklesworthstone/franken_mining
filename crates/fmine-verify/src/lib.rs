@@ -48,14 +48,14 @@ fn format_error_fields(err: &VerifyError, fields: &str) -> (String, u8) {
 #[must_use]
 pub fn run_cli(args: &[String]) -> (String, u8) {
     let res = match args.first().map(String::as_str) {
-        Some("aisc") => return checks::aisc::run(&args[1..]),
+        Some("aisc" | "cost") => return checks::aisc::run(args),
         Some("cert") => run_cert(&args[1..]),
         Some("plancert") => run_plancert(&args[1..]),
         Some("cas") => run_cas(&args[1..]),
         Some("synccert") => run_synccert(&args[1..]),
         Some("segment") => run_segment(&args[1..]),
         _ => Err(VerifyError::Usage(
-            "expected: fmine-verify <cert <file> [--inputs-dir <dir>] | plancert <file> [--inputs-dir <dir>] | cas <dir> <root-hex> | synccert <file> | segment <file> | aisc <dir> <certificate-digest> [--compare <regenerated-dir> | --expect-cost <aisc_expectation>] | aisc --subtotal <dir> <digest> <dir> <digest> ...>"
+            "expected: fmine-verify <cert <file> [--inputs-dir <dir>] | plancert <file> [--inputs-dir <dir>] | cas <dir> <root-hex> | synccert <file> | segment <file> | (aisc | cost <definition>) <dir> <certificate-digest> [--compare <regenerated-dir> | --expect-cost <cost_expectation> | --bridge <definition> <dir> <digest>] | (aisc | cost <definition>) --subtotal <dir> <digest> <dir> <digest> ...>"
                 .to_string(),
         )),
     };

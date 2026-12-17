@@ -32,8 +32,18 @@ pub fn scoped_assumptions(
     ounces: i128,
     ownership: Ownership,
 ) -> [Claim<CostInput>; 2] {
-    let definition = "aisc@wgc-2018";
-    let registry = bundled_registry().expect("bundled gold definitions");
+    cost_assumptions(site, year, month, ounces, ownership, "aisc@wgc-2018")
+}
+
+pub fn cost_assumptions(
+    site: &str,
+    year: u16,
+    month: u8,
+    quantity: i128,
+    ownership: Ownership,
+    definition: &str,
+) -> [Claim<CostInput>; 2] {
+    let registry = bundled_registry().expect("bundled cost definitions");
     let input = |value| {
         let x = CostInput {
             scope: Scope {
@@ -54,8 +64,13 @@ pub fn scoped_assumptions(
         let anchor = match x.value {
             CostValue::SoldOunces(_) => SourceAnchor::new(
                 "sold.oz",
-                sha256(ounces.to_string().as_bytes()).0,
+                sha256(quantity.to_string().as_bytes()).0,
                 "whole gold ounces sold",
+            ),
+            CostValue::SoldPounds(_) => SourceAnchor::new(
+                "sold.lb",
+                sha256(quantity.to_string().as_bytes()).0,
+                "whole copper pounds sold",
             ),
             _ => SourceAnchor::new(
                 "rule",
@@ -79,13 +94,18 @@ pub fn scoped_assumptions(
             vec![anchor],
         )
     };
+    let sold = ExactQty::from_integer(quantity);
     [
         input(CostValue::Rule {
             definition: definition.into(),
-            definition_tag: claims::definition_tag(&registry, definition).expect("gold AISC"),
+            definition_tag: claims::definition_tag(&registry, definition).expect("registered cost"),
             complete: true,
         }),
-        input(CostValue::SoldOunces(ExactQty::from_integer(ounces))),
+        input(if definition.contains(".copper@") {
+            CostValue::SoldPounds(sold)
+        } else {
+            CostValue::SoldOunces(sold)
+        }),
     ]
 }
 

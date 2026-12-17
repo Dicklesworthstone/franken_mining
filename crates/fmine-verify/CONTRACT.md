@@ -24,18 +24,28 @@ Std-only offline auditor verifier (`BD-140`, `GOAL-024`, plan §33.6). Verifies 
     the custodian separately. The directory contains `certificate.fmne` (FMT-CERT-1),
     `post-NNNN.fmne` (FMT-POST-1, zero-based contiguous parts), `activity.json`,
     `map.fmne` (ACMP), `profile.fmne` (ASCP) and `sold.oz`. The total limit is 64 MiB.
-  - DESIGN (bd-m23m). The attributed subject requires an ASCP v2 interest in (0, 1] in lowest
+  - DESIGN (bd-m23m). `cost DEFINITION DIR PIN` supports `aisc@wgc-2018` and `aic@wgc-2018`
+    with `sold.oz`, plus `c1.copper@barrick-q2-2026` and `aisc.copper@barrick-q2-2026` with
+    `sold.lb`. The subject, profile, Rule, input list and output digest must agree with the
+    selected definition and unit. `aisc` selects gold AISC. Only that definition permits drafts.
+    The attributed subject requires an ASCP v2 interest in (0, 1] in lowest
     terms. Full-project activity and drafts require ASCP v1. Every interest is checked against
     the approved account map's Rule tag. `--expect-cost VALUE` additionally compares the Rule,
-    USD cents and sold ounces with `payload.aisc_expectation` from an independent monthly
+    USD cents and whole sold units with `payload.cost_expectation` from an independent monthly
     `fmine metrics cost` worksheet. A match does not reconcile individual line allocations.
-  - DESIGN (bd-m23m). `aisc --subtotal DIR PIN DIR PIN ...` checks 2–16 separately pinned
+  - DESIGN (bd-m23m). `cost DEFINITION --subtotal DIR PIN DIR PIN ...` checks 2–16 separately pinned
     retained activity packets (64 MiB each), with no drafts. The issuer, month, accounting
     basis, definition tag and ownership class must agree. Interests can differ between sites.
     Site, local book, native book, FA certificate and ledger batch identities must be disjoint.
-    Sum exact USD cents and sold ounces in site order before division. All amounts are already
+    Sum exact USD cents and sold units in site order before division. All amounts are already
     on the stated basis. Corporate adjustments, eliminations and group completeness are outside
     this subtotal. An incompatible or failed input yields no total.
+  - DESIGN (bd-m23m). `cost FROM DIR PIN --bridge TO DIR PIN` replays both packets under
+    distinct definitions with one sold unit. It requires identical retained activity, postings,
+    sold inputs and sources, revision, scope, interest, native coordinate and account assignments.
+    It returns the signed change (TO minus FROM) in cents and exact USD per sold unit with
+    each change in treatment. The changes must sum to the numerator difference. No draft,
+    operational improvement or savings inference is admissible.
   - DESIGN (bd-ucir). The calendar draft subject uses `draft.json` in place of
     `activity.json`. Its FA period `FYyyyy-Pmm` maps to calendar `yyyy-mm`. The
     `unposted_usd_dry_run` label and `draft_leg` indices distinguish its evidence.
@@ -58,7 +68,7 @@ Std-only offline auditor verifier (`BD-140`, `GOAL-024`, plan §33.6). Verifies 
   - `5` (`FMINE-REF-506`) on missing or unreadable top-level input file/directory;
   - `3` (`FMINE-REF-105`) on incompatible review inputs, duplicate populations or an unrepresentable subtotal.
   - `2` on CLI usage error.
-- Emits no `Claim`s and mutates no files. AISC output includes internal account and
+- Emits no `Claim`s and mutates no files. Monthly cost output includes internal account and
   movement details. Protect it as carefully as the input directory.
 
 ## 4. Invariants
@@ -72,7 +82,7 @@ Std-only offline auditor verifier (`BD-140`, `GOAL-024`, plan §33.6). Verifies 
   - `test_fmine_verify_segment_and_tamper_exits_8`.
 
 ## 5. Refusals
-- `VerifyError::Incompatible` → `FMINE-REF-105` (exit `3`) for worksheet or subtotal mismatch.
+- `VerifyError::Incompatible` → `FMINE-REF-105` (exit `3`) for definition, worksheet, bridge or subtotal mismatch.
 - `VerifyError::Tamper` → `FMINE-REF-505` (exit `8`): CRC32C mismatch, digest mismatch, non-canonical input order, Merkle root mismatch, missing chunk under published root, torn segment tail, or invalid RFC 6962 proof.
 - `VerifyError::MissingOrUnreadable` → `FMINE-REF-506` (exit `5`): requested file or CAS directory does not exist or cannot be read.
 - `VerifyError::Usage` → exit `2`: malformed CLI arguments or malformed 64-character hex digest.
@@ -85,10 +95,10 @@ Not applicable: emits cryptographic verification verdicts rather than domain `Cl
 
 ## 8. Validity domain
 - Single-file / single-store offline verification up to `MAX_FRAME_BYTES` (64 MiB) per frame and `MAX_SEGMENT_BYTES` (256 MiB) per segment.
-- DESIGN. The AISC profile independently checks the posting limits, keyed splits, proof
+- DESIGN. The cost profiles independently check the posting limits, keyed splits, proof
   paths, exact leg and account sums, approved map binding and signed cost arithmetic.
   The result digest commits to the fanout-16 root over the ordered input SHA-256 values
-  and the reduced USD per gold ounce sold. Input failures skip arithmetic. A readable,
+  and the reduced USD per gold ounce or copper pound sold. Input failures skip arithmetic. A readable,
   correctly hashed input set can still fail arithmetic or proof checks.
 
 ## 9. Oracles
@@ -109,7 +119,7 @@ Not applicable: emits cryptographic verification verdicts rather than domain `Cl
 ## 11. Public API
 - `checks::{VerifyError, verify_certificate_bytes, verify_certificate_file, verify_plan_cert_bytes, verify_plan_cert_file, verify_cas_root, verify_sync_cert_bytes, verify_sync_cert_file, verify_segment_file, verify_mmr_inclusion, parse_digest32_hex}`
 - `run_cli(args: &[String]) -> (String, u8)`
-- Binary `fmine-verify` (`cert | plancert | cas | synccert | segment | aisc`).
+- Binary `fmine-verify` (`cert | plancert | cas | synccert | segment | aisc | cost`).
 
 ## 12. Proof obligations
 - `PO-BED-2` (offline MMR prefix-consistency verification): `test_fmine_verify_synccert_mmr_proof_and_tamper_exits_8`.

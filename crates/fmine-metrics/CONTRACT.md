@@ -746,9 +746,10 @@ rounding corners, reversal, stable line order, missing/duplicate lines, basis mi
   remain separate work. Supplied common allocation policies are conditional inputs, not independently
   established equivalence, and bridges are never transferred between assets.
 - DESIGN (bd-m23m). A cost worksheet may declare one calendar month as `YYYY-MM`.
-  `CostReceipt::aisc_expectation` emits the original canonical Rule tag, signed USD cents and
-  whole sold ounces for complete monthly `aisc@wgc-2018` on that ownership basis. Sub-cent
-  amounts or fractional ounces remain exact in the receipt and yield no comparison value.
+  `CostReceipt::cost_expectation` emits the original canonical Rule tag, signed USD cents and
+  whole sold units on that ownership basis for complete unallocated monthly gold AISC/AIC (oz)
+  and copper C1/AISC (lb). Sub-cent numerators or fractional sold units remain exact in the
+  receipt and yield no comparison value. `aisc_expectation` is restricted to `aisc@wgc-2018`.
 - DESIGN (BD-060/BD-061): the exact cost worksheet also admits copper pounds sold under the
   issuer-specific Q2 2026 C1 and copper AISC table definitions. Reconciliation deductions remain
   separate from by-product credits; co-product allocation removes only by-product credits.

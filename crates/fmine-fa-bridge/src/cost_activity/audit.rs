@@ -55,6 +55,16 @@ impl AiscReview<'_> {
         Self::write(self.export(revision)?, directory)
     }
 
+    /// Retained activity only. The requested definition must match the approved account map.
+    pub fn export_cost_to(
+        &self,
+        revision: &str,
+        definition: &str,
+        directory: &Path,
+    ) -> Result<Digest32, Refusal> {
+        Self::write(self.export_cost(revision, definition)?, directory)
+    }
+
     /// Explicit calendar-year convention: FA FYyyyy-Pmm covers calendar yyyy-mm.
     /// Accept only an unposted, independently pinned Original plan.
     pub fn export_calendar_draft_to(
@@ -70,7 +80,7 @@ impl AiscReview<'_> {
         let write_error = |e: std::io::Error| {
             Refusal::new(
                 RefusalCode::InputMissingOrUnreadable506,
-                format!("AISC export: {e}"),
+                format!("cost export: {e}"),
             )
         };
         let mut dir = std::fs::DirBuilder::new();
@@ -99,18 +109,23 @@ impl AiscReview<'_> {
     /// Replay the retained trial balance and export only a closed population. The
     /// native reply remains evidence supplied by the caller, never a new FA attestation.
     pub fn export(&self, revision: &str) -> Result<AiscPacket, Refusal> {
-        self.packet(revision, false)
+        self.export_cost(revision, "aisc@wgc-2018")
+    }
+
+    /// Export one declared cost basis. Never infer a metric from a rate or currency.
+    pub fn export_cost(&self, revision: &str, definition: &str) -> Result<AiscPacket, Refusal> {
+        self.packet(revision, definition, false)
     }
 
     /// Same declared calendar and draft restrictions as `export_calendar_draft_to`.
     pub fn export_calendar_draft(&self, revision: &str) -> Result<AiscPacket, Refusal> {
-        self.packet(revision, true)
+        self.packet(revision, "aisc@wgc-2018", true)
     }
 
-    fn packet(&self, revision: &str, draft: bool) -> Result<AiscPacket, Refusal> {
+    fn packet(&self, revision: &str, definition: &str, draft: bool) -> Result<AiscPacket, Refusal> {
         let internal = Confidentiality::internal();
         if let Some(code) = self.classification.refusal_over(&internal) {
-            return Err(Refusal::new(code, "AISC bundle exceeds Internal scope"));
+            return Err(Refusal::new(code, "cost bundle exceeds Internal scope"));
         }
         for claim in self.claims {
             claim.verify_export_clearance(&internal)?;
@@ -154,6 +169,15 @@ impl AiscReview<'_> {
             &internal,
         )?;
         let result = receipt.cost.summary();
+        let (metric, metal, sold_file) = match (definition, result.unit) {
+            ("aisc@wgc-2018", CostUnit::GoldOunceSold) => ("aisc", "gold", "sold.oz"),
+            ("aic@wgc-2018", CostUnit::GoldOunceSold) => ("aic", "gold", "sold.oz"),
+            ("c1.copper@barrick-q2-2026", CostUnit::CopperPoundSold) => ("c1", "copper", "sold.lb"),
+            ("aisc.copper@barrick-q2-2026", CostUnit::CopperPoundSold) => {
+                ("aisc", "copper", "sold.lb")
+            }
+            _ => return Err(mismatch("unsupported cost definition or sold unit")),
+        };
         let scope = &result.scope;
         let period = scope.period;
         let month = format!("{:04}-{:02}", period.year, period.first_month);
@@ -178,9 +202,8 @@ impl AiscReview<'_> {
             || native.native_book == [0; 16]
             || native.certificate == Digest32([0; 32])
             || native.period != native_period
-            || result.definition != "aisc@wgc-2018"
+            || result.definition != definition
             || !result.declared_complete
-            || result.unit != CostUnit::GoldOunceSold
             || result.primary_metal_share.is_some()
             || result.quantity.den() != 1
             || result.quantity.num() <= 0
@@ -188,18 +211,24 @@ impl AiscReview<'_> {
             || self.map.rules.keys().any(|key| key.len() > 512)
         {
             return Err(mismatch(
-                "requires one matching calendar month, FA book, USD cents and whole gold ounces sold. Drafts require full-project scope",
+                "requires a matching definition, month, FA book, USD cents and whole sold units. Drafts require full-project gold AISC",
             ));
         }
         let sold = self
             .claims
             .iter()
-            .find(|c| matches!(c.value.value, CostValue::SoldOunces(_)))
-            .ok_or_else(|| mismatch("missing sold ounce Claim"))?;
+            .find(|c| {
+                matches!(
+                    (result.unit, &c.value.value),
+                    (CostUnit::GoldOunceSold, CostValue::SoldOunces(_))
+                        | (CostUnit::CopperPoundSold, CostValue::SoldPounds(_))
+                )
+            })
+            .ok_or_else(|| mismatch("missing sold quantity Claim"))?;
         let [source] = sold.anchors.as_slice() else {
             return Err(mismatch("one source for the sold quantity is required"));
         };
-        // This profile accepts only a standalone canonical decimal count of ounces.
+        // The definition and the file name bind the integer to the same sold unit.
         let quantity = result.quantity.num().to_string().into_bytes();
         if sha256(&quantity).0 != source.artifact_sha256
             || source.artifact_path.is_empty()
@@ -208,7 +237,7 @@ impl AiscReview<'_> {
             || source.locator.len() > 4096
         {
             return Err(mismatch(
-                "sold ounce source must hash the exact integer count",
+                "sold quantity source must hash the exact integer count",
             ));
         }
         let folded = fold_slot(slot, self.movements)?;
@@ -229,7 +258,7 @@ impl AiscReview<'_> {
                 .ok_or_else(|| mismatch("account total overflow"))?;
         }
         // DESIGN (bd-m23m). The approved Rule binds the same interest on the
-        // retained costs and sold ounces. Both are already on that basis.
+        // retained costs and sold quantities. Both are already on that basis.
         // Keep full-project and calendar draft packets byte-compatible.
         let mut profile = match scope.ownership {
             Ownership::Full => Encoder::new_frame(*b"ASCP", 1),
@@ -252,7 +281,7 @@ impl AiscReview<'_> {
             &result.definition_tag,
         ] {
             if value.is_empty() || value.len() > 512 {
-                return Err(mismatch("AISC profile field outside bounds"));
+                return Err(mismatch("cost profile field outside bounds"));
             }
             profile.put_str(value);
         }
@@ -312,7 +341,7 @@ impl AiscReview<'_> {
             ),
             ("map.fmne".into(), receipt.approved_mapping_bytes),
             ("profile.fmne".into(), profile.finish()),
-            ("sold.oz".into(), quantity),
+            (sold_file.into(), quantity),
         ]);
         for (index, batch) in folded.batches.iter().enumerate() {
             files.insert(format!("post-{index:04}.fmne"), encode_fmt_post_1(batch)?);
@@ -324,17 +353,20 @@ impl AiscReview<'_> {
         let root = fanout16_root(&inputs.iter().map(|i| i.sha256).collect::<Vec<_>>());
         let rate = result.usd_per_unit;
         let output = format!(
-            "aisc@wgc-2018|{root}|USD/oz-sold|{}/{}",
+            "{definition}|{root}|{}-sold|{}/{}",
+            result.unit.rate_unit(),
             rate.num(),
             rate.den()
         );
+        let class = match scope.ownership {
+            Ownership::Full => "full",
+            Ownership::Attributable { .. } => "attributable",
+        };
         let certificate = Certificate::build(
             if draft {
-                "internal-aisc-calendar-draft-v1"
-            } else if matches!(scope.ownership, Ownership::Attributable { .. }) {
-                "internal-aisc-attributable-gold-sold-v1"
+                "internal-aisc-calendar-draft-v1".to_string()
             } else {
-                "internal-aisc-full-gold-sold-v1"
+                format!("internal-{metric}-{class}-{metal}-sold-v1")
             },
             revision,
             DeterminismClass::Exact,
@@ -343,7 +375,7 @@ impl AiscReview<'_> {
             sha256(output.as_bytes()),
             None,
         )
-        .map_err(|_| mismatch("invalid AISC certificate closure"))?;
+        .map_err(|_| mismatch("invalid cost certificate closure"))?;
         let header = certificate
             .to_bytes()
             .map_err(|_| mismatch("invalid certificate"))?;
@@ -352,7 +384,7 @@ impl AiscReview<'_> {
             .fold(header.len(), |n, b| n.saturating_add(b.len()))
             > 64 * 1024 * 1024
         {
-            return Err(mismatch("AISC bundle exceeds 64 MiB"));
+            return Err(mismatch("cost bundle exceeds 64 MiB"));
         }
         Ok(AiscPacket { certificate, files })
     }

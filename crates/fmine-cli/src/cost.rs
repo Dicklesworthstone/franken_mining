@@ -15,6 +15,7 @@ const MULTI_DRIVER_NO_CLAIM: &str = "Conditional exact cost plan from separately
 pub const USAGE: &str = "metrics cost --input <worksheet.toml> --definition <registered-id> [--fit-driver <history.toml> ...]";
 pub const ROBOT_DOCS_JSON: &str = concat!(
     r#"{"schema":"fmine.cost-worksheet.v1","input":"Regular UTF-8 TOML, at most 4 MiB; actual worksheet and workspace metric registry bytes are SHA-256 bound","fields":["schema","issuer","subject","period","ownership","basis","currency","complete"],"sold_quantity":"For sold definitions supply ounces_sold (gold) or pounds_sold (copper)","produced_quantity":"For per_oz_denominator = produced supply ounces_produced (gold) or pounds_produced (copper). Exactly one quantity across both bases, in individual ounces or pounds.","optional_fields":["ownership_share","gold_share","copper_share"],"cost_rows":["item","usd"],"uu_rows":["id","description","trigger","downside_usd_m"],"values":"Quoted strings. Declare complete as true, period YYYY-MM/YYYYFY/YYYYQn/YYYYHn and full or attributable ownership. USD amounts have at most four fractional digits. Quantities and shares use exact decimals or n/d.","aisc_expectation":"For complete monthly aisc@wgc-2018 with exact cents and whole sold ounces, pass payload.aisc_expectation to fmine-verify aisc DIR PIN --expect-cost VALUE. Checks the declared Rule and both amounts.","monthly_example":"tests/costs/attributed_march.toml","#,
+    r#""cost_expectation":"For complete unallocated monthly cost in exact cents and whole sold units, pass payload.cost_expectation to fmine-verify cost DEFINITION DIR PIN --expect-cost VALUE. Obtain the digest separately.","monthly_copper_example":"tests/costs/attributed_copper_march.toml","#,
     r#""definition":"Explicit registered gold AISC/AIC or copper C1/AISC ID; inherited lines, exclusions, deductions and successor retained; co-product allocations name the same metal as the denominator","output":"Exact numerator, gold ounces or copper pounds on the selected sold or produced basis, USD/oz or USD/lb, signed contribution per input and complete canonical Claim receipts","evidence":"Assumed, Internal, uncalibrated; completeness is a declared assumption","example":"tests/costs/declared_aisc.toml","copper_example":"tests/costs/declared_copper.toml","#,
     r#""driver_rows":{"required":["item","driver","unit","quantity","usd_per_unit"],"optional":["fixed_usd"]},"driver_units":{"tonnes_mined":["dry_t","wet_t"],"tonnes_milled":["dry_t","wet_t"],"haulage":["dry_t_km","wet_t_km"],"electricity":["kWh"],"reagent":["kg"],"labour":["hour"]},"driver_arithmetic":"Nonnegative exact quantity times USD rate plus nonnegative fixed_usd (defaults explicitly to zero); result must fit USD 0.0001 units exactly; no rounding, implicit conversion or duplicate direct/driver item","driver_example":"tests/costs/planned_drivers.toml","#,
     r#""priced_sale_rows":{"required":["metal","unit","quantity_sold","usd_per_unit"],"optional":["royalty_fraction","by_product_credit_fraction"],"rules":"Gold worksheets. One declared sale per gold, silver (troy oz) or copper (lb). At least one gross-sales fraction in [0,1]. Gold quantity equals denominator ounces and cannot supply a by-product credit. Fractions use the same price times quantity and charges must fit USD 0.0001 exactly. Generated items cannot overlap direct or fitted cost pools. Gross sales and treatment are conditional on supplied terms.","example":"tests/costs/priced_sales.toml"},"#,
@@ -134,9 +135,13 @@ pub fn execute(command: &Command, root: &Path) -> Envelope {
             ),
         };
         let expectation = receipt
-            .aisc_expectation()
+            .cost_expectation()
             .map_or_else(String::new, |value| {
-                format!(r#","aisc_expectation":"{value}""#)
+                if receipt.summary().definition == "aisc@wgc-2018" {
+                    format!(r#","cost_expectation":"{value}","aisc_expectation":"{value}""#)
+                } else {
+                    format!(r#","cost_expectation":"{value}""#)
+                }
             });
         let payload = format!(
             "{{\"schema\":\"{}\",\"mode\":\"declared_cost_worksheet\",\"source\":{},\"registry\":{},\"receipt\":{}{model_json}{expectation}}}",

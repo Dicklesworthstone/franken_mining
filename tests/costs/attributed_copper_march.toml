@@ -1,0 +1,24 @@
+# DESIGN (bd-m23m). Synthetic West activity already on the declared share.
+# Two definitions applied retrospectively to exactly the same sold pounds.
+schema = "fmine.cost-worksheet.v1"
+issuer = "synthetic"
+subject = "West"
+period = "2026-03"
+ownership = "attributable"
+ownership_share = "1/2"
+basis = "USD accrual"
+currency = "USD"
+complete = "true"
+pounds_sold = "400"
+
+[[cost]]
+item = "cost_of_sales"
+usd = "1350.01"
+
+[[cost]]
+item = "depreciation_amortization_removed"
+usd = "100.00"
+
+[[cost]]
+item = "sustaining_leases"
+usd = "50.00"

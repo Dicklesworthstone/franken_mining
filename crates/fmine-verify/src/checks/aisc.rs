@@ -74,6 +74,7 @@ impl<'a> Fold<'a> {
         key: &str,
         feed: &str,
         date: &str,
+        trace_lines: bool,
     ) -> Check<()> {
         let mut d = Decoder::open_frame(bytes, *b"POST", 1, 1)?;
         require(
@@ -156,6 +157,9 @@ impl<'a> Fold<'a> {
                 *balance = balance
                     .checked_add(if k.1 == 0 { cents } else { -cents })
                     .ok_or(OVERFLOW)?;
+                if !trace_lines {
+                    continue;
+                }
                 if !self.trace.is_empty() {
                     self.trace.push(',');
                 }
@@ -200,7 +204,56 @@ impl<'a> Fold<'a> {
 type Files = BTreeMap<String, Vec<u8>>;
 
 const DRAFT: &str = "internal-aisc-calendar-draft-v1";
-const ATTRIBUTABLE: &str = "internal-aisc-attributable-gold-sold-v1";
+
+// DESIGN (bd-m23m). Independent wire profiles. Neither the supplied directory
+// nor the magnitude of the rate chooses the metal, unit or definition.
+struct Metric {
+    definition: &'static str,
+    full: &'static str,
+    attributed: &'static str,
+    unit: &'static str,
+    quantity_path: &'static str,
+}
+
+const GOLD_AISC: Metric = Metric {
+    definition: "aisc@wgc-2018",
+    full: "internal-aisc-full-gold-sold-v1",
+    attributed: "internal-aisc-attributable-gold-sold-v1",
+    unit: "oz",
+    quantity_path: "sold.oz",
+};
+const METRICS: &[Metric] = &[
+    GOLD_AISC,
+    Metric {
+        definition: "aic@wgc-2018",
+        full: "internal-aic-full-gold-sold-v1",
+        attributed: "internal-aic-attributable-gold-sold-v1",
+        unit: "oz",
+        quantity_path: "sold.oz",
+    },
+    Metric {
+        definition: "c1.copper@barrick-q2-2026",
+        full: "internal-c1-full-copper-sold-v1",
+        attributed: "internal-c1-attributable-copper-sold-v1",
+        unit: "lb",
+        quantity_path: "sold.lb",
+    },
+    Metric {
+        definition: "aisc.copper@barrick-q2-2026",
+        full: "internal-aisc-full-copper-sold-v1",
+        attributed: "internal-aisc-attributable-copper-sold-v1",
+        unit: "lb",
+        quantity_path: "sold.lb",
+    },
+];
+
+impl Metric {
+    fn admits(&self, subject: &str) -> bool {
+        subject == self.full
+            || subject == self.attributed
+            || (subject == DRAFT && self.definition == GOLD_AISC.definition)
+    }
+}
 
 // DESIGN (bd-m23m). Only ASCP v2 carries an interest. A canonical, positive
 // fraction is part of the approved cost Rule, including an explicit 1/1.
@@ -223,9 +276,9 @@ fn gcd(mut a: i128, mut b: i128) -> i128 {
     a
 }
 
-fn rate(cents: i128, ounces: i128) -> Check<String> {
-    require(ounces > 0, "expected positive sold ounces")?;
-    let denominator = ounces.checked_mul(100).ok_or(OVERFLOW)?;
+fn rate(cents: i128, quantity: i128) -> Check<String> {
+    require(quantity > 0, "expected positive sold quantity")?;
+    let denominator = quantity.checked_mul(100).ok_or(OVERFLOW)?;
     let divisor = gcd(cents.checked_abs().ok_or(OVERFLOW)?, denominator);
     Ok(format!("{}/{}", cents / divisor, denominator / divisor))
 }
@@ -240,7 +293,7 @@ fn source_name(cert: &Certificate) -> &'static str {
 
 fn invalid(detail: &str) -> VerifyError {
     VerifyError::Tamper {
-        kind: "aisc inputs",
+        kind: "cost inputs",
         detail: detail.into(),
     }
 }
@@ -273,14 +326,15 @@ fn reader(dir: &Path) -> impl FnMut(&str) -> Result<Vec<u8>, VerifyError> + '_ {
     }
 }
 
-fn check_inputs(dir: &Path, expected: Digest32) -> Result<(Certificate, Files), VerifyError> {
+fn check_inputs(
+    dir: &Path,
+    expected: Digest32,
+    metric: &Metric,
+) -> Result<(Certificate, Files), VerifyError> {
     let mut read = reader(dir);
     let cert = verify_certificate_bytes(&read("certificate.fmne")?)?;
     if cert.certificate_digest != expected
-        || !matches!(
-            cert.subject_kind.as_str(),
-            "internal-aisc-full-gold-sold-v1" | DRAFT | ATTRIBUTABLE
-        )
+        || !METRICS.iter().any(|m| m.admits(&cert.subject_kind))
         || cert.format_version != 1
         || cert.determinism_class != DeterminismClass::Exact
         || cert.seed_root != 0
@@ -291,12 +345,17 @@ fn check_inputs(dir: &Path, expected: Digest32) -> Result<(Certificate, Files), 
             "unexpected certificate digest, profile or incomplete closure",
         ));
     }
+    if !metric.admits(&cert.subject_kind) {
+        return Err(VerifyError::Incompatible(
+            "certificate is for a different cost definition or sold unit",
+        ));
+    }
     let parts = cert.inputs.len() - 4;
     let names = [source_name(&cert), "map.fmne"]
         .into_iter()
         .map(String::from)
         .chain((0..parts).map(|i| format!("post-{i:04}.fmne")))
-        .chain(["profile.fmne".into(), "sold.oz".into()]);
+        .chain(["profile.fmne".into(), metric.quantity_path.into()]);
     let mut files = BTreeMap::new();
     for (input, name) in cert.inputs.iter().zip(names) {
         if input.role != "internal" || input.locator != name {
@@ -311,9 +370,46 @@ fn check_inputs(dir: &Path, expected: Digest32) -> Result<(Certificate, Files), 
     Ok((cert, files))
 }
 
-struct Replay {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Output {
+    Detail,
+    Subtotal,
+    Bridge,
+}
+
+struct Replay<'a> {
     site: Site,
     details: String,
+    basis: ReviewBasis<'a>,
+    unused_rules: BTreeMap<&'a str, (u8, &'a str)>,
+    rows: Vec<Contribution<'a>>,
+}
+
+// DESIGN (bd-m23m). Compare the declared source independently of the rule
+// and the resulting cost receipt. Activity, postings and sales also have to
+// match byte for byte. A different interest alone invalidates the bridge.
+#[derive(PartialEq, Eq)]
+struct ReviewBasis<'a> {
+    interest: Interest,
+    book: &'a str,
+    issuer: &'a str,
+    site: &'a str,
+    month: &'a str,
+    basis: &'a str,
+    native: [u8; 16],
+    known_at: u64,
+    fa_cert: Digest32,
+    sold_claim: &'a str,
+    source: &'a str,
+    locator: &'a str,
+}
+
+struct Contribution<'a> {
+    account: &'a str,
+    item: &'a str,
+    side: u8,
+    treatment: &'a str,
+    signed: i128,
 }
 
 #[derive(PartialEq, Eq)]
@@ -334,14 +430,19 @@ struct Site {
     fa_cert: Digest32,
     batches: BTreeSet<Digest32>,
     cents: i128,
-    ounces: i128,
+    quantity: i128,
     summary: String,
 }
 
-fn replay(cert: &Certificate, files: &Files) -> Check<Replay> {
+fn replay<'a>(
+    cert: &Certificate,
+    files: &'a Files,
+    selected: &Metric,
+    output: Output,
+) -> Check<Replay<'a>> {
     let (mut d, interest) = profile(&files["profile.fmne"])?;
     require(
-        interest.is_some() == (cert.subject_kind == ATTRIBUTABLE),
+        interest.is_some() == (cert.subject_kind == selected.attributed),
         "certificate and ownership profile disagree",
     )?;
     let book = ident(&mut d, 32)?;
@@ -358,9 +459,23 @@ fn replay(cert: &Certificate, files: &Files) -> Check<Replay> {
     let known_at = d.get_u64()?;
     let fa_cert = Digest32(d.get_fixed()?);
     let metric = d.get_str(512)?;
-    let sold_claim = escape_json(d.get_str(512)?);
-    let source = escape_json(d.get_str(4096)?);
-    let locator = escape_json(d.get_str(4096)?);
+    let review_basis = ReviewBasis {
+        interest,
+        book,
+        issuer,
+        site,
+        month,
+        basis,
+        native,
+        known_at,
+        fa_cert,
+        sold_claim: d.get_str(512)?,
+        source: d.get_str(4096)?,
+        locator: d.get_str(4096)?,
+    };
+    let sold_claim = escape_json(review_basis.sold_claim);
+    let source = escape_json(review_basis.source);
+    let locator = escape_json(review_basis.locator);
     let (year, number) = month.split_once('-').ok_or(Invalid("month"))?;
     let year = year.parse::<u16>().map_err(|_| Invalid("year"))?;
     let number = number.parse::<u8>().map_err(|_| Invalid("month"))?;
@@ -369,7 +484,8 @@ fn replay(cert: &Certificate, files: &Files) -> Check<Replay> {
             && !site.contains(':')
             && !issuer.is_empty()
             && !basis.is_empty()
-            && definition == "aisc@wgc-2018"
+            && definition == selected.definition
+            && year != 0
             && parse_digest32_hex(tag).is_ok()
             && month == format!("{year:04}-{number:02}")
             && (1..=12).contains(&number)
@@ -443,6 +559,7 @@ fn replay(cert: &Certificate, files: &Files) -> Check<Replay> {
             &key,
             feed,
             date,
+            output == Output::Detail,
         )?;
     }
     let draft = cert.subject_kind == DRAFT;
@@ -458,6 +575,7 @@ fn replay(cert: &Certificate, files: &Files) -> Check<Replay> {
         "activity_row"
     };
     let mut items = BTreeMap::new();
+    let mut rows = Vec::new();
     for row in 0..d.get_u64()? {
         let account = ident(&mut d, 64)?;
         let [debit, credit] = fold.totals.remove(account).unwrap_or_default();
@@ -493,6 +611,18 @@ fn replay(cert: &Certificate, files: &Files) -> Check<Replay> {
             _ => return Err(Invalid("account treatment differs from map")),
         };
         cents = cents.checked_add(signed).ok_or(OVERFLOW)?;
+        if output == Output::Bridge {
+            rows.push(Contribution {
+                account,
+                item,
+                side,
+                treatment,
+                signed,
+            });
+        }
+        if output != Output::Detail {
+            continue;
+        }
         if row != 0 {
             accounts.push(',');
         }
@@ -507,17 +637,19 @@ fn replay(cert: &Certificate, files: &Files) -> Check<Replay> {
         fold.totals.is_empty() && items.values().any(|v| *v != "excluded"),
         "unmatched postings or empty cost population",
     )?;
-    let ounces = std::str::from_utf8(&files["sold.oz"])
+    let unit = selected.unit;
+    let sold = &files[selected.quantity_path];
+    let quantity = std::str::from_utf8(sold)
         .ok()
         .and_then(|v| v.parse::<i128>().ok())
-        .filter(|n| *n > 0 && n.to_string().as_bytes() == files["sold.oz"])
-        .ok_or(Invalid("invalid sold ounces"))?;
-    let rate = rate(cents, ounces)?;
+        .filter(|n| *n > 0 && n.to_string().as_bytes() == sold.as_slice())
+        .ok_or(Invalid("invalid sold quantity"))?;
+    let rate = rate(cents, quantity)?;
     let root = fanout16_root(&cert.inputs.iter().map(|i| i.sha256).collect::<Vec<_>>());
-    let output = sha256(format!("aisc@wgc-2018|{root}|USD/oz-sold|{rate}").as_bytes());
+    let output = sha256(format!("{definition}|{root}|USD/{unit}-sold|{rate}").as_bytes());
     require(
         output == cert.output_digest,
-        "recomputed AISC digest differs",
+        "recomputed cost digest differs",
     )?;
     let metric = escape_json(metric);
     let issuer = escape_json(issuer);
@@ -532,14 +664,17 @@ fn replay(cert: &Certificate, files: &Files) -> Check<Replay> {
     let mapping_hash = sha256(&files["map.fmne"]);
     let lines = fold.trace;
     let basis = escape_json(basis);
-    let sold_hash = sha256(&files["sold.oz"]);
+    let sold_hash = sha256(sold);
     let details = format!(
-        r#""integrity":"verified","arithmetic":"verified","confidentiality":"internal","issuer":"{issuer}","code_revision":"{revision}","certificate_digest":"{certificate}","book":"{book}","site":"{site}","month":"{month}",{ownership},"basis":"{basis}","definition":"{definition}","definition_tag":"{tag}","fa_certificate":"{fa_cert}","{hash_field}":"{activity_hash}","map_sha256":"{mapping_hash}","known_at":{known_at},"metric_receipt":"{metric}","cas_root":"{root}","parts":{parts},"numerator_usd_cents":"{cents}","sold_oz":"{ounces}","sold_claim":"{sold_claim}","sold_source":"{source}","sold_locator":"{locator}","sold_sha256":"{sold_hash}","usd_per_oz_sold":"{rate}","output_digest":"{output}","accounts":[{accounts}],"lines":[{lines}],"no_claim":"Arithmetic under the supplied account treatments. No FA authentication, ledger completeness, posting or review authority.""#
+        r#""integrity":"verified","arithmetic":"verified","confidentiality":"internal","issuer":"{issuer}","code_revision":"{revision}","certificate_digest":"{certificate}","book":"{book}","site":"{site}","month":"{month}",{ownership},"basis":"{basis}","definition":"{definition}","definition_tag":"{tag}","fa_certificate":"{fa_cert}","{hash_field}":"{activity_hash}","map_sha256":"{mapping_hash}","known_at":{known_at},"metric_receipt":"{metric}","cas_root":"{root}","parts":{parts},"numerator_usd_cents":"{cents}","sold_{unit}":"{quantity}","sold_claim":"{sold_claim}","sold_source":"{source}","sold_locator":"{locator}","sold_sha256":"{sold_hash}","usd_per_{unit}_sold":"{rate}","output_digest":"{output}","accounts":[{accounts}],"lines":[{lines}],"no_claim":"Arithmetic under the supplied account treatments. No FA authentication, ledger completeness, posting or review authority.""#
     );
     let summary = format!(
-        r#"{{"site":"{site}","book":"{book}",{ownership},"certificate_digest":"{certificate}","fa_certificate":"{fa_cert}","known_at":{known_at},"activity_sha256":"{activity_hash}","numerator_usd_cents":"{cents}","sold_oz":"{ounces}","usd_per_oz_sold":"{rate}"}}"#
+        r#"{{"site":"{site}","book":"{book}",{ownership},"certificate_digest":"{certificate}","fa_certificate":"{fa_cert}","known_at":{known_at},"activity_sha256":"{activity_hash}","numerator_usd_cents":"{cents}","sold_{unit}":"{quantity}","usd_per_{unit}_sold":"{rate}"}}"#
     );
     Ok(Replay {
+        basis: review_basis,
+        unused_rules: treatments,
+        rows,
         site: Site {
             scope: Scope {
                 issuer,
@@ -555,7 +690,7 @@ fn replay(cert: &Certificate, files: &Files) -> Check<Replay> {
             fa_cert,
             batches: fold.batches,
             cents,
-            ounces,
+            quantity,
             summary,
         },
         details,
@@ -645,6 +780,7 @@ fn compare(
                 "regenerated certificate differs"
             }
             "sold.oz" => "sold ounce denominator differs",
+            "sold.lb" => "sold pound denominator differs",
             "map.fmne" => {
                 // The map sorts before the profile. Preserve the actual first
                 // differing bytes while identifying an observed scope change.
@@ -681,25 +817,26 @@ const FLAGS: &str = r#""flags":{"reserve_disclosure_claim":false,"execution_auth
 
 // DESIGN (bd-m23m). Sum independently pinned contributions, never site rates.
 // This subtotal has no corporate adjustments, eliminations or completeness claim.
-fn subtotal(args: &[String]) -> Result<String, VerifyError> {
+fn subtotal(args: &[String], metric: &Metric) -> Result<String, VerifyError> {
     use VerifyError::Incompatible;
     let (pairs, extra) = args.as_chunks::<2>();
     if !(2..=16).contains(&pairs.len()) || !extra.is_empty() {
         return Err(VerifyError::Usage(
-            "aisc --subtotal requires 2 to 16 pairs of <directory> <trusted-certificate-digest>"
-                .into(),
+            "--subtotal requires 2 to 16 pairs of <directory> <trusted-certificate-digest>".into(),
         ));
     }
     let mut sites = Vec::new();
     let mut batches = BTreeSet::new();
     for [directory, pin] in pairs {
-        let (cert, files) = check_inputs(Path::new(directory), parse_digest32_hex(pin)?)?;
+        let (cert, files) = check_inputs(Path::new(directory), parse_digest32_hex(pin)?, metric)?;
         if cert.subject_kind == DRAFT {
             return Err(Incompatible(
                 "an unposted draft cannot enter a retained activity subtotal",
             ));
         }
-        let mut site = replay(&cert, &files).map_err(|e| invalid(e.0))?.site;
+        let mut site = replay(&cert, &files, metric, Output::Subtotal)
+            .map_err(|e| invalid(e.0))?
+            .site;
         if sites.iter().any(|prior: &Site| prior.scope != site.scope) {
             return Err(Incompatible(
                 "issuer, month, basis, ownership class or definition differs",
@@ -722,16 +859,17 @@ fn subtotal(args: &[String]) -> Result<String, VerifyError> {
     sites.sort_by(|a, b| a.name.cmp(&b.name));
     let scope = &sites[0].scope;
     let mut cents = 0i128;
-    let mut ounces = 0i128;
+    let mut quantity = 0i128;
     for site in &sites {
         cents = cents
             .checked_add(site.cents)
             .ok_or(Incompatible("subtotal cents overflow"))?;
-        ounces = ounces
-            .checked_add(site.ounces)
-            .ok_or(Incompatible("subtotal ounces overflow"))?;
+        quantity = quantity
+            .checked_add(site.quantity)
+            .ok_or(Incompatible("subtotal sold quantity overflow"))?;
     }
-    let ratio = rate(cents, ounces).map_err(|e| Incompatible(e.0))?;
+    let ratio = rate(cents, quantity).map_err(|e| Incompatible(e.0))?;
+    let unit = metric.unit;
     let rows = sites
         .iter()
         .map(|site| site.summary.as_str())
@@ -743,21 +881,22 @@ fn subtotal(args: &[String]) -> Result<String, VerifyError> {
         "full"
     };
     Ok(format!(
-        r#""issuer":"{}","month":"{}","basis":"{}","ownership":"{class}","definition":"aisc@wgc-2018","definition_tag":"{}","site_count":{},"sites":[{rows}],"numerator_usd_cents":"{cents}","sold_oz":"{ounces}","usd_per_oz_sold":"{ratio}","no_claim":"Supplied sites only. No corporate adjustments, eliminations, completeness, FA authentication or posting authority.""#,
+        r#""issuer":"{}","month":"{}","basis":"{}","ownership":"{class}","definition":"{}","definition_tag":"{}","site_count":{},"sites":[{rows}],"numerator_usd_cents":"{cents}","sold_{unit}":"{quantity}","usd_per_{unit}_sold":"{ratio}","no_claim":"Supplied sites only. No corporate adjustments, eliminations, completeness, FA authentication or posting authority.""#,
         scope.issuer,
         scope.month,
         scope.basis,
+        metric.definition,
         scope.tag,
         sites.len()
     ))
 }
 
 // Compare the approved scope first. Equal rates can hide a changed interest
-// or offsetting changes in dollars and ounces.
-fn check_expected(site: &Site, raw: &str) -> Result<(), VerifyError> {
+// or offsetting changes in dollars and sold units.
+fn check_expected(site: &Site, raw: &str, metric: &Metric) -> Result<(), VerifyError> {
     let usage = || {
         VerifyError::Usage(
-            "expected the Rule tag, USD cents and whole ounces from payload.aisc_expectation"
+            "expected the Rule tag, USD cents and whole sold units from payload.cost_expectation"
                 .into(),
         )
     };
@@ -770,8 +909,8 @@ fn check_expected(site: &Site, raw: &str) -> Result<(), VerifyError> {
             .ok_or_else(usage)
     };
     let cents = amount(parts.next().ok_or_else(usage)?)?;
-    let ounces = amount(parts.next().ok_or_else(usage)?)?;
-    if ounces <= 0 || parts.next().is_some() || parse_digest32_hex(tag).is_err() {
+    let quantity = amount(parts.next().ok_or_else(usage)?)?;
+    if quantity <= 0 || parts.next().is_some() || parse_digest32_hex(tag).is_err() {
         return Err(usage());
     }
     if tag != site.rule_tag {
@@ -784,18 +923,137 @@ fn check_expected(site: &Site, raw: &str) -> Result<(), VerifyError> {
             "worksheet numerator differs in USD cents",
         ));
     }
-    if ounces != site.ounces {
-        return Err(VerifyError::Incompatible("worksheet sold ounces differ"));
+    if quantity != site.quantity {
+        return Err(VerifyError::Incompatible(if metric.unit == "lb" {
+            "worksheet sold pounds differ"
+        } else {
+            "worksheet sold ounces differ"
+        }));
     }
     Ok(())
 }
 
+fn bridge(args: &[String], from: &Metric) -> Result<String, VerifyError> {
+    use VerifyError::Incompatible;
+    let [dir, pin, _, target, other, other_pin] = args else {
+        return Err(VerifyError::Usage(
+            "expected DIR PIN --bridge DEFINITION DIR PIN".into(),
+        ));
+    };
+    let to = select(target)?;
+    if from.unit != to.unit || from.definition == to.definition {
+        return Err(Incompatible(
+            "choose distinct definitions for the same sold unit",
+        ));
+    }
+    let load = |path: &str, digest: &str, metric| {
+        let (cert, files) = check_inputs(Path::new(path), parse_digest32_hex(digest)?, metric)?;
+        if cert.subject_kind == DRAFT {
+            return Err(Incompatible("a bridge requires retained activity"));
+        }
+        Ok((cert, files))
+    };
+    let (a, first) = load(dir, pin, from)?;
+    let (b, second) = load(other, other_pin, to)?;
+    let left = replay(&a, &first, from, Output::Bridge).map_err(|e| invalid(e.0))?;
+    let right = replay(&b, &second, to, Output::Bridge).map_err(|e| invalid(e.0))?;
+    if left.basis != right.basis || a.code_revision != b.code_revision {
+        return Err(Incompatible(
+            "scope, ownership, FA coordinate, sales source or revision differs",
+        ));
+    }
+    if first.len() != second.len()
+        || first.iter().any(|(name, bytes)| {
+            !matches!(name.as_str(), "map.fmne" | "profile.fmne") && second.get(name) != Some(bytes)
+        })
+    {
+        return Err(Incompatible("activity, postings or sold quantity differs"));
+    }
+    if left.rows.len() != right.rows.len() || left.unused_rules != right.unused_rules {
+        return Err(Incompatible("account population differs"));
+    }
+    let overflow = || Incompatible("definition difference outside exact range");
+    let delta = right
+        .site
+        .cents
+        .checked_sub(left.site.cents)
+        .ok_or_else(overflow)?;
+    let mut sum = 0_i128;
+    let mut changes = Vec::new();
+    for (old, new) in left.rows.iter().zip(&right.rows) {
+        if (old.account, old.item, old.side) != (new.account, new.item, new.side) {
+            return Err(Incompatible("account order, item or positive side differs"));
+        }
+        if old.treatment == new.treatment {
+            continue;
+        }
+        let change = new.signed.checked_sub(old.signed).ok_or_else(overflow)?;
+        sum = sum.checked_add(change).ok_or_else(overflow)?;
+        changes.push(format!(
+            r#"{{"account":"{}","item":"{}","from":"{}","to":"{}","delta_usd_cents":"{change}"}}"#,
+            old.account,
+            escape_json(old.item),
+            old.treatment,
+            new.treatment
+        ));
+    }
+    if sum != delta {
+        return Err(Incompatible(
+            "account changes do not explain the numerator difference",
+        ));
+    }
+    let unit = from.unit;
+    let ratio = rate(delta, left.site.quantity).map_err(|_| overflow())?;
+    Ok(format!(
+        r#""issuer":"{}","month":"{}","basis":"{}","from_definition":"{}","to_definition":"{}","from_definition_tag":"{}","to_definition_tag":"{}","from":{},"to":{},"changes":[{}],"delta_usd_cents":"{delta}","delta_usd_per_{unit}_sold":"{ratio}","no_claim":"Difference under supplied rules on the same retained inputs. No savings, completeness, posting or approval claim.""#,
+        left.site.scope.issuer,
+        left.site.scope.month,
+        left.site.scope.basis,
+        from.definition,
+        to.definition,
+        left.site.scope.tag,
+        right.site.scope.tag,
+        left.site.summary,
+        right.site.summary,
+        changes.join(",")
+    ))
+}
+
+fn select(definition: &str) -> Result<&'static Metric, VerifyError> {
+    METRICS
+        .iter()
+        .find(|m| m.definition == definition)
+        .ok_or_else(|| VerifyError::Usage("unknown monthly cost definition".into()))
+}
+
 pub(crate) fn run(args: &[String]) -> (String, u8) {
-    if args.first().is_some_and(|arg| arg == "--subtotal") {
+    let (kind, metric, args) = match args {
+        [verb, rest @ ..] if verb == "aisc" => ("aisc", &GOLD_AISC, rest),
+        [verb, definition, rest @ ..] if verb == "cost" => {
+            let selected = match select(definition) {
+                Ok(value) => value,
+                Err(error) => return format_error(&error),
+            };
+            ("cost", selected, rest)
+        }
+        _ => return format_error(&VerifyError::Usage("expected cost <definition>".into())),
+    };
+    let requested = if kind == "cost" {
+        format!(r#""requested_definition":"{}","#, metric.definition)
+    } else {
+        String::new()
+    };
+    let subtotal_mode = args.first().is_some_and(|arg| arg == "--subtotal");
+    if subtotal_mode || args.get(2).is_some_and(|arg| arg == "--bridge") {
+        let (stage, result) = if subtotal_mode {
+            ("subtotal", subtotal(&args[1..], metric))
+        } else {
+            ("bridge", bridge(args, metric))
+        };
         let fields = format!(
-            r#""kind":"aisc","command":"fmine-verify aisc --subtotal","stage":"subtotal","confidentiality":"internal",{FLAGS},"#
+            r#""kind":"{kind}","command":"fmine-verify {kind} --{stage}",{requested}"stage":"{stage}","confidentiality":"internal",{FLAGS},"#
         );
-        return match subtotal(&args[1..]) {
+        return match result {
             Ok(body) => (
                 format!(r#"{{"status":"verified","exit_code":0,{fields}{body}}}"#),
                 0,
@@ -808,31 +1066,31 @@ pub(crate) fn run(args: &[String]) -> (String, u8) {
         [directory, pin, flag, other] if flag == "--compare" => (directory, pin, Some(other), None),
         [directory, pin, flag, value] if flag == "--expect-cost" => (directory, pin, None, Some(value)),
         _ => return format_error(&VerifyError::Usage(
-            "expected: fmine-verify aisc <dir> <certificate-digest> [--compare <regenerated-dir> | --expect-cost <aisc_expectation>]"
+            "expected: fmine-verify (aisc | cost <definition>) <dir> <certificate-digest> [--compare <regenerated-dir> | --expect-cost <cost_expectation> | --bridge <definition> <dir> <digest>]"
                 .into(),
         )),
     };
-    let command = if candidate.is_some() {
-        "fmine-verify aisc --compare"
+    let suffix = if candidate.is_some() {
+        " --compare"
     } else if expected.is_some() {
-        "fmine-verify aisc --expect-cost"
+        " --expect-cost"
     } else {
-        "fmine-verify aisc"
+        ""
     };
     let mut fields = format!(
-        r#""kind":"aisc","command":"{command}","receipt":"{}",{FLAGS},"#,
+        r#""kind":"{kind}","command":"fmine-verify {kind}{suffix}",{requested}"receipt":"{}",{FLAGS},"#,
         escape_json(pin)
     );
-    let loaded =
-        parse_digest32_hex(pin).and_then(|digest| check_inputs(Path::new(directory), digest));
+    let loaded = parse_digest32_hex(pin)
+        .and_then(|digest| check_inputs(Path::new(directory), digest, metric));
     let (cert, files) = match loaded {
         Ok(pair) => pair,
         Err(error @ VerifyError::Usage(_)) => return format_error(&error),
         Err(error) => {
-            let integrity = if error.exit_code() == 5 {
-                "missing_or_unreadable"
-            } else {
-                "failed"
+            let integrity = match error.exit_code() {
+                3 => "incompatible_profile",
+                5 => "missing_or_unreadable",
+                _ => "failed",
             };
             return crate::format_error_fields(
                 &error,
@@ -848,10 +1106,10 @@ pub(crate) fn run(args: &[String]) -> (String, u8) {
         "retained_activity"
     };
     let _ = write!(fields, r#""evidence":"{evidence}","#);
-    match replay(&cert, &files) {
-        Ok(Replay { site, details }) => {
+    match replay(&cert, &files, metric, Output::Detail) {
+        Ok(Replay { site, details, .. }) => {
             let stage = if let Some(value) = expected {
-                if let Err(error) = check_expected(&site, value) {
+                if let Err(error) = check_expected(&site, value, metric) {
                     return crate::format_error_fields(
                         &error,
                         &format!(

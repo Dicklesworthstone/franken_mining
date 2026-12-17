@@ -137,30 +137,40 @@ fn unchanged_cost_cannot_mask_an_ownership_substitution() {
     }
 }
 
-#[test]
-fn declared_month_challenges_independently_pinned_activity() {
+fn worksheet(input: &str, definition: &str) -> String {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let (out, status) = fmine_cli::run(
         &[
             "metrics".into(),
             "cost".into(),
             "--input".into(),
-            "tests/costs/attributed_march.toml".into(),
+            input.into(),
             "--definition".into(),
-            "aisc@wgc-2018".into(),
+            definition.into(),
             "--json".into(),
         ],
         &root,
     );
     assert_eq!(status, 0, "{out}");
     let value = out
-        .split_once(r#""aisc_expectation":""#)
+        .split_once(r#""cost_expectation":""#)
         .unwrap()
         .1
         .split('"')
         .next()
         .unwrap();
-    assert!(value.ends_with(":150001:100"), "{out}");
+    if definition == "aisc@wgc-2018" {
+        assert!(out.contains(&format!(r#""aisc_expectation":"{value}""#)));
+    } else {
+        assert!(!out.contains("aisc_expectation"));
+    }
+    value.into()
+}
+
+#[test]
+fn declared_month_challenges_independently_pinned_activity() {
+    let value = &worksheet("tests/costs/attributed_march.toml", "aisc@wgc-2018");
+    assert!(value.ends_with(":150001:100"), "{value}");
     let check = |p: &AiscPacket, expected: &str, code, detail: &str| {
         let dir = written(p, "worksheet-check");
         let (rc, json) = run_bin(&[
@@ -196,6 +206,232 @@ fn declared_month_challenges_independently_pinned_activity() {
         "sold ounces differ",
     );
     check(&west, &format!("{value}:extra"), 2, "USAGE_ERROR");
+}
+
+const C1: &str = "c1.copper@barrick-q2-2026";
+const CU_AISC: &str = "aisc.copper@barrick-q2-2026";
+
+fn march_cost(definition: &str, east: bool) -> AiscPacket {
+    let (book, qty, share) = if east {
+        (("EAST", "East", 6), 800, ExactQty::new(9, 20))
+    } else if definition == "aic@wgc-2018" {
+        (("WEST", "West", 3), 100, ExactQty::new(1, 2))
+    } else {
+        (("WEST", "West", 5), 400, ExactQty::new(1, 2))
+    };
+    demo::march(
+        book,
+        qty,
+        Ownership::Attributable {
+            share: share.unwrap(),
+        },
+        definition,
+        |_| {},
+        |r| {
+            assert!(r.export("test-revision").is_err());
+            r.export_cost("test-revision", definition).unwrap()
+        },
+    )
+}
+
+fn check_cost(p: &AiscPacket, definition: &str, value: &str, code: i32) -> String {
+    let dir = written(p, "monthly-cost");
+    let (rc, json) = run_bin(&[
+        "cost",
+        definition,
+        dir.path().to_str().unwrap(),
+        &p.certificate.certificate_digest.to_hex(),
+        "--expect-cost",
+        value,
+    ]);
+    assert_eq!(rc, code, "{json}");
+    assert_eq!(json.contains("matched_expectation"), code == 0);
+    println!("{json}");
+    json
+}
+
+#[test]
+fn equal_gold_rates_do_not_make_aic_and_aisc_interchangeable() {
+    let aic = march_cost("aic@wgc-2018", false);
+    let pin = aic.certificate.certificate_digest;
+    let input = "tests/costs/attributed_march.toml";
+    let expected = worksheet(input, "aic@wgc-2018");
+    let other = worksheet(input, "aisc@wgc-2018");
+    assert!(expected.ends_with(":150001:100") && other.ends_with(":150001:100"));
+    assert!(check_cost(&aic, "aic@wgc-2018", &expected, 0).contains(r#""sold_oz":"100""#));
+    assert!(check_cost(&aic, "aic@wgc-2018", &other, 3).contains("worksheet Rule differs"));
+    assert!(run(&aic, pin, "wrong-definition", 3).contains("different cost definition"));
+}
+
+#[test]
+fn copper_replays_one_activity_under_both_rules_and_checks_sold_pounds() {
+    let input = "tests/costs/attributed_copper_march.toml";
+    let mut c1 = march_cost(C1, false);
+    let aisc = march_cost(CU_AISC, false);
+    for name in [
+        "activity.json",
+        "post-0000.fmne",
+        "post-0001.fmne",
+        "sold.lb",
+    ] {
+        assert_eq!(c1.files[name], aisc.files[name]);
+    }
+    let first = worksheet(input, C1);
+    let second = worksheet(input, CU_AISC);
+    assert!(first.ends_with(":125001:400") && second.ends_with(":130001:400"));
+    let base = check_cost(&c1, C1, &first, 0);
+    let total = check_cost(&aisc, CU_AISC, &second, 0);
+    for json in [&base, &total] {
+        assert!(json.contains(r#""sold_lb":"400""#) && !json.contains("sold_oz"));
+        assert!(json.contains(r#""included_cents":"-10000""#));
+        assert!(json.contains(r#""execution_authorized":false"#));
+    }
+    assert!(base.contains(r#""usd_per_lb_sold":"125001/40000""#));
+    assert!(base.contains(r#""item":"sustaining_leases","treatment":"excluded""#));
+    assert!(total.contains(r#""usd_per_lb_sold":"130001/40000""#));
+    assert!(total.contains(r#""item":"sustaining_leases","treatment":"cost""#));
+    assert!(check_cost(&c1, C1, &second, 3).contains("worksheet Rule differs"));
+    assert!(check_cost(&c1, CU_AISC, &second, 3).contains("different cost definition"));
+    let wrong = first.replace(":400", ":401");
+    assert!(check_cost(&c1, C1, &wrong, 3).contains("sold pounds differ"));
+    c1.files.insert("sold.lb".into(), b"401".to_vec());
+    assert!(check_cost(&c1, C1, &first, 8).contains("sold.lb"));
+}
+
+fn bridge(from: &str, left: &AiscPacket, to: &str, right: &AiscPacket, expected: i32) -> String {
+    let a = written(left, "bridge-from");
+    let b = written(right, "bridge-to");
+    let (exit, json) = run_bin(&[
+        "cost",
+        from,
+        a.path().to_str().unwrap(),
+        &left.certificate.certificate_digest.to_hex(),
+        "--bridge",
+        to,
+        b.path().to_str().unwrap(),
+        &right.certificate.certificate_digest.to_hex(),
+    ]);
+    assert_eq!(exit, expected, "{json}");
+    assert_eq!(json.contains("delta_usd_cents"), expected == 0);
+    assert!(json.contains(r#""execution_authorized":false"#));
+    println!("{json}");
+    json
+}
+
+#[test]
+fn bridge_explains_only_treatment_changes_on_unchanged_evidence() {
+    let c1 = march_cost(C1, false);
+    let mut sustaining = march_cost(CU_AISC, false);
+    let result = bridge(C1, &c1, CU_AISC, &sustaining, 0);
+    assert!(result.contains(r#""changes":[{"account":"6300","item":"sustaining_leases","from":"excluded","to":"cost","delta_usd_cents":"5000"}]"#));
+    assert!(result.contains(r#""delta_usd_per_lb_sold":"1/8""#));
+    let reverse = bridge(CU_AISC, &sustaining, C1, &c1, 0);
+    assert!(reverse.contains(r#""delta_usd_per_lb_sold":"-1/8""#));
+    sustaining.files.insert("sold.lb".into(), b"401".to_vec());
+    assert!(bridge(C1, &c1, CU_AISC, &sustaining, 8).contains("sold.lb"));
+
+    let gold = "aisc@wgc-2018";
+    let all = "aic@wgc-2018";
+    let original = attributed("WEST", "West", 3, 100, 1, 2);
+    let aic = march_cost(all, false);
+    let zero = bridge(gold, &original, all, &aic, 0);
+    assert!(zero.contains(r#""changes":[],"delta_usd_cents":"0","delta_usd_per_oz_sold":"0/1""#));
+    assert!(bridge(gold, &original, C1, &c1, 3).contains("same sold unit"));
+    let changed = attributed("WEST", "West", 3, 100, 3, 5);
+    assert!(bridge(gold, &changed, all, &aic, 3).contains("ownership"));
+    let reposted = demo::scoped_review(
+        "WEST",
+        "West",
+        3,
+        100,
+        Ownership::Attributable {
+            share: ExactQty::new(1, 2).unwrap(),
+        },
+        |movements| movements[64].movement_id = "z00".into(),
+        |r| r.export("test-revision").unwrap(),
+    );
+    assert!(bridge(gold, &reposted, all, &aic, 3).contains("postings"));
+}
+
+#[test]
+fn gold_bridge_distinguishes_non_sustaining_leases_from_a_remapped_account() {
+    use fmine_fa_bridge::cost_activity::{AccountCostMap, AccountCostTreatment};
+    let packet = |definition: &str, item: &str| {
+        demo::march(
+            ("WEST", "West", 3),
+            100,
+            Ownership::Full,
+            definition,
+            |m| m[1].lines[0].account = "6200".into(),
+            |r| {
+                let debit = |item| AccountCostTreatment::Map {
+                    item,
+                    positive_side: fmine_fa_bridge::PostingSide::Debit,
+                };
+                let map = AccountCostMap::new(
+                    r.expected.native_book,
+                    r.expected.period,
+                    [
+                        ("6100", debit("on_site_mining_costs")),
+                        ("6200", debit(item)),
+                        ("2100", AccountCostTreatment::Exclude),
+                    ],
+                )
+                .unwrap();
+                let approved = sha256(&map.binding_bytes(&r.claims[0].value));
+                let reply = String::from_utf8(r.reply.to_vec()).unwrap().replace(
+                    r#""1500.01 USD","credits":"0.00 USD","net":"1500.01 USD""#,
+                    r#""1490.01 USD","credits":"0.00 USD","net":"1490.01 USD"},{"code":"6200","type":"Expense","debits":"10.00 USD","credits":"0.00 USD","net":"10.00 USD""#,
+                );
+                AiscReview {
+                    map: &map,
+                    approved_map_sha256: approved,
+                    reply: reply.as_bytes(),
+                    reply_sha256: sha256(reply.as_bytes()),
+                    ..r
+                }
+                .export_cost("test-revision", definition)
+                .unwrap()
+            },
+        )
+    };
+    let from = "aisc@wgc-2018";
+    let to = "aic@wgc-2018";
+    let item = "non_sustaining_leases";
+    let left = packet(from, item);
+    let result = bridge(from, &left, to, &packet(to, item), 0);
+    assert!(result.contains(r#""delta_usd_per_oz_sold":"1/10""#));
+    assert!(result.contains(r#""item":"non_sustaining_leases""#));
+    let changed = packet(to, "lease_payments");
+    assert!(bridge(from, &left, to, &changed, 3).contains("account order, item or positive side"));
+}
+
+#[test]
+fn copper_subtotal_weights_pounds_and_refuses_mixed_definitions() {
+    let subtotal = |left: &AiscPacket, right: &AiscPacket, expected| {
+        let a = written(left, "copper-left");
+        let b = written(right, "copper-right");
+        let (exit, json) = run_bin(&[
+            "cost",
+            C1,
+            "--subtotal",
+            a.path().to_str().unwrap(),
+            &left.certificate.certificate_digest.to_hex(),
+            b.path().to_str().unwrap(),
+            &right.certificate.certificate_digest.to_hex(),
+        ]);
+        assert_eq!(exit, expected, "{json}");
+        println!("{json}");
+        json
+    };
+    let west = march_cost(C1, false);
+    let east = march_cost(C1, true);
+    let total = subtotal(&west, &east, 0);
+    assert_eq!(total, subtotal(&east, &west, 0));
+    assert!(total.contains(
+        r#""numerator_usd_cents":"250002","sold_lb":"1200","usd_per_lb_sold":"41667/20000""#
+    ));
+    assert!(subtotal(&west, &march_cost(CU_AISC, true), 3).contains("different cost definition"));
 }
 
 #[test]

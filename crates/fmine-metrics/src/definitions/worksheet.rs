@@ -733,14 +733,31 @@ impl CostReceipt {
     /// This checks declared amounts, never the provenance of retained FA rows.
     #[must_use]
     pub fn aisc_expectation(&self) -> Option<String> {
+        if self.summary().definition != "aisc@wgc-2018" {
+            return None;
+        }
+        self.cost_expectation()
+    }
+
+    /// DESIGN (bd-m23m). The declared Rule binds the unit through the registered
+    /// definition. A numerator must be expressible in exact cents, without rounding.
+    #[must_use]
+    pub fn cost_expectation(&self) -> Option<String> {
         let s = self.summary();
-        if s.definition != "aisc@wgc-2018"
-            || !s.declared_complete
+        match (s.definition.as_str(), s.unit) {
+            ("aisc@wgc-2018" | "aic@wgc-2018", CostUnit::GoldOunceSold)
+            | (
+                "c1.copper@barrick-q2-2026" | "aisc.copper@barrick-q2-2026",
+                CostUnit::CopperPoundSold,
+            ) => {}
+            _ => return None,
+        }
+        if !s.declared_complete
             || s.scope.period.first_month != s.scope.period.last_month
-            || s.unit != CostUnit::GoldOunceSold
             || s.primary_metal_share.is_some()
             || s.quantity.den() != 1
             || s.quantity.num() <= 0
+            || s.quantity.num().checked_mul(100).is_none()
             || 100 % s.numerator_usd.den() != 0
         {
             return None;

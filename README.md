@@ -361,6 +361,42 @@ changed=$(cargo run --quiet -p fmine-verify --example aisc_review -- "$review/ch
 cargo run --quiet -p fmine-verify -- aisc "$review/changed" "$changed" --expect-cost "$expected"
 ```
 
+### Why did copper AISC come out 12.5 cents per pound above C1?
+
+**INFERENCE from the [synthetic March worksheet](tests/costs/attributed_copper_march.toml)
+and [registered rules](registries/metrics.toml).** West sold 400 lb on its stated 50% basis.
+Both definitions start with $1,350.01 and deduct $100 of depreciation and amortization.
+Only copper AISC includes $50 of sustaining leases. That single account explains the
+entire difference between $3.125025/lb and $3.250025/lb. The sales and postings stay fixed.
+These are invented amounts under the named definitions, with no inference about issuer results.
+
+```sh
+review="$(mktemp -d)"
+revision="$(git rev-parse HEAD)"
+for rule in c1.copper@barrick-q2-2026 aisc.copper@barrick-q2-2026; do
+  expected=$(cargo run --quiet -p fmine-cli --bin fmine -- metrics cost \
+    --input tests/costs/attributed_copper_march.toml --definition "$rule" --json |
+    jq -er '.payload.cost_expectation') || exit 1
+  pin=$(cargo run --quiet -p fmine-verify --example aisc_review -- \
+    "$review/$rule" "$revision" --site west --definition "$rule") || exit 1
+  case "$rule" in c1.*) c1_pin="$pin" ;; aisc.*) aisc_pin="$pin" ;; esac
+  cargo run --quiet -p fmine-verify -- cost "$rule" "$review/$rule" "$pin" --expect-cost "$expected" |
+    jq -e 'select(.status == "verified") | {definition, sold_lb, usd_per_lb_sold, accounts}' || exit 1
+done
+c1=c1.copper@barrick-q2-2026
+aisc=aisc.copper@barrick-q2-2026
+cargo run --quiet -p fmine-verify -- cost "$c1" "$review/$c1" "$c1_pin" \
+  --bridge "$aisc" "$review/$aisc" "$aisc_pin"
+```
+
+**DESIGN.** The last command reports the change from the first definition to the second.
+Look for account `6300`, `delta_usd_cents` of `5000` and `delta_usd_per_lb_sold` of `1/8`.
+A different ownership fraction, account assignment or source posting prevents that attribution.
+
+**DESIGN.** Use `aic@wgc-2018` or `aisc@wgc-2018` with the gold worksheet for ounces.
+Each review needs its own trusted digest. Use `cost "$rule" --subtotal DIR PIN DIR PIN` for
+distinct sites under one definition. Mixing definitions fails even at identical rates.
+
 ### Do the three costs per ounce use the same sales volume?
 
 ```sh
