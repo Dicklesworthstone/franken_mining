@@ -927,7 +927,7 @@ pub fn execute_with_clock(command: &Command, root: &Path, clock: &dyn WallClock)
                             executive.card,
                             executive.claim_id,
                             None,
-                            Some(executive.not_before_ns),
+                            Some((executive.not_before_ns, executive.expires_before_ns)),
                         )
                     } else if let Choice::ActNow(action) = choice
                         && let Some((card, claim_id)) =
@@ -953,7 +953,7 @@ pub fn execute_with_clock(command: &Command, root: &Path, clock: &dyn WallClock)
                         "decision journal: decision id already exists; retain the original and use a new id",
                     ));
                 }
-                let (card, claim_id, policy_snapshot, not_before_ns) =
+                let (card, claim_id, policy_snapshot, recording_window) =
                     if let Some(observation) = &observation {
                         let (card, claim_id) =
                             observation.prepare(&journal, &history, choice, &text)?;
@@ -995,10 +995,13 @@ pub fn execute_with_clock(command: &Command, root: &Path, clock: &dyn WallClock)
                 }
                 journal.append(&operation, clock, |record, header| {
                     let (earliest, latest) = header.time_bounds(record.observed_ns)?;
-                    if not_before_ns.is_some_and(|bound| i128::from(earliest) < bound) {
+                    if recording_window.is_some_and(|(start, _)| i128::from(earliest) < start) {
                         return Err(invalid(
                             "executive worksheet date is after the earliest possible recording time (UTC)",
                         ));
+                    }
+                    if recording_window.and_then(|(_,end)| end).is_some_and(|end| i128::from(latest) >= end) {
+                        return Err(invalid("the latest possible recording time exceeds the offer expiry (UTC)"));
                     }
                     if let Some(observation) = &observation {
                         observation.available_at(earliest)?;

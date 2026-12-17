@@ -416,6 +416,21 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
   names its source and reported availability date. The parser refuses future evidence, unknown fields,
   invalid dates, duplicate options and mismatched scopes. JSON retains original bytes as UTF-8 and SHA-256.
   Markdown identifies the source rows. None of the modes mutates an authority ledger.
+  - DESIGN (bd-84gk). [Gold deal](../../tests/capital/executive_deal.toml) uses `decision = "gold_deal"`
+    with a single dated offer, resource basis and versioned technical screen plus one to thirteen
+    joint scenarios. Use quoted decimals or fractions for quantities and weights. Gold price must match
+    the positive screen deck in every scenario. Each weight is positive and all sum to one. Scenario
+    IDs are unique. Up to four signals can recur. The offer declares `basis = "public_only"` and
+    `insider_list = "none"`. These declarations do not check actual access rights or make private
+    inputs safe to use. The worksheet is retained verbatim. Costs, availability dates and probability
+    weights are assumptions. See [the capital contract](../fmine-capital/CONTRACT.md) for valuation.
+    The brief compares downside and upfront limits. JSON `payload.deal.result` retains exact ratios
+    for the four alternatives, exercise policy, paired state payoffs and screen distances.
+    Only a funded `walk`, `buy`, `stake` or `earn` with its reviewed digest from `journal_actions`
+    can be recorded. The full clock uncertainty interval must fit from the start of the worksheet day
+    through the end of the offer expiry day in UTC. A revision changes the digest. The journal retains
+    the reviewed inputs and result under the existing size cap. This local record supplies neither an
+    authenticated live deal nor evidence of subsequent exercise or financial performance.
   - Procurement uses whole nominal USD and two checkpoints at one expressly named paying entity. Cash
     balances exclude **both** proposed expenditures at both dates. The deposit is credited on purchase.
     Total cancellation cost includes forfeiture and is settled net of the deposit at review; a negative

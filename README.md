@@ -27,6 +27,31 @@ can assess forecasts against later outcomes. These three CLI examples run on che
 [blend planning](docs/cli/WORKED_EXAMPLES.md#bound-a-recovery-decision-with-untested-ore), and
 [forecast assessment](docs/cli/WORKED_EXAMPLES.md#assess-a-frozen-forecast-cohort).
 
+### How much can we offer for the right to drill first?
+
+**DESIGN.** Compare an outright purchase, a minority stake, a staged earn-in and walking away using
+[this synthetic gold deal](tests/capital/executive_deal.toml). The brief shows what the buyer could pay
+upfront while matching its best funded alternative. JSON adds the cash limits and payoffs by scenario.
+
+```sh
+fmine decide program tests/capital/executive_deal.toml --brief
+fmine decide program tests/capital/executive_deal.toml --json
+```
+
+**INFERENCE from the example.** A $35 million drilling fee buys the right to pay $160 million for half
+the project after seeing the results. Exercising only on a positive signal gives $15.4 million in expected
+net present value. The minority stake gives $1.28 million. Walking away gives zero. The earn-in can lose
+the entire fee, compared with a worst modeled loss of $23.2 million on the stake.
+
+In a copy, set `fee_usd` to `49120000`. The earn-in and stake tie. One dollar more puts the stake ahead.
+Using walk-away alone as the benchmark would allow $50.4 million. Now set the positive case's
+`review_room_usd` to `195000000`. The fee ceiling drops to $35 million because the buyer must still
+fund the exercise payment. These are conditional values from invented scenarios. Use public inputs only.
+
+**INFERENCE.** At the original terms, a positive drilling result needs an assumed probability of
+at least 5/18 (27.78% rounded) for the earn-in to match walking away. Change `buy_usd` to
+`370000000`. Now buying outright leads above 101/180 (56.11%). The worksheet assumes 40%.
+
 ### How much would you pay to study a mine before investing?
 
 **DESIGN.** In [the offline review](#test-the-downloadable-mine-review), choose **Price a study before

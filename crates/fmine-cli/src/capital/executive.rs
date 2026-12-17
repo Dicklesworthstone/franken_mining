@@ -18,6 +18,7 @@ use crate::{Envelope, json_string as js, worksheet_input};
 use worksheet_input::markdown_cell as cell;
 
 mod care;
+mod deal;
 mod deck;
 mod hedge;
 mod insurance;
@@ -151,6 +152,7 @@ pub(crate) struct ExecutiveSnapshot {
     pub card: String,
     pub claim_id: String,
     pub not_before_ns: i128,
+    pub expires_before_ns: Option<i128>,
 }
 
 pub(super) fn journal_snapshot(
@@ -180,11 +182,24 @@ pub(super) fn journal_snapshot(
         Some(TomlValue::Str(mode)) if mode == "common_price_deck" => {
             ("decision.common-price-deck/1", "common-price-deck/v1")
         }
+        Some(TomlValue::Str(mode)) if mode == "gold_deal" => {
+            ("decision.gold-deal/1", "gold-deal/v1")
+        }
         _ => {
             return Err(invalid(
                 "executive worksheet does not support a journal choice",
             ));
         }
+    };
+    let expires_before_ns = if domain == "gold-deal/v1" {
+        // The dated offer was validated in deal::evaluate. Its last valid day is inclusive.
+        let Some(TomlValue::Str(expires)) = table(doc, "offer")?.get("expires").map(|f| &f.value)
+        else {
+            return Err(invalid("gold deal requires the offer expiry"));
+        };
+        Some((i128::from(day(expires)?) + 1) * 86_400_000_000_000)
+    } else {
+        None
     };
     let card = evaluated.to_json();
     let tag = format!("{domain}:{}", fmine_core::hash::sha256(card.as_bytes()));
@@ -209,6 +224,7 @@ pub(super) fn journal_snapshot(
         card,
         claim_id: binding.claim_id.to_string(),
         not_before_ns: i128::from(day(as_of)?) * 86_400_000_000_000,
+        expires_before_ns,
     })
 }
 
@@ -247,14 +263,16 @@ fn evaluate(
     }
     let mode = get(&f, "decision")?;
     if selected_action.is_some()
-        && !matches!(mode, "purchase" | "operating_review" | "common_price_deck")
+        && !matches!(
+            mode,
+            "purchase" | "operating_review" | "common_price_deck" | "gold_deal"
+        )
     {
-        return Err(invalid(
-            "only procurement, operating-review and common-price-deck executive worksheets can be recorded in the decision journal",
-        ));
+        return Err(invalid("this executive worksheet has no journal choices"));
     }
     let card = match mode {
         "purchase" => purchase(doc, as_of)?,
+        "gold_deal" => deal::evaluate(doc, &f, as_of, source)?,
         "common_price_deck" => deck::compare(doc, as_of, source, root, selected_action.is_none())?,
         "operating_review" => care::compare(doc, as_of)?,
         "hedge_liquidity" => hedge::compare(doc, as_of)?,
@@ -284,7 +302,7 @@ fn evaluate(
             if reviewed != digest {
                 return Err(Refusal::new(
                     fmine_evidence::RefusalCode::DigestMismatch505,
-                    "common price-deck comparison differs from the reviewed action; evaluate the worksheet again before recording",
+                    "investment comparison differs from the reviewed action. Evaluate the worksheet again before recording",
                 ));
             }
             id

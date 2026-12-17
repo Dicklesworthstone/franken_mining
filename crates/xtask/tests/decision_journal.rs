@@ -2104,6 +2104,317 @@ fn procurement_record_refuses_unavailable_choices_and_future_dates_before_append
     );
 }
 
+const GOLD_DEAL: &str = include_str!("../../../tests/capital/executive_deal.toml");
+
+fn deal_report(f: &Fixture, terms: &str) -> Envelope {
+    fs::write(&f.model, terms).unwrap();
+    fmine_cli::invoke(
+        &[
+            "decide".into(),
+            "program".into(),
+            f.model.display().to_string(),
+            "--json".into(),
+        ],
+        &f.root,
+    )
+    .0
+}
+
+fn deal_payload(f: &Fixture, terms: &str) -> Json {
+    parse_json(successful(deal_report(f, terms)).payload_json.as_bytes()).unwrap()
+}
+
+fn deal_choice<'a>(p: &'a Json, id: &str) -> &'a Json {
+    json_field(p, &["deal", "result", "alternatives"])
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|a| json_field(a, &["id"]).as_str() == Some(id))
+        .unwrap()
+}
+
+#[test]
+fn gold_deal_negotiation_limits_switch_at_the_last_competitive_dollar() {
+    let f = Fixture::new();
+    // The stake is worth 1.28m net. Without it, a fee of 50.4m ties walking.
+    for (model, key, current, limit, act, rival) in [
+        (
+            GOLD_DEAL.to_string(),
+            "fee_usd",
+            35_000_000,
+            49_120_000,
+            "earn",
+            "stake",
+        ),
+        (
+            GOLD_DEAL.replace("70000000", "90000000"),
+            "fee_usd",
+            35_000_000,
+            50_400_000,
+            "earn",
+            "walk",
+        ),
+        (
+            GOLD_DEAL.to_string(),
+            "buy_usd",
+            450_000_000,
+            341_000_000,
+            "buy",
+            "earn",
+        ),
+        (
+            GOLD_DEAL.to_string(),
+            "stake_usd",
+            70_000_000,
+            55_880_000,
+            "stake",
+            "earn",
+        ),
+    ] {
+        for delta in [-1, 0, 1] {
+            let submitted = model.replace(
+                &format!("{key} = \"{current}\""),
+                &format!("{key} = \"{}\"", limit + delta),
+            );
+            let p = deal_payload(&f, &submitted);
+            let a = deal_choice(&p, act);
+            assert_eq!(
+                json_field(a, &["max_competitive_upfront_usd"]).as_str(),
+                Some(format!("{limit}/1").as_str())
+            );
+            for (id, margin) in [(act, -delta), (rival, delta)] {
+                assert_eq!(
+                    json_field(deal_choice(&p, id), &["margin_vs_best_funded_other_usd"]).as_str(),
+                    Some(format!("{margin}/1").as_str()),
+                    "{key} {delta} {id}"
+                );
+            }
+        }
+    }
+    // At 195m of treasury room a 35m fee leaves exactly the 160m strike.
+    // One more dollar strands the right even though the fee itself is affordable.
+    let constrained = GOLD_DEAL.replacen(
+        "review_room_usd = \"500000000\"",
+        "review_room_usd = \"195000000\"",
+        1,
+    );
+    for (fee, net) in [("35000000", "15400000/1"), ("35000001", "-35000001/1")] {
+        let p = deal_payload(&f, &constrained.replace("35000000", fee));
+        let earn = deal_choice(&p, "earn");
+        assert_eq!(json_field(earn, &["expected_usd"]).as_str(), Some(net));
+        assert_eq!(
+            json_field(earn, &["max_competitive_upfront_usd"]).as_str(),
+            Some("35000000/1")
+        );
+        assert_eq!(
+            json_field(deal_choice(&p, "buy"), &["funded"]).as_bool(),
+            Some(false)
+        );
+    }
+}
+
+#[test]
+fn gold_deal_drilling_can_lose_at_either_end_of_the_success_range() {
+    let f = Fixture::new();
+    // Earn-in earns -35 + 126p, purchase -136 + 306p. Against walking the
+    // lower threshold is 35/126. Against purchase the upper is 101/180.
+    let model = GOLD_DEAL.replace("450000000", "370000000");
+    for (numerator, competitor, margin) in [
+        (49, "walk", "-700000/1"),
+        (50, "walk", "0/1"),
+        (101, "buy", "0/1"),
+        (102, "buy", "-1000000/1"),
+    ] {
+        let submitted = model
+            .replace("2/5", &format!("{numerator}/180"))
+            .replace("3/5", &format!("{}/180", 180 - numerator));
+        let p = deal_payload(&f, &submitted);
+        let band = json_field(&p, &["deal", "result", "exercise_weight_sensitivity"]);
+        for (key, answer) in [
+            ("low", "5/18"),
+            ("high", "101/180"),
+            ("low_rival", "walk"),
+            ("high_rival", "buy"),
+        ] {
+            assert_eq!(json_field(band, &[key]).as_str(), Some(answer));
+        }
+        assert_eq!(
+            json_field(
+                deal_choice(&p, "earn"),
+                &["margin_vs_best_funded_other_usd"]
+            )
+            .as_str(),
+            Some(margin)
+        );
+        let opposite = margin.trim_start_matches('-');
+        assert_eq!(
+            json_field(
+                deal_choice(&p, competitor),
+                &["margin_vs_best_funded_other_usd"]
+            )
+            .as_str(),
+            Some(opposite)
+        );
+    }
+    let dominated = deal_payload(&f, &model.replace("370000000", "200000000"));
+    let band = json_field(
+        &dominated,
+        &["deal", "result", "exercise_weight_sensitivity"],
+    );
+    assert_eq!(json_field(band, &["competitive"]), &Json::Bool(false));
+    let pooled = deal_payload(&f, &model.replace("negative", "positive"));
+    assert_eq!(
+        json_field(&pooled, &["deal", "result", "exercise_weight_sensitivity"]),
+        &Json::Null
+    );
+}
+
+#[test]
+fn gold_deal_drilling_sees_only_the_signal_and_preserves_joint_cost_tails() {
+    let f = Fixture::new();
+    let pooled = deal_payload(&f, &GOLD_DEAL.replace("negative", "positive"));
+    assert_eq!(
+        json_field(&pooled, &["deal", "result", "information_value_usd"]).as_str(),
+        Some("0/1")
+    );
+    // Under one signal both cases exercise, including the loss in the weak state.
+    let earn = deal_choice(&pooled, "earn");
+    assert_eq!(
+        json_field(earn, &["expected_usd"]).as_str(),
+        Some("-800000/1")
+    );
+    assert_eq!(
+        json_field(earn, &["worst_usd"]).as_str(),
+        Some("-62000000/1")
+    );
+    let equal = GOLD_DEAL.replace("2/5", "1/2").replace("3/5", "1/2");
+    // Identical marginal costs and mean buyout value. The signal can capture the upside
+    // only if the USD 400m burden falls on the other state.
+    for (good, bad, net) in [
+        ("400000000", "0", "-35000000/1"),
+        ("0", "400000000", "30700000/1"),
+    ] {
+        let submitted = equal.replace("12000000", good).replace("28000000", bad);
+        let p = deal_payload(&f, &submitted);
+        assert_eq!(
+            json_field(deal_choice(&p, "buy"), &["expected_usd"]).as_str(),
+            Some("-225000000/1")
+        );
+        assert_eq!(
+            json_field(deal_choice(&p, "earn"), &["expected_usd"]).as_str(),
+            Some(net)
+        );
+    }
+}
+
+#[test]
+fn gold_deal_refuses_late_mixed_or_duplicate_evidence_and_keeps_impossible_prices_visible() {
+    let f = Fixture::new();
+    for (old, new, reason) in [
+        ("2030-03-04", "2030-03-09", "unavailable"),
+        ("2030-03-05", "2030-03-09", "unavailable"),
+        ("2030-03-12", "2030-03-07", "expired"),
+        ("public_only", "private", "public-only"),
+        (
+            "insider_list = \"none\"",
+            "insider_list = \"inside\"",
+            "insider-list",
+        ),
+        ("1500", "1700", "common positive gold price"),
+        ("weak", "strong", "duplicate scenario"),
+        ("3/5", "1/5", "sum to one"),
+        ("0.75", "1.2", "invalid gold quantities"),
+    ] {
+        let refused = deal_report(&f, &GOLD_DEAL.replacen(old, new, 1));
+        assert_ne!(refused.exit_code, 0, "accepted {old} -> {new}");
+        assert!(
+            refused.to_json().contains(reason),
+            "{old} -> {new}: {refused:?}"
+        );
+    }
+    let expensive = deal_payload(&f, &GOLD_DEAL.replace("450000000", "700000000"));
+    assert!(
+        expensive
+            .get("findings")
+            .unwrap()
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|msg| msg.as_str().unwrap().contains("above 100%"))
+    );
+    let flat = deal_payload(&f, &GOLD_DEAL.replace("30000000", "0"));
+    assert_eq!(
+        json_field(&flat, &["deal", "result", "buy_implied_conversion"]),
+        &Json::Null
+    );
+}
+
+#[test]
+fn gold_deal_journal_binds_the_offer_clock_alternatives_and_replayed_payoffs() {
+    let f = Fixture::new();
+    let start = fmine_time::CivilDate::new(2030, 3, 8)
+        .unwrap()
+        .to_epoch_days()
+        * 86_400_000_000_000;
+    let end = start + 5 * 86_400_000_000_000;
+    let original = deal_payload(&f, GOLD_DEAL);
+    let digest = json_field(&original, &["deal", "digest"]).as_str().unwrap();
+    let action = format!("earn@{digest}");
+    let cmd = f.record(f.initial, "drill", &action);
+    f.refuses_without_append(&cmd, start + 9, "FMINE-REF-107");
+    f.refuses_without_append(&cmd, end - 10, "FMINE-REF-107");
+    f.refuses_without_append(
+        &f.record(f.initial, "drill", "earn"),
+        start + 10,
+        "FMINE-REF-105",
+    );
+    let revised = GOLD_DEAL.replace("35000000", "35000001");
+    fs::write(&f.model, &revised).unwrap();
+    f.refuses_without_append(&cmd, start + 10, "FMINE-REF-505");
+    let tight = deal_payload(&f, &GOLD_DEAL.replace("500000000", "30000000"));
+    assert_eq!(
+        json_field(&tight, &["journal_actions"])
+            .as_array()
+            .unwrap()
+            .len(),
+        1
+    );
+    let blocked = format!(
+        "earn@{}",
+        json_field(&tight, &["deal", "digest"]).as_str().unwrap()
+    );
+    f.refuses_without_append(
+        &f.record(f.initial, "drill", &blocked),
+        start + 10,
+        "FMINE-REF-105",
+    );
+    fs::write(&f.model, GOLD_DEAL).unwrap();
+    let recorded = successful(execute_with_clock(&cmd, &f.root, &Clock(end - 11)));
+    fs::write(&f.model, revised).unwrap();
+    let shown = successful(f.show(Some(head(&recorded))));
+    let replay = parse_json(shown.payload_json.as_bytes()).unwrap();
+    let snapshot = json_field(
+        &json_field(&replay, &["decisions"]).as_array().unwrap()[0],
+        &["snapshot"],
+    );
+    assert_eq!(
+        json_field(snapshot, &["selected_action"]).as_str(),
+        Some(action.as_str())
+    );
+    assert_eq!(
+        json_field(snapshot, &["model", "content"]).as_str(),
+        Some(GOLD_DEAL)
+    );
+    let saved = parse_json(
+        json_field(snapshot, &["artifact", "content"])
+            .as_str()
+            .unwrap()
+            .as_bytes(),
+    )
+    .unwrap();
+    assert_eq!(json_field(&saved, &["payload"]), &original);
+}
+
 #[test]
 fn operating_choices_retain_actual_start_and_full_comparison_after_source_changes() {
     for (state, actions) in [

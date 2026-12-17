@@ -12,6 +12,39 @@ E-layer Helm capital-program comparison (`BD-229`, `BD-314`). Enumerates declare
 ## 2. Inputs
 ### Mathematical & Domain Formulation
 
+DESIGN (bd-84gk, §23.8). `recourse::deal` compares four mutually exclusive uses of cash on a single
+gold project. The caller supplies one assumed, source-bound Claim including an omitted risk. For each
+state, full project PV in decision-date USD is
+`d × [h × c × (indicated oz + f × inferred oz) × p × net USD/oz − other USD]`.
+Here `d` discounts from the common review date, `h` is the retained fraction after haircut, `c` is
+indicated conversion, `f` is inferred-to-indicated conversion and `p` is development probability.
+Other costs are unavoidable project liabilities at review, outside the net unit value. The sale conveys
+proportional economics. The stake and earn-in have no separate control premium, dilution or interim cash.
+Price-implied conversion replaces every state's `f` with one unknown and solves the expected PV identity
+at the quoted full-equivalent price. Out-of-range answers remain visible. Zero slope gives null.
+
+All states with the same drilling signal share an exercise decision. Conditional incremental PV must
+be positive and every state in that group must fund the strike after the fee. Ties lapse. Opening and
+review cash room are net of other obligations and treasury floors. Each upfront dollar reduces both
+by one. The review strike uses nominal USD for cash and discounted USD for value. Signal value compares
+the funded adaptive continuation against the better of universal lapse and affordable universal exercise
+after paying the same fee. It is already included in earnings. Expected loss is the weighted negative
+part of net returns. The worst return includes the fee even on lapse.
+
+The competitive ceiling for each payment is the greatest nonnegative upfront price that preserves
+funding and at least matches the best other funded choice at its submitted terms. For the fee, check
+all exercise subsets of up to four signals. Each subset contributes the lower of its funding cap and
+its discounted gross gain less the rival value. Null means no competitive price or no upfront purchase
+for walking away. Gold screen distances use life years, annual full-project troy ounces and cost rank
+headroom as a fraction from cheapest. Equality meets each threshold. The matching weight describes
+the declared technical scenarios only. These checks do not classify resources or validate a price deck.
+
+When both exercise and lapse have positive mass, vary the total exercise probability, holding the
+conditional mix within each group fixed. The earn-in advantage over each funded rival is linear between
+its conditional means. Intersect the nonnegative intervals to find the competitive range at today's
+quotes, including ties. All original funding checks continue to apply even at the endpoints. With one
+group absent the sensitivity is null. An empty intersection is reported as no competitive weight.
+
 DESIGN (BD-297): `stage_permit` binds a recourse candidate to each main-work application it needs.
 `permit` supplies the named authority, dated calendar terms and the exact, inclusive scope-change
 threshold. `permit_state` supplies a dated disposition and scope record for every application and

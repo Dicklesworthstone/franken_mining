@@ -73,6 +73,97 @@ fn finding(c: &Json, needle: &str) -> bool {
 }
 
 #[test]
+fn gold_deal_prices_the_bid_and_drill_right_against_the_best_funded_rival() {
+    let c = card("deal");
+    // Independent arithmetic, in USD millions. At review the states are worth
+    // 34 * 18 - 12 = 600 and 16 * 18 - 28 = 260. Discounted mean = 356.4.
+    // Enumerating the four drill policies (neither, strong, weak, both) gives
+    // -35, 15.4, -51.2, -0.8. The stake earns 1.28, so the fee can reach 49.12.
+    assert_eq!(
+        row(&c, "Buy outright"),
+        [
+            "Buy outright",
+            "US$450,000,000",
+            "-US$93,600,000",
+            "US$129,600,000",
+            "-US$216,000,000",
+            "US$50,000,000",
+            "US$341,000,000"
+        ]
+    );
+    assert_eq!(
+        row(&c, "Minority stake"),
+        [
+            "Minority stake",
+            "US$70,000,000",
+            "US$1,280,000",
+            "US$13,920,000",
+            "-US$23,200,000",
+            "US$430,000,000",
+            "US$55,880,000"
+        ]
+    );
+    assert_eq!(
+        row(&c, "Staged earn-in"),
+        [
+            "Staged earn-in",
+            "US$35,000,000",
+            "US$15,400,000",
+            "US$21,000,000",
+            "-US$35,000,000",
+            "US$305,000,000",
+            "US$49,120,000"
+        ]
+    );
+    let result = c
+        .get("deal")
+        .and_then(|d| d.get("result"))
+        .expect("deal comparison");
+    for (key, expected) in [
+        ("buy_implied_conversion", "427/675"),
+        ("stake_implied_conversion", "2593/6075"),
+        ("information_value_usd", "16200000/1"),
+        ("screen_weight", "2/5"),
+    ] {
+        assert_eq!(
+            result.get(key).and_then(Json::as_str),
+            Some(expected),
+            "{key}"
+        );
+    }
+    let states = result
+        .get("states")
+        .and_then(Json::as_array)
+        .expect("paths");
+    for (s, net, life, oz, cost) in [
+        (&states[0], "91000000/1", "8/1", "100000/1", "1/10"),
+        (&states[1], "-35000000/1", "-2/1", "-100000/1", "-1/10"),
+    ] {
+        for (key, expected) in [
+            ("earn_net_usd", net),
+            ("life_margin_years", life),
+            ("annual_margin_oz", oz),
+            ("cost_percentile_headroom", cost),
+        ] {
+            assert_eq!(s.get(key).and_then(Json::as_str), Some(expected), "{key}");
+        }
+    }
+    let md = run("deal", true);
+    assert!(md.status.success());
+    let md = String::from_utf8(md.stdout).expect("Markdown");
+    for finding in [
+        "US$49,120,000",
+        "US$14,120,000",
+        "63.26%",
+        "after negative",
+        "after positive",
+        "Walk away",
+    ] {
+        assert!(md.contains(finding), "{finding}: {md}");
+    }
+}
+
+#[test]
 fn delayed_copper_receipt_creates_an_intraday_shortfall_despite_identical_closing_cash() {
     let c = card("hedge");
     let summary = c.get("liquidity").expect("liquidity summary");

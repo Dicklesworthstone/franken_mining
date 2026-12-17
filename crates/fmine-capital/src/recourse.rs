@@ -4,6 +4,7 @@
 use super::*;
 use crate::entity::valuation::EntityValuationAssessment;
 
+pub mod deal;
 mod render;
 #[cfg(test)]
 mod tests;
