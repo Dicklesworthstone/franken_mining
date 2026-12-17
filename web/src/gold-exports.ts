@@ -4,12 +4,12 @@ import { assessGold, quarterText, type GoldQuarter } from "./gold";
 import { micro, quantity } from "./reconciliation";
 
 const identity = ["period", "site", "stream", "site_profile", "ownership_basis"];
-const scope = ["Example Ridge", "North pit to mill A", "open_pit_standard", "project_100_pct"];
+export const scope = ["Example Ridge", "North pit to mill A", "open_pit_standard", "project_100_pct"] as const;
 const kg = ["resource_au_kg", "grade_control_au_kg", "opening_au_kg", "closing_au_kg", "mill_feed_au_kg"] as const;
 const ratios = ["F1_metal_au@v1", "F2_metal_au@v1", "F3_metal_au@v1"];
 const headers = { balance: [...identity, ...kg], reported: [...identity, ...ratios] };
 export const sampleWindow = { first: "2024Q1", last: "2025Q4" } as const;
-type CloseWindow = { first: string; last: string };
+export type CloseWindow = { first: string; last: string };
 const periodPattern = /^[1-9]\d{3}Q[1-4]$/;
 
 function ordinal(period: string) {
@@ -81,7 +81,7 @@ async function readTable(file: Blob) {
     });
     rows.set(period, { line: i + 2, values });
   });
-  return { role, rows, hash: await fingerprint(bytes) };
+  return { role, rows, hash: await fingerprint(bytes), bytes: new Uint8Array(bytes) };
 }
 
 export async function compareExports(files: Blob[], original: string, expected: CloseWindow) {
@@ -128,10 +128,10 @@ export async function compareExports(files: Blob[], original: string, expected: 
   });
   const text = lines.join("\n") + "\n";
   return { entries, header, text, hash: await fingerprint(new TextEncoder().encode(text).buffer),
-    balanceHash: balance.hash, reportedHash: reported.hash };
+    balanceHash: balance.hash, reportedHash: reported.hash, balance: balance.bytes, reported: reported.bytes };
 }
 
-type Submission = Awaited<ReturnType<typeof compareExports>>;
+export type Submission = Awaited<ReturnType<typeof compareExports>>;
 const amounts = ["Resource model", "Grade control", "Opening stock", "Closing stock", "Mill feed"];
 
 // DESIGN. Use only a deliberately retained submission. Include exactly the

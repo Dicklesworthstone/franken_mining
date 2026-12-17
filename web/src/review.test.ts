@@ -2,9 +2,11 @@ import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { frozen, goldExample, pairs, review } from "./review";
 import { assessGold, goldFinding, nextGoldQuarter, type GoldQuarter } from "./gold";
 import { carryGold, compareExports, goldRevision, goldTemplates, sampleWindow } from "./gold-exports";
+import { goldHandoff, reopenGold } from "./gold-handoff";
 import { decision, holdbacks, micro, pocketResult, quantity, score, shift } from "./reconciliation";
 
 const root = resolve(import.meta.dir, "../..");
@@ -59,6 +61,76 @@ test("two independently ordered exports preserve the discrepancy, source cells a
   const extra = await run(next.balance, next.reported, "2026Q1");
   expect(extra.entries).toHaveLength(9);
   expect(extra.entries[8]!.result).toEqual(revised.entries[0]!.result);
+});
+
+test("the handoff keeps the original bytes and every quarter, including clean and reopened figures", async () => {
+  const { rows, text, registry } = goldExample();
+  const { balance, reported } = goldTemplates(rows);
+  const exact = "\ufeff" + balance.replaceAll("Example Ridge", '"Example Ridge"').replaceAll("\r\n", "\n");
+  const admit = (a: string, b: string) => compareExports([new Blob([a]), new Blob([b])], text, sampleWindow);
+  const original = await admit(exact, reported);
+  const first = await goldHandoff(original, registry);
+  const swapped = await goldHandoff(await admit(reported, exact), registry);
+  expect(first.bytes).toEqual(swapped.bytes);
+  expect(first.hash).toBe(createHash("sha256").update(first.bytes).digest("hex"));
+  const parts = unzipSync(first.bytes);
+  expect(Object.keys(parts)).toEqual(["balance.csv", "reported.csv", "gold_matched.toml", "review.csv", "registries/ffactors.toml"]);
+  expect(parts["balance.csv"]).toEqual(strToU8(exact));
+  expect(parts["reported.csv"]).toEqual(strToU8(reported));
+  expect(strFromU8(parts["gold_matched.toml"]!)).toBe(original.text);
+  expect(Buffer.from(parts["registries/ffactors.toml"]!)).toEqual(readFileSync(resolve(root, "registries/ffactors.toml")));
+  const sheet = strFromU8(parts["review.csv"]!).trim().split("\r\n");
+  expect(sheet).toHaveLength(9);
+  expect(sheet[1]).toContain("true,no_reference,1080,900,-180,true,,F1 | F2,F2:J2,F9 G9 H9,17,");
+  expect(sheet[2]).toContain("false,no_reference,1120,1120,0,false,,,F3:J3,F8 G8 H8,29,");
+  expect(sheet[5]).toContain("true,no_reference,1000,1000,0,false,F2 G5,,F6:J6,F5 G5 H5,65,");
+  const reopen = (bytes: Uint8Array<ArrayBuffer>) => reopenGold(new Blob([bytes]), text, registry, sampleWindow);
+  expect((await reopen(first.bytes)).data).toEqual(original);
+  const fixed = await admit(exact, reported.replace("0.98", "1"));
+  const reversed = await goldHandoff(original, registry, { kind: "reference", data: fixed });
+  expect(reversed.hash).not.toBe(first.hash);
+  const replay = await reopen(reversed.bytes);
+  expect(replay.reference?.data.hash).toBe(fixed.hash);
+  expect(replay.carry).toBeUndefined();
+  const record = strFromU8(unzipSync(replay.bytes)["review.csv"]!).split("\r\n")[5]!;
+  expect(record).toContain("true,false,1000,1000,0,false,F2 G5");
+  expect(record).toContain("Reported F2 · G5 100% → G5 98%");
+});
+
+test("replay rebuilds the stock check and refuses any disagreement with the source pair or expected close", async () => {
+  const { rows, text, registry } = goldExample();
+  const single = { first: "2026Q1", last: "2026Q1" };
+  const admit = (values: GoldQuarter[], window: typeof single) =>
+    compareExports(Object.values(goldTemplates(values)).map(v => new Blob([v])), text, window);
+  const previous = await admit(rows, sampleWindow);
+  const reference = { kind: "prior", data: previous } as const;
+  const q = { ...rows[4]!, period: single.first, pack_f2_ratio: "1", closing_au_kg: 280 };
+  const current = await admit([q], single);
+  const conflict = await admit([{ ...q, opening_au_kg: 280 }], single);
+  await expect(goldHandoff(conflict, registry, reference)).rejects.toThrow("Stock differs by 180 kg");
+  const pkg = await goldHandoff(current, registry, reference);
+  const original = new Blob([pkg.bytes]);
+  const replay = await reopenGold(original, text, registry, single, previous);
+  expect(replay.hash).toBe(pkg.hash);
+  expect(replay.carry?.hash).toBe(pkg.carry!.hash);
+  const files = unzipSync(pkg.bytes);
+  expect(Object.keys(files)).toHaveLength(9);
+  expect(strFromU8(files["gold_carry.toml"]!)).toBe(replay.carry!.text);
+  expect(strFromU8(files["review.csv"]!).trim().split("\r\n")).toHaveLength(2);
+  expect(strFromU8(files["review.csv"]!)).toContain("true,new,820,1000,180,false,F2 G2 | F3 H2");
+  await expect(reopenGold(original, text, registry, sampleWindow)).rejects.toThrow("outside");
+  await expect(reopenGold(original, text, registry, single, current)).rejects.toThrow("baseline");
+  await expect(reopenGold(original, text, registry + "\n", single)).rejects.toThrow("does not reproduce");
+  const repack = (parts: typeof files) => new Blob([zipSync(parts, { level: 0, mtime: new Date(2000, 0, 1, 12) })]);
+  for (const name of Object.keys(files)) {
+    const edited = repack({ ...files, [name]: strToU8(strFromU8(files[name]!) + "\n") });
+    await expect(reopenGold(edited, text, registry, single)).rejects.toThrow();
+    const incomplete = repack(Object.fromEntries(Object.entries(files).filter(([key]) => key !== name)));
+    await expect(reopenGold(incomplete, text, registry, single)).rejects.toThrow();
+  }
+  for (const invalid of [new Blob(["incomplete"]), new Blob([pkg.bytes, "extra"]),
+    new Blob(["x".repeat(524289)]), new Blob([zipSync(files)]), repack({ ...files, "other.csv": strToU8("x") })])
+    await expect(reopenGold(invalid, text, registry, single)).rejects.toThrow();
 });
 
 test("the close calendar catches silent truncation, shifts and invalid ranges independently of both files", async () => {

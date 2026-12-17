@@ -170,7 +170,8 @@ export function goldExample(read = (name: string) => readFileSync(resolve(root, 
   const worksheet = read("tests/recon/gold_pack.toml");
   const sha = (bytes: Buffer) => createHash("sha256").update(bytes).digest("hex");
   const sheetHash = sha(worksheet);
-  const registryHash = sha(read("registries/ffactors.toml"));
+  const registry = read("registries/ffactors.toml");
+  const registryHash = sha(registry);
   if (sheetHash !== "8123538dd8e29fc095e27faa120878e883100a7210bd16496ddc69cc68de5343"
     || registryHash !== "57c092af10a6e8a8bf953911f7f516e775d7abcabd8e7502017fe1c3b38e5f70") {
     throw Error("Recheck the gold worksheet and factor definitions against recon run before publishing.");
@@ -178,7 +179,7 @@ export function goldExample(read = (name: string) => readFileSync(resolve(root, 
   const text = worksheet.toString("utf8");
   const { quarter } = Bun.TOML.parse(text) as { quarter: GoldQuarter[] };
   const lines = text.split("\n").flatMap((s, i) => s === "[[quarter]]" ? [i + 1] : []);
-  return { text, rows: quarter, lines, sheetHash, registryHash };
+  return { text, rows: quarter, lines, sheetHash, registryHash, registry: registry.toString("utf8") };
 }
 
 function exportExercise(rows: GoldQuarter[], offline: boolean) {
