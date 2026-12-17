@@ -41,6 +41,27 @@ In [Loulo](tests/decisions/loulo_expansion.toml), enter `14900001`. The study st
 value, but its worst average under the modeled shift in cost probabilities trails by $1.
 The public reports supply context. Both decisions use assumed payoffs and probabilities.
 
+### Which decisions need another look when the gold price changes?
+
+**DESIGN.** Try this [synthetic internal reserve review](tests/decisions/reserve_price_change.toml).
+
+```sh
+fmine reserves render --worksheet tests/decisions/reserve_price_change.toml --format markdown
+fmine reserves render --worksheet tests/decisions/reserve_price_change.toml --json
+```
+
+**INFERENCE from the worksheet.** The gold assumption falls from $1,700 to $1,550 per troy ounce
+effective March 1. The reviewer receives the revision on March 10. Set `price_as_of` to
+`2026-03-09` in a copy to replay the day before. On March 10 the gold and silver domain needs a
+new economic review. Four old inputs are held for review, covering reserves, depreciation,
+depletion and amortization (DD&A), impairment headroom and the Tier One screen. The separate
+copper domain keeps its original price dependencies.
+
+**DESIGN.** The statement remains available for comparison. In the JSON, inspect
+`payload.price_review.domains`. A held input has a null `current_id` and a refusal with the
+next human action. A current ID covers only the price assumptions. The review produces no new
+reserve classification, financial valuation or journal entry.
+
 ### What explains North Mara’s $1,285 increase per ounce?
 
 **FACT ([E877](planning/mor/MOR_CASE.md#L2086)).** Barrick reported all-in sustaining costs (AISC)

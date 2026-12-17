@@ -1,0 +1,124 @@
+# DESIGN (bd-xoot). Synthetic internal review, 100% project basis.
+# All quantities, prices, roles and evidence identifiers are illustrative.
+# The recorded labels are inputs. No real approval or filing is represented.
+schema = "fmine.reserves-render.v1"
+statement_id = "synthetic-year-end"
+deposit_id = "synthetic-district"
+effective_date = "2025-12-31"
+kind = "reserve"
+price_deck_ref = "study-usd"
+evidence_cut = "1111111111111111111111111111111111111111111111111111111111111111"
+spec_hash = "2222222222222222222222222222222222222222222222222222222222222222"
+projection_receipt = "3333333333333333333333333333333333333333333333333333333333333333"
+code = "ni_43_101"
+lane = "internal"
+ownership_basis = "project_100"
+cp_acts = "demo-review"
+rounding_preset = "exact"
+statement_available = "2026-02-05"
+# Try 2026-03-09, the day before the revised gold price became available.
+price_as_of = "2026-03-10"
+price_fallback = "statement_only"
+
+[[cp_act]]
+act_id = "demo-review"
+person_ref = "synthetic-qp"
+rpo_membership = "synthetic-role"
+relevant_experience_doc = "demo-experience"
+support_pack_ref = "demo-support"
+signature_digest = "4444444444444444444444444444444444444444444444444444444444444444"
+date = "2026-02-04"
+
+[[cp_decision]]
+act_id = "demo-review"
+domain = "gold-silver"
+class = "probable"
+rationale = "Illustrative decision for the shared precious-metal domain"
+support_pack_ref = "demo-support"
+
+[[cp_decision]]
+act_id = "demo-review"
+domain = "copper"
+class = "probable"
+rationale = "Illustrative decision for the independent copper domain"
+support_pack_ref = "demo-support"
+
+[[metal_column]]
+metal = "Au"
+unit = "toz"
+
+[[metal_column]]
+metal = "Ag"
+unit = "toz"
+
+[[metal_column]]
+metal = "Cu"
+unit = "lb"
+
+[[row]]
+row_id = "pit-west"
+domain = "gold-silver"
+class = "probable"
+source = "in_situ_open_pit"
+point_of_reference = "rom_at_crusher"
+tonnes = "1000000"
+metal = "Au"
+unit = "toz"
+metal_qty = "40000"
+
+[[co_metal]]
+row_id = "pit-west"
+metal = "Ag"
+unit = "toz"
+metal_qty = "60000"
+
+[[row]]
+row_id = "pit-east"
+domain = "copper"
+class = "probable"
+source = "in_situ_open_pit"
+point_of_reference = "rom_at_crusher"
+tonnes = "2000000"
+metal = "Cu"
+unit = "lb"
+metal_qty = "20000000"
+
+[[price_revision]]
+deck_id = "study-usd"
+metal = "Au"
+revision = 1
+effective_date = "2025-12-01"
+available_date = "2025-12-01"
+currency = "USD"
+unit = "toz"
+price = "1700"
+
+[[price_revision]]
+deck_id = "study-usd"
+metal = "Ag"
+revision = 1
+effective_date = "2025-12-01"
+available_date = "2025-12-01"
+currency = "USD"
+unit = "toz"
+price = "22"
+
+[[price_revision]]
+deck_id = "study-usd"
+metal = "Cu"
+revision = 1
+effective_date = "2025-12-01"
+available_date = "2025-12-01"
+currency = "USD"
+unit = "lb"
+price = "3.75"
+
+[[price_revision]]
+deck_id = "study-usd"
+metal = "Au"
+revision = 2
+effective_date = "2026-03-01"
+available_date = "2026-03-10"
+currency = "USD"
+unit = "toz"
+price = "1550"

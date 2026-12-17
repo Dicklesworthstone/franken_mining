@@ -49,6 +49,8 @@ pub enum ReservesError {
     ClassifierForbidden { detail: String },
     /// Non-public statement or internal sensitivity block offered to public renderer (`G-HALL-5`, `FMINE-REF-301`).
     MnpiWall { detail: String },
+    /// Preserve the underlying provenance or time-cut refusal.
+    Dependency(Refusal),
     /// Authority-ledger refusal (keeps underlying `fmine-ledger` refusal code).
     Ledger(L0Error),
 }
@@ -85,6 +87,7 @@ impl ReservesError {
                 Refusal::new(RefusalCode::MissingHumanToken304, self.to_string())
             }
             Self::MnpiWall { .. } => Refusal::new(RefusalCode::MnpiWall301, self.to_string()),
+            Self::Dependency(r) => r.clone(),
             Self::Ledger(e) => e.to_refusal(),
         }
     }
@@ -100,6 +103,7 @@ impl fmt::Display for ReservesError {
             Self::MissingCompetentPersonAct { detail } => write!(f, "G-HALL-3: {detail}"),
             Self::ClassifierForbidden { detail } => write!(f, "G-HALL-1: {detail}"),
             Self::MnpiWall { detail } => write!(f, "G-HALL-5: {detail}"),
+            Self::Dependency(r) => f.write_str(&r.what),
             Self::Ledger(e) => e.fmt(f),
         }
     }

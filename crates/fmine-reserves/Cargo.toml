@@ -10,9 +10,11 @@ description = "Hallmark resource and reserve register, CompetentPersonAct author
 [dependencies]
 fmine-claim = { path = "../fmine-claim" }
 fmine-core = { path = "../fmine-core" }
+fmine-econ = { path = "../fmine-econ" }
 fmine-evidence = { path = "../fmine-evidence" }
 fmine-ledger = { path = "../fmine-ledger" }
 fmine-registry = { path = "../fmine-registry" }
+fmine-units = { path = "../fmine-units" }
 
 [lints]
 workspace = true

@@ -1252,9 +1252,11 @@ version = "0.1.0"
 dependencies = [
  "fmine-claim",
  "fmine-core",
+ "fmine-econ",
  "fmine-evidence",
  "fmine-ledger",
  "fmine-registry",
+ "fmine-units",
 ]
 
 [[package]]

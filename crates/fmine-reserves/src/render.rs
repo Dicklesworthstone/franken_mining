@@ -21,6 +21,8 @@ use crate::register::{
 };
 use crate::{RESERVE_DISCLOSURE_CLAIM, ReservesError};
 
+mod price_review;
+
 /// Inner frame tag for canonical [`RenderedTable`] digest (`FMNE` `RDTB` v1).
 pub const RENDERED_TABLE_TAG: [u8; 4] = *b"RDTB";
 /// Frame version for `RDTB`.
@@ -679,6 +681,7 @@ pub struct RenderWorksheetReport {
     pub table: RenderedTable,
     pub json: String,
     pub markdown: String,
+    price_inputs: price_review::Inputs,
 }
 
 impl RenderWorksheetReport {
@@ -804,6 +807,9 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
             "effective_date",
             "kind",
             "price_deck_ref",
+            "price_as_of",
+            "statement_available",
+            "price_fallback",
             "evidence_cut",
             "spec_hash",
             "projection_receipt",
@@ -839,6 +845,7 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
             "cutoff",
             "row",
             "co_metal",
+            "price_revision",
         ],
     )?;
 
@@ -1105,11 +1112,18 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
         supersedes: None,
     };
 
+    let review = doc.rows_of("price_revision").next().is_some()
+        || doc.top.iter().any(|f| {
+            matches!(
+                f.key.as_str(),
+                "price_as_of" | "statement_available" | "price_fallback"
+            )
+        });
     let spec = TableRenderSpec {
         code,
         lane,
         ownership_basis,
-        contains_internal_sensitivity,
+        contains_internal_sensitivity: contains_internal_sensitivity || review,
         metals,
         rounding,
     };
@@ -1152,7 +1166,7 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
         StatementKind::Resource => "resource",
     };
 
-    let json = format!(
+    let mut json = format!(
         "{{\"schema\":\"{RENDER_WORKSHEET_SCHEMA}\",\"statement_id\":\"{}\",\"deposit_id\":\"{}\",\"effective_date\":\"{}\",\"kind\":\"{kind_str}\",\"code\":\"{}\",\"lane\":\"{lane_str}\",\"ownership_basis\":\"{basis_str}\",\"ownership_share\":\"{}\",\"draft_banner\":{draft_json},\"price_deck_ref\":\"{}\",\"rows\":[{}],\"class_subtotals\":[{}],\"primary_total\":{},\"rdtb_digest\":\"{}\",\"reserve_disclosure_claim\":false,\"no_claim\":\"{}\"}}",
         escape_json(&table.statement_id),
         escape_json(&table.deposit_id),
@@ -1250,12 +1264,23 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
     }
     tot.push_str(" |");
     let _ = writeln!(md, "{tot}");
+    let price_inputs = if review {
+        let (inputs, impact, explanation) =
+            price_review::evaluate(&doc, &statement, &cp_acts, basis_str)?;
+        json.pop();
+        let _ = write!(json, ",\"price_review\":{impact}}}");
+        md.push_str(&explanation);
+        inputs
+    } else {
+        BTreeMap::new()
+    };
     let _ = writeln!(md, "\n> {WORKSHEET_NO_CLAIM}");
 
     Ok(RenderWorksheetReport {
         table,
         json,
         markdown: md,
+        price_inputs,
     })
 }
 

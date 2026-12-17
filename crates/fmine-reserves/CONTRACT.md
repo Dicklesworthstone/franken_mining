@@ -15,7 +15,14 @@ Hallmark resource and reserve register, signed human `CompetentPersonAct` author
 - Public-lane imported issuer assertions ([`register::IssuerReserveRow`]), kept strictly distinct from `EstimateStatement`.
 - Roll-forward drivers ([`rollforward::RollForwardDriver`]) or multi-factor lattice evaluations (`2^k` state values for `1 <= k <= 4` factors) for [`rollforward::shapley_decompose_factors`].
 - Authority ledger cell (`fmine_ledger::l0::L0Ledger`) and `CellLease` for [`ledger::commit`].
-- Dependencies: `fmine-claim`, `fmine-core`, `fmine-evidence`, `fmine-ledger`, `fmine-registry` (`K4 -> S0`, `K4 -> S1`). Zero external crates, zero IO, zero clock access, zero bare `f64` public parameters (`L-6`).
+- Dependencies include `fmine-econ` (K1) for typed price decks, `fmine-units` for Money, `fmine-claim`, `fmine-core`, `fmine-evidence`, `fmine-ledger` and `fmine-registry`. Zero external crates, zero IO, zero clock access, zero bare `f64` public parameters (`L-6`).
+- DESIGN (bd-xoot). The optional internal reserve review in [the example](../../tests/decisions/reserve_price_change.toml)
+  binds `price_as_of` and `statement_available` to ISO dates. Each `[[price_revision]]` names the statement deck,
+  metal, positive revision, effective and availability dates, currency, unit and exact price. Revision 1 is the
+  declared original for each metal. Versions are scoped to one metal. The highest revision both available and
+  effective at the cut wins. Prices are assumed USD per `toz`, `lb` or `t` with at most four decimal places.
+  Optional `fx_date` must equal the effective date. Each domain must have consistent FX dates within each
+  of the original and revised price sets. There is no currency conversion.
 
 ## 3. Outputs
 - Canonical `FMNE` v1 frames (`CPAC` for `CompetentPersonAct`, `ESTM` for `EstimateStatement`, `RSLG` for ledger versions, `RSRF` for roll-forward reconciliations) and BLAKE3 content digests.
@@ -24,6 +31,11 @@ Hallmark resource and reserve register, signed human `CompetentPersonAct` author
 - Authority-ledger reads: [`ledger::current_statement`], [`ledger::current_cp_act`], and [`ledger::statement_history`].
 
 ## 4. Invariants
+- DESIGN (INV-013). A price component is a parent of the reserve inputs in every domain containing that metal
+  in a primary row, co-metal or cut-off. DD&A, impairment and Tier One inputs depend on that reserve basis.
+  A new version invalidates those descendants even at an unchanged price. The original statement stays intact.
+  `price_fallback = "statement_only"` permits historical comparison only. A price review always counts as
+  internal sensitivity under G-HALL-5.
 - **Never classifies (`INV-002`, `G-HALL-1`, `NONGOAL-003`):** `RESERVE_DISCLOSURE_CLAIM` is `false`; `EstimateStatement::reserve_disclosure_claim()` and `CompetentPersonAct::reserve_disclosure_claim()` are `const fn -> false` with no setter or override path.
 - **Snapshot triple and CP act required (`G-HALL-3`):** every `EstimateStatement` has a non-zero `evidence_cut`, non-zero `spec_hash`, non-empty `projection_receipt_hashes`, and non-empty `cp_acts`; `verify_statement_cp_coverage` and `ledger::reserves_law` require every classified row's `(domain, class)` to be explicitly covered by a recorded/staged `CompetentPersonAct` for the same deposit.
 - **Public issuer assertions stay separate (`G-HALL-3`, §24.3):** `IssuerReserveRow` is a separate type and cannot be written as an `EstimateStatement`.
@@ -60,11 +72,16 @@ Authoritative register records (`CompetentPersonAct`, `EstimateStatement`) carry
 - Negative controls: non-zero closure gap (`FMINE-REF-101`), unit/stage mismatch (`FMINE-REF-105`), missing/uncovered `CompetentPersonAct` (`FMINE-REF-304`), non-public/sensitivity render (`FMINE-REF-301`), S-K 1300 missing cut-off (`FMINE-REF-109`), tampered canonical frame (`FMINE-REF-505`), and `reserves_law` commit refusals.
 
 ## 10. Known gaps
+- DESIGN. The worksheet declares the statement and revision history. This checks the supplied price dependencies,
+  without authenticating the history or rerunning mine plans, economic cut-offs, accounting or reserve decisions.
 - Live pilot QP disposition acceptance (`GATE-HALL-03`) and Strata `DeclaredOk` 1-day independent replay (`GATE-STRATA-G5` = `GATE-HALL-02`, `BD-269`) require human pilot evidence and upstream Strata estimators (`BD-240`); synthetic harness runs verify the replay pipeline and explicitly cannot satisfy `GATE-HALL-03`.
 - `fuzz/fuzz_targets/reserves_wire.rs` exercises all four Hallmark wire formats (`CPAC`, `ESTM`, `QPDP`, `RSLG`) with canonical round-trip checks and `Decoder::remaining()` pre-allocation guards across `register.rs` and `replay.rs` (`test_qpdp_decode_canonical_refuses_hostile_oom_unresolved_count`; 10 s release+debug-assertions smoke: `507,674` runs, `cov 500`, `ft 815`, `29 MiB` peak RSS, `0` findings); 24 h `PO-PORT-1` soak remains open under `bd-197`.
 - Public-lane Barrick 2019–2025 reserve roll-forward fixture verification (`GATE-HALL-01`) belongs to `fmine-verify` / M1 public assurance.
 
 ## 11. Public API
+- DESIGN. `RenderWorksheetReport::price_dependency(domain, input)` returns the price dependency Claim ID for
+  `reserve_inputs`, `dda_basis`, `impairment_headroom` or `tier_one_screen`. An unreviewed or absent input
+  returns `FMINE-REF-201` and a superseded basis returns `FMINE-REF-502`. These IDs establish price lineage only.
 - `RESERVE_DISCLOSURE_CLAIM`, `ReservesError`
 - `register::{ExactRatio, MetalUnit, ExactQuantity, DryTonnes, DateYmd, SnapshotTriple, StatementKind, ResourceClass, ReserveClass, ClassificationLabel, SourceKind, ProcessRoute, PointOfReference, MetalStage, ProcessInventoryInclusion, ResourceInclusion, QpRelationship, Item22Treatment, CoMetalEntry, CutoffSpec, StatementRow, ClassificationDecision, CompetentPersonAct, EstimateStatement, IssuerReserveRow, verify_statement_cp_coverage, guard_public_render, guard_no_software_classification}`
 - `ledger::{KEY_PREFIX, ReservesRecordKind, ReservesRecord, ReservesVersion, ReservesChange, record_key, parse_key, encode_version, decode_version, delta_ops, batch_for, reserves_law, commit, current_statement, current_cp_act, statement_history}`
