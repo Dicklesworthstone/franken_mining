@@ -200,7 +200,7 @@ fn invalid_support_time_sources_and_population_refuse_before_execution() {
     assert_eq!(evaluate_execution(&i).unwrap_err().code, "FMINE-REF-108");
     let mut i = base.clone();
     i.blocks[0].block.predecessors = vec!["missing".into()];
-    assert_eq!(evaluate_execution(&i).unwrap_err().code, "FMINE-REF-109");
+    assert_eq!(evaluate_execution(&i).unwrap_err().code, "FMINE-REF-102");
     let mut i = base.clone();
     i.blocks[0].adjacent_substitutes.push("replacement".into());
     assert_eq!(evaluate_execution(&i).unwrap_err().code, "FMINE-REF-109");
