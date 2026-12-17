@@ -167,7 +167,7 @@ impl AiscReview<'_> {
             || self.book.book_id != slot.book_id
             || self.book.site != slot.site_id
             || scope.subject != slot.site_id
-            || scope.ownership != Ownership::Full
+            || (draft && scope.ownership != Ownership::Full)
             || period.first_month != period.last_month
             || slot.period != month
             || !slot.effective_date.starts_with(&format!("{month}-"))
@@ -188,7 +188,7 @@ impl AiscReview<'_> {
             || self.map.rules.keys().any(|key| key.len() > 512)
         {
             return Err(mismatch(
-                "requires one matching calendar month, FA book, full project, USD cents and whole gold ounces sold",
+                "requires one matching calendar month, FA book, USD cents and whole gold ounces sold. Drafts require full-project scope",
             ));
         }
         let sold = self
@@ -228,7 +228,18 @@ impl AiscReview<'_> {
                 .checked_add(*amount)
                 .ok_or_else(|| mismatch("account total overflow"))?;
         }
-        let mut profile = Encoder::new_frame(*b"ASCP", 1);
+        // DESIGN (bd-m23m). The approved Rule binds the same interest on the
+        // retained costs and sold ounces. Both are already on that basis.
+        // Keep full-project and calendar draft packets byte-compatible.
+        let mut profile = match scope.ownership {
+            Ownership::Full => Encoder::new_frame(*b"ASCP", 1),
+            Ownership::Attributable { share } => {
+                let mut frame = Encoder::new_frame(*b"ASCP", 2);
+                frame.put_i128(share.num());
+                frame.put_i128(share.den());
+                frame
+            }
+        };
         for value in [
             &slot.book_id,
             &scope.issuer,
@@ -320,6 +331,8 @@ impl AiscReview<'_> {
         let certificate = Certificate::build(
             if draft {
                 "internal-aisc-calendar-draft-v1"
+            } else if matches!(scope.ownership, Ownership::Attributable { .. }) {
+                "internal-aisc-attributable-gold-sold-v1"
             } else {
                 "internal-aisc-full-gold-sold-v1"
             },

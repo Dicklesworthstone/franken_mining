@@ -75,11 +75,17 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
   approved map and metric Claims, then compares each debit and credit with the supplied
   movements folded by `fold_slot`. The custodian declares which local book corresponds to
   the native book and classifies the complete inputs. A wall above Internal prevents export.
-  This profile requires one full-project calendar month (`YYYY-MM`), one cost slot,
+  This profile requires one calendar month (`YYYY-MM`), one cost slot,
   USD cents, `aisc@wgc-2018` and a sold gold Claim with one source containing the exact
   positive integer ounces as ASCII digits. `export_to` creates a new directory, private on
   Unix, and writes the certificate last. Interrupted writes may leave an incomplete directory.
   The separately retained certificate digest binds every file. The result authorizes no posting.
+- DESIGN (bd-m23m). Retained activity may use full-project or already-attributed USD and ounces.
+  The approved account map binds the Rule and its exact interest. The supplied book and sales
+  population must already reflect that interest. No multiplication or allocation takes place here.
+  Full-project ASCP v1 is unchanged. Subject `internal-aisc-attributable-gold-sold-v1` uses
+  ASCP v2 with two leading i128 values for the reduced positive numerator and denominator of
+  the ownership fraction. The draft profile remains full-project only.
 - DESIGN (bd-ucir). `export_calendar_draft` and `export_calendar_draft_to` take an independently
   pinned, unposted FA Original for an explicit calendar year. They match the book, trunk
   snapshot, plan digests, date, fiscal period and idempotency key. This profile admits

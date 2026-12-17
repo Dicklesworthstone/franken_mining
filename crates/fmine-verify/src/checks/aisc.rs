@@ -59,6 +59,7 @@ fn leg<'a>(d: &mut Decoder<'a>) -> Check<Leg<'a>> {
 const OVERFLOW: Invalid = Invalid("exact cents overflow");
 #[derive(Default)]
 struct Fold<'a> {
+    batches: BTreeSet<Digest32>,
     dimensioned: bool,
     totals: BTreeMap<&'a str, [i128; 2]>,
     movements: BTreeSet<&'a str>,
@@ -116,6 +117,7 @@ impl<'a> Fold<'a> {
                     "leaf index or size",
                 )?;
                 let batch = Digest32(d.get_fixed()?);
+                self.batches.insert(batch);
                 let id = ident(&mut d, 128)?;
                 let seq = d.get_u32()?;
                 let cents = d.get_i128()?;
@@ -198,6 +200,36 @@ impl<'a> Fold<'a> {
 type Files = BTreeMap<String, Vec<u8>>;
 
 const DRAFT: &str = "internal-aisc-calendar-draft-v1";
+const ATTRIBUTABLE: &str = "internal-aisc-attributable-gold-sold-v1";
+
+// DESIGN (bd-m23m). Only ASCP v2 carries an interest. A canonical, positive
+// fraction is part of the approved cost Rule, including an explicit 1/1.
+type Interest = Option<(i128, i128)>;
+fn profile(bytes: &[u8]) -> Check<(Decoder<'_>, Interest)> {
+    let mut d = Decoder::open_frame(bytes, *b"ASCP", 1, 2)?;
+    if d.version() == 1 {
+        return Ok((d, None));
+    }
+    let (n, den) = (d.get_i128()?, d.get_i128()?);
+    require(n > 0 && n <= den, "invalid ownership share")?;
+    require(gcd(n, den) == 1, "ownership share is not reduced")?;
+    Ok((d, Some((n, den))))
+}
+
+fn gcd(mut a: i128, mut b: i128) -> i128 {
+    while b != 0 {
+        (a, b) = (b, a % b);
+    }
+    a
+}
+
+fn rate(cents: i128, ounces: i128) -> Check<String> {
+    require(ounces > 0, "expected positive sold ounces")?;
+    let denominator = ounces.checked_mul(100).ok_or(OVERFLOW)?;
+    let divisor = gcd(cents.checked_abs().ok_or(OVERFLOW)?, denominator);
+    Ok(format!("{}/{}", cents / divisor, denominator / divisor))
+}
+
 fn source_name(cert: &Certificate) -> &'static str {
     if cert.subject_kind == DRAFT {
         "draft.json"
@@ -247,7 +279,7 @@ fn check_inputs(dir: &Path, expected: Digest32) -> Result<(Certificate, Files), 
     if cert.certificate_digest != expected
         || !matches!(
             cert.subject_kind.as_str(),
-            "internal-aisc-full-gold-sold-v1" | DRAFT
+            "internal-aisc-full-gold-sold-v1" | DRAFT | ATTRIBUTABLE
         )
         || cert.format_version != 1
         || cert.determinism_class != DeterminismClass::Exact
@@ -280,12 +312,38 @@ fn check_inputs(dir: &Path, expected: Digest32) -> Result<(Certificate, Files), 
 }
 
 struct Replay {
-    issuer: String,
+    site: Site,
     details: String,
 }
 
+#[derive(PartialEq, Eq)]
+struct Scope {
+    issuer: String,
+    month: String,
+    basis: String,
+    tag: String,
+    attributable: bool,
+}
+
+struct Site {
+    scope: Scope,
+    rule_tag: String,
+    name: String,
+    book: String,
+    native: [u8; 16],
+    fa_cert: Digest32,
+    batches: BTreeSet<Digest32>,
+    cents: i128,
+    ounces: i128,
+    summary: String,
+}
+
 fn replay(cert: &Certificate, files: &Files) -> Check<Replay> {
-    let mut d = Decoder::open_frame(&files["profile.fmne"], *b"ASCP", 1, 1)?;
+    let (mut d, interest) = profile(&files["profile.fmne"])?;
+    require(
+        interest.is_some() == (cert.subject_kind == ATTRIBUTABLE),
+        "certificate and ownership profile disagree",
+    )?;
     let book = ident(&mut d, 32)?;
     let issuer = d.get_str(512)?;
     let site = ident(&mut d, 24)?;
@@ -323,19 +381,28 @@ fn replay(cert: &Certificate, files: &Files) -> Check<Replay> {
             && !locator.is_empty(),
         "invalid cost scope",
     )?;
-    // Rebuild the registered complete, full-project Rule tag used by ACMP.
+    // Rebuild the complete Rule tag used by ACMP, including the interest.
     let mut rule = Encoder::new_frame(*b"CSTI", 1);
     rule.put_str(issuer);
     rule.put_str(site);
     rule.put_u16(year);
     rule.put_u8(number);
     rule.put_u8(number);
-    rule.put_u8(0);
+    let ownership = if let Some((n, den)) = interest {
+        rule.put_u8(1);
+        rule.put_i128(n);
+        rule.put_i128(den);
+        format!(r#""ownership":"attributable","ownership_share":"{n}/{den}""#)
+    } else {
+        rule.put_u8(0);
+        r#""ownership":"full""#.to_string()
+    };
     rule.put_str(basis);
     rule.put_u8(0);
     rule.put_str(definition);
     rule.put_str(tag);
     rule.put_u8(1);
+    let rule_tag = blake3_hash(&rule.finish()).to_hex();
     let mut map = Decoder::open_frame(&files["map.fmne"], *b"ACMP", 1, 1)?;
     let native_period = if cert.subject_kind == DRAFT {
         format!("FY{year:04}-P{number:02}")
@@ -345,7 +412,7 @@ fn replay(cert: &Certificate, files: &Files) -> Check<Replay> {
     require(
         map.get_bytes(16)? == native
             && map.get_str(10)? == native_period
-            && map.get_str(64)? == blake3_hash(&rule.finish()).to_hex(),
+            && map.get_str(64)? == rule_tag,
         "native book, month or declared Rule differs",
     )?;
     let mut treatments = BTreeMap::new();
@@ -445,12 +512,7 @@ fn replay(cert: &Certificate, files: &Files) -> Check<Replay> {
         .and_then(|v| v.parse::<i128>().ok())
         .filter(|n| *n > 0 && n.to_string().as_bytes() == files["sold.oz"])
         .ok_or(Invalid("invalid sold ounces"))?;
-    let denominator = ounces.checked_mul(100).ok_or(OVERFLOW)?;
-    let (mut a, mut b) = (cents.checked_abs().ok_or(OVERFLOW)?, denominator);
-    while b != 0 {
-        (a, b) = (b, a % b);
-    }
-    let rate = format!("{}/{}", cents / a, denominator / a);
+    let rate = rate(cents, ounces)?;
     let root = fanout16_root(&cert.inputs.iter().map(|i| i.sha256).collect::<Vec<_>>());
     let output = sha256(format!("aisc@wgc-2018|{root}|USD/oz-sold|{rate}").as_bytes());
     require(
@@ -472,14 +534,40 @@ fn replay(cert: &Certificate, files: &Files) -> Check<Replay> {
     let basis = escape_json(basis);
     let sold_hash = sha256(&files["sold.oz"]);
     let details = format!(
-        r#""integrity":"verified","arithmetic":"verified","confidentiality":"internal","issuer":"{issuer}","code_revision":"{revision}","certificate_digest":"{certificate}","book":"{book}","site":"{site}","month":"{month}","ownership":"full","basis":"{basis}","definition":"{definition}","definition_tag":"{tag}","fa_certificate":"{fa_cert}","{hash_field}":"{activity_hash}","map_sha256":"{mapping_hash}","known_at":{known_at},"metric_receipt":"{metric}","cas_root":"{root}","parts":{parts},"numerator_usd_cents":"{cents}","sold_oz":"{ounces}","sold_claim":"{sold_claim}","sold_source":"{source}","sold_locator":"{locator}","sold_sha256":"{sold_hash}","usd_per_oz_sold":"{rate}","output_digest":"{output}","accounts":[{accounts}],"lines":[{lines}],"no_claim":"Arithmetic under the supplied account treatments. No FA authentication, ledger completeness, posting or review authority.""#
+        r#""integrity":"verified","arithmetic":"verified","confidentiality":"internal","issuer":"{issuer}","code_revision":"{revision}","certificate_digest":"{certificate}","book":"{book}","site":"{site}","month":"{month}",{ownership},"basis":"{basis}","definition":"{definition}","definition_tag":"{tag}","fa_certificate":"{fa_cert}","{hash_field}":"{activity_hash}","map_sha256":"{mapping_hash}","known_at":{known_at},"metric_receipt":"{metric}","cas_root":"{root}","parts":{parts},"numerator_usd_cents":"{cents}","sold_oz":"{ounces}","sold_claim":"{sold_claim}","sold_source":"{source}","sold_locator":"{locator}","sold_sha256":"{sold_hash}","usd_per_oz_sold":"{rate}","output_digest":"{output}","accounts":[{accounts}],"lines":[{lines}],"no_claim":"Arithmetic under the supplied account treatments. No FA authentication, ledger completeness, posting or review authority.""#
     );
-    Ok(Replay { issuer, details })
+    let summary = format!(
+        r#"{{"site":"{site}","book":"{book}",{ownership},"certificate_digest":"{certificate}","fa_certificate":"{fa_cert}","known_at":{known_at},"activity_sha256":"{activity_hash}","numerator_usd_cents":"{cents}","sold_oz":"{ounces}","usd_per_oz_sold":"{rate}"}}"#
+    );
+    Ok(Replay {
+        site: Site {
+            scope: Scope {
+                issuer,
+                month: month.into(),
+                basis,
+                tag: tag.into(),
+                attributable: interest.is_some(),
+            },
+            rule_tag,
+            name: site.into(),
+            book: book.into(),
+            native,
+            fa_cert,
+            batches: fold.batches,
+            cents,
+            ounces,
+            summary,
+        },
+        details,
+    })
 }
 
 fn profile_difference(expected: &[u8], observed: &[u8]) -> Option<&'static str> {
-    let mut a = Decoder::open_frame(expected, *b"ASCP", 1, 1).ok()?;
-    let mut b = Decoder::open_frame(observed, *b"ASCP", 1, 1).ok()?;
+    let (mut a, old) = profile(expected).ok()?;
+    let (mut b, new) = profile(observed).ok()?;
+    if old != new {
+        return Some("ownership");
+    }
     for field in [
         "book",
         "issuer",
@@ -557,7 +645,20 @@ fn compare(
                 "regenerated certificate differs"
             }
             "sold.oz" => "sold ounce denominator differs",
-            "map.fmne" => "approved mapping or Rule binding differs",
+            "map.fmne" => {
+                // The map sorts before the profile. Preserve the actual first
+                // differing bytes while identifying an observed scope change.
+                let observed = read("profile.fmne").ok();
+                if observed
+                    .as_deref()
+                    .and_then(|b| profile_difference(&files["profile.fmne"], b))
+                    == Some("ownership")
+                {
+                    "approved Rule differs and the supplied ownership differs"
+                } else {
+                    "approved mapping or Rule binding differs"
+                }
+            }
             n if n.starts_with("post-") => {
                 if cert
                     .inputs
@@ -576,22 +677,150 @@ fn compare(
     Ok(())
 }
 
+const FLAGS: &str = r#""flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false},"live_metal_posting":false"#;
+
+// DESIGN (bd-m23m). Sum independently pinned contributions, never site rates.
+// This subtotal has no corporate adjustments, eliminations or completeness claim.
+fn subtotal(args: &[String]) -> Result<String, VerifyError> {
+    use VerifyError::Incompatible;
+    let (pairs, extra) = args.as_chunks::<2>();
+    if !(2..=16).contains(&pairs.len()) || !extra.is_empty() {
+        return Err(VerifyError::Usage(
+            "aisc --subtotal requires 2 to 16 pairs of <directory> <trusted-certificate-digest>"
+                .into(),
+        ));
+    }
+    let mut sites = Vec::new();
+    let mut batches = BTreeSet::new();
+    for [directory, pin] in pairs {
+        let (cert, files) = check_inputs(Path::new(directory), parse_digest32_hex(pin)?)?;
+        if cert.subject_kind == DRAFT {
+            return Err(Incompatible(
+                "an unposted draft cannot enter a retained activity subtotal",
+            ));
+        }
+        let mut site = replay(&cert, &files).map_err(|e| invalid(e.0))?.site;
+        if sites.iter().any(|prior: &Site| prior.scope != site.scope) {
+            return Err(Incompatible(
+                "issuer, month, basis, ownership class or definition differs",
+            ));
+        }
+        if sites.iter().any(|prior| {
+            prior.name == site.name
+                || prior.book == site.book
+                || prior.native == site.native
+                || prior.fa_cert == site.fa_cert
+        }) || !batches.is_disjoint(&site.batches)
+        {
+            return Err(Incompatible(
+                "repeated site, local or native book, FA certificate or ledger batch",
+            ));
+        }
+        batches.append(&mut site.batches);
+        sites.push(site);
+    }
+    sites.sort_by(|a, b| a.name.cmp(&b.name));
+    let scope = &sites[0].scope;
+    let mut cents = 0i128;
+    let mut ounces = 0i128;
+    for site in &sites {
+        cents = cents
+            .checked_add(site.cents)
+            .ok_or(Incompatible("subtotal cents overflow"))?;
+        ounces = ounces
+            .checked_add(site.ounces)
+            .ok_or(Incompatible("subtotal ounces overflow"))?;
+    }
+    let ratio = rate(cents, ounces).map_err(|e| Incompatible(e.0))?;
+    let rows = sites
+        .iter()
+        .map(|site| site.summary.as_str())
+        .collect::<Vec<_>>()
+        .join(",");
+    let class = if scope.attributable {
+        "attributable"
+    } else {
+        "full"
+    };
+    Ok(format!(
+        r#""issuer":"{}","month":"{}","basis":"{}","ownership":"{class}","definition":"aisc@wgc-2018","definition_tag":"{}","site_count":{},"sites":[{rows}],"numerator_usd_cents":"{cents}","sold_oz":"{ounces}","usd_per_oz_sold":"{ratio}","no_claim":"Supplied sites only. No corporate adjustments, eliminations, completeness, FA authentication or posting authority.""#,
+        scope.issuer,
+        scope.month,
+        scope.basis,
+        scope.tag,
+        sites.len()
+    ))
+}
+
+// Compare the approved scope first. Equal rates can hide a changed interest
+// or offsetting changes in dollars and ounces.
+fn check_expected(site: &Site, raw: &str) -> Result<(), VerifyError> {
+    let usage = || {
+        VerifyError::Usage(
+            "expected the Rule tag, USD cents and whole ounces from payload.aisc_expectation"
+                .into(),
+        )
+    };
+    let mut parts = raw.split(':');
+    let tag = parts.next().ok_or_else(usage)?;
+    let amount = |s: &str| {
+        s.parse::<i128>()
+            .ok()
+            .filter(|n| n.to_string() == s)
+            .ok_or_else(usage)
+    };
+    let cents = amount(parts.next().ok_or_else(usage)?)?;
+    let ounces = amount(parts.next().ok_or_else(usage)?)?;
+    if ounces <= 0 || parts.next().is_some() || parse_digest32_hex(tag).is_err() {
+        return Err(usage());
+    }
+    if tag != site.rule_tag {
+        return Err(VerifyError::Incompatible(
+            "worksheet Rule differs in issuer, site, month, ownership, accounting basis or definition",
+        ));
+    }
+    if cents != site.cents {
+        return Err(VerifyError::Incompatible(
+            "worksheet numerator differs in USD cents",
+        ));
+    }
+    if ounces != site.ounces {
+        return Err(VerifyError::Incompatible("worksheet sold ounces differ"));
+    }
+    Ok(())
+}
+
 pub(crate) fn run(args: &[String]) -> (String, u8) {
-    let (directory, pin, candidate) = match args {
-        [directory, pin] => (directory, pin, None),
-        [directory, pin, flag, other] if flag == "--compare" => (directory, pin, Some(other)),
+    if args.first().is_some_and(|arg| arg == "--subtotal") {
+        let fields = format!(
+            r#""kind":"aisc","command":"fmine-verify aisc --subtotal","stage":"subtotal","confidentiality":"internal",{FLAGS},"#
+        );
+        return match subtotal(&args[1..]) {
+            Ok(body) => (
+                format!(r#"{{"status":"verified","exit_code":0,{fields}{body}}}"#),
+                0,
+            ),
+            Err(error) => crate::format_error_fields(&error, &fields),
+        };
+    }
+    let (directory, pin, candidate, expected) = match args {
+        [directory, pin] => (directory, pin, None, None),
+        [directory, pin, flag, other] if flag == "--compare" => (directory, pin, Some(other), None),
+        [directory, pin, flag, value] if flag == "--expect-cost" => (directory, pin, None, Some(value)),
         _ => return format_error(&VerifyError::Usage(
-            "expected: fmine-verify aisc <dir> <certificate-digest> [--compare <regenerated-dir>]"
+            "expected: fmine-verify aisc <dir> <certificate-digest> [--compare <regenerated-dir> | --expect-cost <aisc_expectation>]"
                 .into(),
         )),
     };
     let command = if candidate.is_some() {
         "fmine-verify aisc --compare"
+    } else if expected.is_some() {
+        "fmine-verify aisc --expect-cost"
     } else {
         "fmine-verify aisc"
     };
     let mut fields = format!(
-        r#""kind":"aisc","command":"{command}","receipt":"{}","flags":{{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false}},"live_metal_posting":false,"#,
+        r#""kind":"aisc","command":"{command}","receipt":"{}",{FLAGS},"#,
         escape_json(pin)
     );
     let loaded =
@@ -620,8 +849,20 @@ pub(crate) fn run(args: &[String]) -> (String, u8) {
     };
     let _ = write!(fields, r#""evidence":"{evidence}","#);
     match replay(&cert, &files) {
-        Ok(Replay { issuer, details }) => {
-            let stage = if let Some(other) = candidate {
+        Ok(Replay { site, details }) => {
+            let stage = if let Some(value) = expected {
+                if let Err(error) = check_expected(&site, value) {
+                    return crate::format_error_fields(
+                        &error,
+                        &format!(
+                            r#"{fields}"stage":"worksheet","reference_arithmetic":"verified","#
+                        ),
+                    );
+                }
+                let _ = write!(fields, r#""matched_expectation":"{value}","#);
+                "worksheet"
+            } else if let Some(other) = candidate {
+                let issuer = site.scope.issuer;
                 let context = format!(r#"{fields}"reference_issuer":"{issuer}","#);
                 if let Err(result) = compare(Path::new(other), &cert, &files, &context) {
                     return result;

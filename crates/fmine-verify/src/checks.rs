@@ -24,6 +24,8 @@ pub(crate) mod aisc;
 /// Typed verification error with exact CLI exit-code mapping (`BD-140`, plan §30.1).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum VerifyError {
+    /// Individually verified inputs cannot share one arithmetic basis.
+    Incompatible(&'static str),
     /// Any cryptographic, structural, digest, chunk, segment, or proof verification failure (exit 8).
     Tamper { kind: &'static str, detail: String },
     /// Top-level requested file or directory is missing or unreadable (exit 5).
@@ -33,11 +35,12 @@ pub enum VerifyError {
 }
 
 impl VerifyError {
-    /// Exact process exit code (`8` tamper, `5` missing/unreadable, `2` usage).
+    /// Exact process exit code (`8` tamper, `5` missing, `3` incompatible, `2` usage).
     #[must_use]
     pub const fn exit_code(&self) -> u8 {
         match self {
             Self::Tamper { .. } => 8,
+            Self::Incompatible(_) => 3,
             Self::MissingOrUnreadable { .. } => 5,
             Self::Usage(_) => 2,
         }
@@ -55,6 +58,9 @@ impl VerifyError {
                 RefusalCode::InputMissingOrUnreadable506,
                 self.to_string(),
             )),
+            Self::Incompatible(detail) => {
+                Some(Refusal::new(RefusalCode::BasisMismatch105, *detail))
+            }
             Self::Usage(_) => None,
         }
     }
@@ -68,6 +74,7 @@ impl fmt::Display for VerifyError {
                 write!(f, "missing or unreadable input '{path}': {detail}")
             }
             Self::Usage(msg) => write!(f, "usage error: {msg}"),
+            Self::Incompatible(detail) => write!(f, "incompatible review inputs: {detail}"),
         }
     }
 }

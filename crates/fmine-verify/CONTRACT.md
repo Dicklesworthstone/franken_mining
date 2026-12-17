@@ -20,10 +20,22 @@ Std-only offline auditor verifier (`BD-140`, `GOAL-024`, plan §33.6). Verifies 
 ## 2. Inputs
 - Read-only local files or directories passed on the command line or to the library functions in `checks`:
   - DESIGN (bd-k9sj). `aisc <directory> <trusted-certificate-digest>` reads a single
-    internal review of full-project monthly gold AISC. The supplied digest must come from
+    internal review of monthly gold AISC. The supplied digest must come from
     the custodian separately. The directory contains `certificate.fmne` (FMT-CERT-1),
     `post-NNNN.fmne` (FMT-POST-1, zero-based contiguous parts), `activity.json`,
     `map.fmne` (ACMP), `profile.fmne` (ASCP) and `sold.oz`. The total limit is 64 MiB.
+  - DESIGN (bd-m23m). The attributed subject requires an ASCP v2 interest in (0, 1] in lowest
+    terms. Full-project activity and drafts require ASCP v1. Every interest is checked against
+    the approved account map's Rule tag. `--expect-cost VALUE` additionally compares the Rule,
+    USD cents and sold ounces with `payload.aisc_expectation` from an independent monthly
+    `fmine metrics cost` worksheet. A match does not reconcile individual line allocations.
+  - DESIGN (bd-m23m). `aisc --subtotal DIR PIN DIR PIN ...` checks 2–16 separately pinned
+    retained activity packets (64 MiB each), with no drafts. The issuer, month, accounting
+    basis, definition tag and ownership class must agree. Interests can differ between sites.
+    Site, local book, native book, FA certificate and ledger batch identities must be disjoint.
+    Sum exact USD cents and sold ounces in site order before division. All amounts are already
+    on the stated basis. Corporate adjustments, eliminations and group completeness are outside
+    this subtotal. An incompatible or failed input yields no total.
   - DESIGN (bd-ucir). The calendar draft subject uses `draft.json` in place of
     `activity.json`. Its FA period `FYyyyy-Pmm` maps to calendar `yyyy-mm`. The
     `unposted_usd_dry_run` label and `draft_leg` indices distinguish its evidence.
@@ -44,6 +56,7 @@ Std-only offline auditor verifier (`BD-140`, `GOAL-024`, plan §33.6). Verifies 
   - `0` on full cryptographic verification;
   - `8` (`FMINE-REF-505`) on ANY tamper, CRC32C failure, digest mismatch, Merkle root mismatch, missing published chunk, torn tail, or MMR proof failure;
   - `5` (`FMINE-REF-506`) on missing or unreadable top-level input file/directory;
+  - `3` (`FMINE-REF-105`) on incompatible review inputs, duplicate populations or an unrepresentable subtotal.
   - `2` on CLI usage error.
 - Emits no `Claim`s and mutates no files. AISC output includes internal account and
   movement details. Protect it as carefully as the input directory.
@@ -59,6 +72,7 @@ Std-only offline auditor verifier (`BD-140`, `GOAL-024`, plan §33.6). Verifies 
   - `test_fmine_verify_segment_and_tamper_exits_8`.
 
 ## 5. Refusals
+- `VerifyError::Incompatible` → `FMINE-REF-105` (exit `3`) for worksheet or subtotal mismatch.
 - `VerifyError::Tamper` → `FMINE-REF-505` (exit `8`): CRC32C mismatch, digest mismatch, non-canonical input order, Merkle root mismatch, missing chunk under published root, torn segment tail, or invalid RFC 6962 proof.
 - `VerifyError::MissingOrUnreadable` → `FMINE-REF-506` (exit `5`): requested file or CAS directory does not exist or cannot be read.
 - `VerifyError::Usage` → exit `2`: malformed CLI arguments or malformed 64-character hex digest.

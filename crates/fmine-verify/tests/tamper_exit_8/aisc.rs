@@ -11,11 +11,26 @@ use fmine_fa_bridge::{
     FoldGranularity, SourceMovement,
     cost_activity::audit::{AiscPacket, AiscReview},
 };
+use fmine_metrics::guidance::Ownership;
+use fmine_units::ExactQty;
 
 fn packet(book_id: &str, change: impl FnOnce(&mut [SourceMovement])) -> AiscPacket {
     review_with(book_id, change, |review| {
         review.export("test-revision").unwrap()
     })
+}
+
+fn attributed(book: &str, site: &str, native: u8, ounces: i128, n: i128, d: i128) -> AiscPacket {
+    let share = ExactQty::new(n, d).unwrap();
+    demo::scoped_review(
+        book,
+        site,
+        native,
+        ounces,
+        Ownership::Attributable { share },
+        |_| {},
+        |r| r.export("test-revision").unwrap(),
+    )
 }
 
 fn written(packet: &AiscPacket, case: &str) -> TempDir {
@@ -65,6 +80,173 @@ fn compare(
     }
     println!("\n{json}");
     json
+}
+
+#[test]
+fn unchanged_cost_cannot_mask_an_ownership_substitution() {
+    let original = attributed("WEST", "West", 3, 100, 1, 2);
+    let changed = attributed("WEST", "West", 3, 100, 3, 5);
+    let pin = original.certificate.certificate_digest;
+    let other = changed.certificate.certificate_digest;
+    assert_ne!(pin, other);
+    assert_ne!(
+        original.certificate.output_digest,
+        changed.certificate.output_digest
+    );
+    for file in [
+        "activity.json",
+        "sold.oz",
+        "post-0000.fmne",
+        "post-0001.fmne",
+    ] {
+        assert_eq!(original.files[file], changed.files[file]);
+    }
+    assert_ne!(original.files["map.fmne"], changed.files["map.fmne"]);
+    let before = run(&original, pin, "west-original", 0);
+    let after = run(&changed, other, "west-corrected", 0);
+    for output in [&before, &after] {
+        assert!(output.contains(r#""ownership":"attributable""#));
+        assert!(output.contains(r#""usd_per_oz_sold":"150001/10000""#));
+    }
+    assert!(before.contains(r#""ownership_share":"1/2""#));
+    assert!(after.contains(r#""ownership_share":"3/5""#));
+    assert!(run(&changed, pin, "west-substitution", 8).contains("FMINE-REF-505"));
+    let a = written(&original, "west-a");
+    let b = written(&changed, "west-b");
+    let rejected = compare(a.path(), pin, b.path(), 8);
+    assert!(rejected.contains(r#""first_differing_path":"map.fmne""#));
+    assert!(rejected.contains("ownership differs"));
+    assert_eq!(before, run(&original, pin, "west-again", 0));
+
+    // Even with a fresh outer pin and a correct CRC, the original approved
+    // map must still bind exactly the same reduced share.
+    for (n, d, reason) in [
+        (0i128, 1i128, "invalid ownership share"),
+        (2, 1, "invalid ownership share"),
+        (2, 4, "not reduced"),
+        (3, 5, "Rule differs"),
+    ] {
+        let mut edited = attributed("WEST", "West", 3, 100, 1, 2);
+        let bytes = edited.files.get_mut("profile.fmne").unwrap();
+        bytes[10..26].copy_from_slice(&n.to_le_bytes());
+        bytes[26..42].copy_from_slice(&d.to_le_bytes());
+        let end = bytes.len() - 4;
+        let crc = fmine_core::crc32c(&bytes[..end]);
+        bytes[end..].copy_from_slice(&crc.to_le_bytes());
+        reject_rehashed(&mut edited, "west-rehashed", reason);
+    }
+}
+
+#[test]
+fn declared_month_challenges_independently_pinned_activity() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
+    let (out, status) = fmine_cli::run(
+        &[
+            "metrics".into(),
+            "cost".into(),
+            "--input".into(),
+            "tests/costs/attributed_march.toml".into(),
+            "--definition".into(),
+            "aisc@wgc-2018".into(),
+            "--json".into(),
+        ],
+        &root,
+    );
+    assert_eq!(status, 0, "{out}");
+    let value = out
+        .split_once(r#""aisc_expectation":""#)
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap();
+    assert!(value.ends_with(":150001:100"), "{out}");
+    let check = |p: &AiscPacket, expected: &str, code, detail: &str| {
+        let dir = written(p, "worksheet-check");
+        let (rc, json) = run_bin(&[
+            "aisc",
+            dir.path().to_str().unwrap(),
+            &p.certificate.certificate_digest.to_hex(),
+            "--expect-cost",
+            expected,
+        ]);
+        assert_eq!(rc, code, "{json}");
+        assert!(json.contains(detail), "{json}");
+        assert_eq!(json.contains("matched_expectation"), code == 0);
+        println!("{json}");
+    };
+    let west = attributed("WEST", "West", 3, 100, 1, 2);
+    check(&west, value, 0, r#""stage":"worksheet""#);
+    check(
+        &attributed("WEST", "West", 3, 100, 3, 5),
+        value,
+        3,
+        "worksheet Rule differs",
+    );
+    check(
+        &west,
+        &value.replace(":150001:100", ":300002:200"),
+        3,
+        "numerator differs",
+    );
+    check(
+        &west,
+        &value.replace(":100", ":101"),
+        3,
+        "sold ounces differ",
+    );
+    check(&west, &format!("{value}:extra"), 2, "USAGE_ERROR");
+}
+
+#[test]
+fn subtotal_weights_sold_ounces_and_refuses_overlaps_drafts_and_mixed_bases() {
+    let west = attributed("WEST", "West", 3, 100, 1, 2);
+    let east = attributed("EAST", "East", 4, 200, 9, 20);
+    let subtotal = |left: &AiscPacket, right: &AiscPacket, expected| {
+        let a = written(left, "subtotal-left");
+        let b = written(right, "subtotal-right");
+        let (exit, json) = run_bin(&[
+            "aisc",
+            "--subtotal",
+            a.path().to_str().unwrap(),
+            &left.certificate.certificate_digest.to_hex(),
+            b.path().to_str().unwrap(),
+            &right.certificate.certificate_digest.to_hex(),
+        ]);
+        assert_eq!(exit, expected, "{json}");
+        assert!(json.contains(r#""execution_authorized":false"#));
+        if exit != 0 {
+            assert!(!json.contains("usd_per_oz_sold"), "{json}");
+        }
+        println!("{json}");
+        json
+    };
+    let total = subtotal(&west, &east, 0);
+    assert_eq!(total, subtotal(&east, &west, 0));
+    // 300,002 cents / (300 oz * 100 cents per dollar). Neither the site
+    // rates nor the ownership fractions are the weights.
+    for expected in [
+        r#""site_count":2"#,
+        r#""ownership_share":"1/2""#,
+        r#""ownership_share":"9/20""#,
+        r#""numerator_usd_cents":"300002","sold_oz":"300","usd_per_oz_sold":"150001/15000""#,
+    ] {
+        assert!(total.contains(expected), "{total}");
+    }
+    let full = packet("BOOK", |_| {});
+    let draft = demo::january::review(|r| r.export_calendar_draft("test-revision").unwrap());
+    assert!(subtotal(&west, &full, 3).contains("ownership class"));
+    assert!(subtotal(&west, &draft, 3).contains("unposted draft"));
+    for alias in [
+        attributed("WEST", "East", 4, 200, 9, 20),
+        attributed("EAST", "West", 4, 200, 9, 20),
+        attributed("EAST", "East", 3, 200, 9, 20),
+    ] {
+        assert!(subtotal(&west, &alias, 3).contains("repeated site"));
+    }
+    let mut bad = east;
+    bad.files.insert("sold.oz".into(), b"300".to_vec());
+    assert!(subtotal(&west, &bad, 8).contains("FMINE-REF-505"));
 }
 
 #[test]

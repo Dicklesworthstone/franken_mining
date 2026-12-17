@@ -328,6 +328,39 @@ Keep all three and the detailed output internal. A successful replay checks the 
 evidence and arithmetic. It does not authenticate the issuer, prove the book complete or
 authorize a posting.
 
+### Would a changed ownership share slip through at the same cost per ounce?
+
+**DESIGN.** Compare a separately prepared [March worksheet](tests/costs/attributed_march.toml)
+with retained activity for West, then add a second site. This synthetic example uses
+already-attributed costs and sales. The reviewer must obtain each trusted digest separately
+in an actual review. The shell example uses `jq` to extract the worksheet comparison value.
+
+```sh
+review="$(mktemp -d)"
+revision="$(git rev-parse HEAD)"
+expected=$(cargo run --quiet -p fmine-cli --bin fmine -- metrics cost \
+  --input tests/costs/attributed_march.toml --definition aisc@wgc-2018 --json |
+  jq -er '.payload.aisc_expectation')
+west=$(cargo run --quiet -p fmine-verify --example aisc_review -- "$review/west" "$revision" --site west)
+east=$(cargo run --quiet -p fmine-verify --example aisc_review -- "$review/east" "$revision" --site east)
+cargo run --quiet -p fmine-verify -- aisc "$review/west" "$west" --expect-cost "$expected"
+cargo run --quiet -p fmine-verify -- aisc --subtotal "$review/west" "$west" "$review/east" "$east"
+```
+
+**INFERENCE from the [example movements](crates/fmine-verify/examples/aisc_review.rs).**
+West and East each contribute $1,500.01 on 100 and 200 ounces sold respectively.
+Their subtotal is $3,000.02 over 300 ounces (`150001/15000` USD per ounce).
+The calculation covers only those sites. Corporate adjustments and eliminations remain outside it.
+
+**DESIGN.** Keep West's original packet. Present a new one with the same amounts and an
+interest of 60% instead of 50%. Its own digest is valid. Comparing it with the original
+worksheet should refuse the changed Rule with `FMINE-REF-105` (exit 3).
+
+```sh
+changed=$(cargo run --quiet -p fmine-verify --example aisc_review -- "$review/changed" "$revision" --site west-restated)
+cargo run --quiet -p fmine-verify -- aisc "$review/changed" "$changed" --expect-cost "$expected"
+```
+
 ### Do the three costs per ounce use the same sales volume?
 
 ```sh

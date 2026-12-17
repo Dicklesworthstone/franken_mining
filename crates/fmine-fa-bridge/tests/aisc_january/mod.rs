@@ -22,6 +22,16 @@ use fmine_metrics::{
 use fmine_units::ExactQty;
 
 pub fn assumptions(site: &str, year: u16, month: u8, ounces: i128) -> [Claim<CostInput>; 2] {
+    scoped_assumptions(site, year, month, ounces, Ownership::Full)
+}
+
+pub fn scoped_assumptions(
+    site: &str,
+    year: u16,
+    month: u8,
+    ounces: i128,
+    ownership: Ownership,
+) -> [Claim<CostInput>; 2] {
     let definition = "aisc@wgc-2018";
     let registry = bundled_registry().expect("bundled gold definitions");
     let input = |value| {
@@ -29,7 +39,7 @@ pub fn assumptions(site: &str, year: u16, month: u8, ounces: i128) -> [Claim<Cos
             scope: Scope {
                 issuer: "synthetic".into(),
                 subject: site.into(),
-                ownership: Ownership::Full,
+                ownership,
                 period: Period {
                     year,
                     first_month: month,

@@ -1,0 +1,16 @@
+# DESIGN (bd-m23m). Synthetic West worksheet for the independent March review.
+# Both amounts already reflect the declared interest. No live FA data.
+schema = "fmine.cost-worksheet.v1"
+issuer = "synthetic"
+subject = "West"
+period = "2026-03"
+ownership = "attributable"
+ownership_share = "1/2"
+basis = "USD accrual"
+currency = "USD"
+complete = "true"
+ounces_sold = "100"
+
+[[cost]]
+item = "on_site_mining_costs"
+usd = "1500.01"

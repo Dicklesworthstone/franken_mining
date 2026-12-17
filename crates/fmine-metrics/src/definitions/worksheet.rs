@@ -79,8 +79,56 @@ pub(super) fn money(value: &str, line: usize) -> Result<Money, Refusal> {
 }
 
 fn period(value: &str, line: usize) -> Result<Period, Refusal> {
-    super::declared::period(value)
-        .ok_or_else(|| bad(line, "period must be YYYYFY, YYYYQ1..Q4 or YYYYH1..H2"))
+    // FA activity is monthly. Keep this extension local to cost worksheets.
+    let digits = value.as_bytes();
+    if digits.len() == 7
+        && digits[4] == b'-'
+        && digits[..4]
+            .iter()
+            .chain(&digits[5..])
+            .all(u8::is_ascii_digit)
+        && let (Ok(year), Ok(month @ 1..=12)) =
+            (value[..4].parse::<u16>(), value[5..].parse::<u8>())
+        && year != 0
+    {
+        return Ok(Period {
+            year,
+            first_month: month,
+            last_month: month,
+        });
+    }
+    super::declared::period(value).ok_or_else(|| {
+        bad(
+            line,
+            "period must be YYYY-MM, YYYYFY, YYYYQ1..Q4 or YYYYH1..H2",
+        )
+    })
+}
+
+#[cfg(test)]
+#[test]
+fn calendar_month_is_exact_and_cannot_wrap_into_another_year() {
+    for month in 1..=12 {
+        assert_eq!(
+            period(&format!("2026-{month:02}"), 1),
+            Ok(Period {
+                year: 2026,
+                first_month: month,
+                last_month: month
+            })
+        );
+    }
+    for invalid in [
+        "0000-01",
+        "2026-00",
+        "2026-13",
+        "2026-1",
+        "2026-+1",
+        "2026-01-01",
+        "202é01",
+    ] {
+        assert!(period(invalid, 1).is_err(), "{invalid}");
+    }
 }
 
 fn anchored(source: &SourceAnchor, locator: impl Into<String>) -> SourceAnchor {
@@ -680,6 +728,38 @@ fn input_json(input: &CostInput) -> String {
 }
 
 impl CostReceipt {
+    /// DESIGN (bd-m23m). Independent monthly expectation for `fmine-verify aisc`.
+    /// The Rule tag binds the issuer, site, month, ownership and definition.
+    /// This checks declared amounts, never the provenance of retained FA rows.
+    #[must_use]
+    pub fn aisc_expectation(&self) -> Option<String> {
+        let s = self.summary();
+        if s.definition != "aisc@wgc-2018"
+            || !s.declared_complete
+            || s.scope.period.first_month != s.scope.period.last_month
+            || s.unit != CostUnit::GoldOunceSold
+            || s.primary_metal_share.is_some()
+            || s.quantity.den() != 1
+            || s.quantity.num() <= 0
+            || 100 % s.numerator_usd.den() != 0
+        {
+            return None;
+        }
+        let cents = s
+            .numerator_usd
+            .num()
+            .checked_mul(100 / s.numerator_usd.den())?;
+        let rule = self
+            .inputs()
+            .iter()
+            .find(|c| matches!(c.value.value, CostValue::Rule { .. }))?;
+        Some(format!(
+            "{}:{cents}:{}",
+            rule.value.canonical_tag(),
+            s.quantity.num()
+        ))
+    }
+
     /// Complete admitted Claims and exact values, including excluded inputs and named unknowns.
     #[must_use]
     pub fn to_json(&self) -> String {
