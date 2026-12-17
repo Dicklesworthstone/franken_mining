@@ -1,3 +1,6 @@
+//! Paired execution controls on synthetic declared plans (bd-uxg1).
+//! Determinism: BitwisePortable
+
 use super::*;
 
 fn anchor(locator: &str) -> SourceAnchor {

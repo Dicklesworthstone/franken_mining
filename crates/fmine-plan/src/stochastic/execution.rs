@@ -1,5 +1,6 @@
 //! DESIGN (bd-uxg1, plan §15.8): paired conditional execution of declared candidate plans.
-//! Determinism: BitwisePortable. Scenarios are assumptions, not probability draws or registered forecasts.
+//! Determinism: BitwisePortable
+//! Scenarios are assumptions, not probability draws or registered forecasts.
 //! Homogeneous remaining inventories are shared by every candidate and reset for each scenario.
 //! Hypothetical movements use successive nanoseconds solely to encode the declared execution order.
 

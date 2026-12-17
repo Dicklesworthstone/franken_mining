@@ -1,6 +1,6 @@
 //! DESIGN (bd-o7rb): source-bound, read-only incremental brick updates.
 //! The CLI reconstructs its baseline; persistent paging belongs to a future owning adapter.
-//! Determinism: BitwisePortable.
+//! Determinism: BitwisePortable
 
 use std::path::{Path, PathBuf};
 

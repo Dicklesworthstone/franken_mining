@@ -1,3 +1,5 @@
+//! Incremental brick controls against full rebuilds (bd-o7rb).
+//! Determinism: BitwisePortable
 #![allow(clippy::expect_used, clippy::unwrap_used, clippy::panic)]
 
 use super::*;

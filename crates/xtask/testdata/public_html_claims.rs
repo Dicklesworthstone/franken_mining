@@ -308,7 +308,7 @@ fn composite_labels_refuse_ambiguous_shares_periods_and_cross_column_or_row_mapp
         .unwrap_err();
         assert_eq!(
             refusal.code,
-            fmine_evidence::RefusalCode::SourceCellUnusable208,
+            fmine_evidence::RefusalCode::SourceCellUnusable208.as_str(),
             "control {index}: {refusal:?}"
         );
     }

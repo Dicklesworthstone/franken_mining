@@ -1,5 +1,6 @@
 //! DESIGN (bd-uxg1). Source-bound period schedule execution from declared block movements.
-//! Determinism: BitwisePortable; no fitted forecast or operational authority is inferred.
+//! Determinism: BitwisePortable
+//! No fitted forecast or operational authority is inferred.
 
 use std::{fmt::Write as _, path::Path};
 

@@ -1,4 +1,5 @@
 //! DESIGN (bd-uxg1). Public command behavior against an independently hand-calculated stress case.
+#![allow(clippy::unwrap_used)]
 
 use fmine_io::omf::json::{self, Json};
 use std::path::Path;

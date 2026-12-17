@@ -1,5 +1,6 @@
 //! DESIGN (bd-uxg1, plan §15.8). Paired conditional execution stress tests of declared plans.
-//! Determinism: BitwisePortable; no fitted distribution, forecast registration or mine authority.
+//! Determinism: BitwisePortable
+//! There is no fitted distribution, forecast registration or mine authority.
 
 use std::{fmt::Write as _, path::Path};
 

@@ -1,6 +1,7 @@
 //! Conservative incremental brick regeneration (bd-o7rb, PO-STRATA-7).
 //!
-//! Determinism: BitwisePortable. The adapter supplies the complete admitted inventory at each
+//! Determinism: BitwisePortable
+//! The adapter supplies the complete admitted inventory at each
 //! cut. This pure engine checks both neighbourhoods and publishes a replacement only after all
 //! affected bricks succeed. It retains compact summaries, never realization arrays. Logical
 //! page IDs describe dependencies, not measured filesystem reads.

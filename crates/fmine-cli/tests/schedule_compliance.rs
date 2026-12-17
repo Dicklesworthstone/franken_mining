@@ -1,4 +1,5 @@
 //! DESIGN (bd-uxg1). Exercise the public router on a hand-calculated period worksheet.
+#![allow(clippy::unwrap_used)]
 
 use fmine_io::omf::json::{self, Json};
 use std::path::Path;

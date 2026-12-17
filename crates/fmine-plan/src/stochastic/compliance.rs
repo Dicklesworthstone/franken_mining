@@ -1,5 +1,6 @@
 //! DESIGN (bd-uxg1, plan §15.8): observed period compliance over declared remaining block inventories.
-//! Determinism: BitwisePortable. No forecast, fitted trial count, calibration or operational authority.
+//! Determinism: BitwisePortable
+//! This module has no forecast, fitted trial count, calibration or operational authority.
 //! Inputs use dry metric tonnes, contained grams of one element, and 100%-project ownership throughout.
 //! Quantities are interpreted as their shortest round-trip decimal representation; checked exact
 //! arithmetic preserves decimal conservation without a tolerance, plug, clamping or unit conversion.
