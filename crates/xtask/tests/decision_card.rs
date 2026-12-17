@@ -115,6 +115,17 @@ fn executive_one_pager_matches_the_expansion_golden_and_preserves_policy_constra
         robust.contains("Including fixed test responses")
             && robust.contains("**Stressed state weights.**")
     );
+    // DESIGN. Hold delay fixed. For Loulo, 60 − 2 − 32.5 = 25.5 million.
+    // For Lumwana, 365.2 − 8 − 328 = 29.2 million, well before the risk ceiling.
+    let loulo = brief("tests/decisions/loulo_expansion.toml");
+    assert!(
+        loulo.contains(r"25500000 USD, reagent\_power\_audit ties staged\_debottleneck (act now)")
+    );
+    let lumwana = brief("tests/decisions/lumwana_flotation.toml");
+    assert!(lumwana.contains("Up to 130000000 USD more in test fees"));
+    assert!(lumwana.contains(
+        r"29200000 USD, bulk\_variability\_met\_test ties fid\_resilient\_flotation (act now)"
+    ));
     for args in [
         &["decide", "card", "unused", "--brief", "--json"][..],
         &["decide", "card", "unused", "--format", "json", "--brief"],

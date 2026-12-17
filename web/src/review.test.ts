@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { costSources, frozen, goldExample, pairs, review } from "./review";
+import { costSources, frozen, goldExample, pairs, review, studies } from "./review";
+import { quote, studyResult } from "./study";
 import { costBridge, costColumn, mara, reconcileCosts, salesRange, salesRows, salesTest } from "./cost";
 import { assessGold, goldFinding, nextGoldQuarter, type GoldQuarter } from "./gold";
 import { blankGoldTemplates, carryGold, compareExports, goldRevision, goldTemplates, sampleWindow } from "./gold-exports";
@@ -11,6 +12,35 @@ import { goldHandoff, reopenGold } from "./gold-handoff";
 import { decision, holdbacks, micro, pocketResult, quantity, score, shift } from "./reconciliation";
 
 const root = resolve(import.meta.dir, "../..");
+
+test("study fees tie on nominal value independently of adverse weights or the downside cap", () => {
+  const [lumwana, loulo] = studies();
+  // Low and high recovery. At a false high the base circuit loses 300m before costs.
+  // Only that branch breaches until net 100m less delay and fee falls below −50m.
+  expect(lumwana!.gross).toBe((40 * 40_000_000 + 60 * 582_000_000) / 100);
+  expect(lumwana!.actions.map(a => a.mean)).toEqual([328_000_000, 240_000_000, 0]);
+  expect(quote(lumwana!, "12000000")).toMatchObject({ delta: 17_200_000, net: 345_200_000, breach: 6 });
+  expect(quote(lumwana!, "142000000").breach).toBe(6);
+  expect(quote(lumwana!, "142000001").breach).toBe(40);
+  // Loulo gross payoffs of 144 and −24 million. The adverse mix is 30/70.
+  expect(loulo!.actions.map(a => a.mean)).toEqual([32_500_000, 30_000_000, 0]);
+  expect(quote(loulo!, "4000000")).toMatchObject({ delta: 21_500_000, net: 54_000_000, stressed: 20_400_000 });
+  const adverseTie = quote(loulo!, "14900000");
+  expect(adverseTie).toMatchObject({ delta: 10_600_000, stressed: 9_500_000 });
+  expect(studyResult(loulo!, adverseTie)).toContain("tied with $9,500,000");
+  for (const [s, tie] of [[lumwana!, 29_200_000], [loulo!, 25_500_000]] as const) {
+    expect(s.tie).toBe(tie);
+    expect(quote(s, String(s.fee)).text).toBe(readFileSync(resolve(root, "tests/decisions", s.file), "utf8"));
+    for (const change of [-1, 0, 1]) {
+      const q = quote(s, String(tie + change));
+      expect(q.delta).toBe(-change || 0);
+      expect(q.text).toBe(s.text.replace(`test_cost = "${s.fee}"`, `test_cost = "${tie + change}"`));
+    }
+    for (const bad of ["", "-2", "1.0", "12e6", "12,000", "1000000000"]) expect(() => quote(s, bad)).toThrow();
+    expect(quote(s, "0").net).toBe(s.gross - s.delay);
+  }
+  expect(() => studies(file => Buffer.concat([readFileSync(resolve(root, "tests/decisions", file)), Buffer.from("\n")]))).toThrow("Recheck");
+});
 
 test("two independently ordered exports preserve the discrepancy, source cells and worksheet bytes", async () => {
   const { rows, text } = goldExample();

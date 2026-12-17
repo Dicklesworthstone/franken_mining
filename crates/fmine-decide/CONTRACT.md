@@ -148,6 +148,10 @@ each break-even and tail loss. Durable journal records retain their original car
   additional cost needed to tie another immediate action, modeled information value, any stressed
   ranking and downside limit, and the omitted scenarios and their triggers. It retains ties and
   identifies an already-tied choice. Evidence class and calibration scope travel with the result.
+  For each top-ranked test the nominal comparison shows the total fee at which its expected value
+  ties the best other immediate action or study, holding delay cost and signal responses fixed.
+  This calculation precedes downside screening and weight stress. A negative threshold means even
+  a free test trails the alternative. The comparison leaves the evaluated Claim and journal unchanged.
   `tests/decisions/expansion_brief.md` is the hand-worked command golden.
 - `RetrospectiveDecisionCard`: immutable `card`, `cone` and `replay` accessors; scoped Markdown renderer
   (`render_one_pager_markdown`), which puts a "Historical check" section before the card

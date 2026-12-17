@@ -6,6 +6,7 @@ import { cashCosts, costBridge, costColumn, costLines, gradeTest, mara, salesRan
   sustaining, totalCosts, usd } from "./cost";
 import { assessGold, goldFinding, type GoldQuarter } from "./gold";
 import { goldTemplates, sampleWindow } from "./gold-exports";
+import { quote, studyResult, studyTerms, type Study } from "./study";
 import { decision, holdbacks, micro, pocketResult } from "./reconciliation";
 
 const root = resolve(import.meta.dir, "../..");
@@ -528,6 +529,63 @@ function goldReview(offline: boolean) {
   </section>`;
 }
 
+export function studies(read = (file: string) => readFileSync(resolve(root, "tests/decisions", file))) {
+  // FACT. These exact worksheets define the state order, units and signal meanings.
+  // Do not silently apply the two-state calculation to a different policy.
+  const cases = [
+    { name: "Lumwana · Flotation", file: "lumwana_flotation.toml",
+      sha: "6e2b2b92d9880740ef1239a7ade067da33de1848c8a035311821a04593c9966b",
+      signals: ["High recovery signal", "Low recovery signal"],
+      assumptions: "Assume 40% weight on 89.5% recovery and 60% on 92% recovery. The test identifies either state correctly 85% of the time. Ore hardness could change the payoffs.",
+      source: "Public context only · Lumwana Site Visit, 25 Sep 2025, pp. 23, 28, 39" },
+    { name: "Loulo · Plant expansion", file: "loulo_expansion.toml",
+      sha: "d3ce1a6530d17181fc44a708791b70c1d96b81697e24c14d5a624604e2f4524b",
+      signals: ["Costs revert", "High costs persist"],
+      assumptions: "Give equal weight to processing costs of $19.63/t and $24.68/t. Assume the audit identifies either state correctly 80% of the time. Concession changes could alter the payoffs.",
+      source: "Public context only · Loulo-Gounkoto Technical Report, 17 Mar 2023, pp. 36–37, 402, 405" },
+  ];
+  return cases.map(({ sha, ...details }): Study => {
+    const bytes = read(details.file);
+    if (createHash("sha256").update(bytes).digest("hex") !== sha)
+      throw Error(`Recheck the study policy before using a revised ${details.file}.`);
+    const text = bytes.toString("utf8");
+    return { ...details, text, ...studyTerms(Bun.TOML.parse(text) as Parameters<typeof studyTerms>[0]) };
+  });
+}
+
+function studyReview() {
+  const models = studies();
+  const first = models[0]!;
+  return `<section class="review-page" id="study">
+    <p class="micro">Capital decision · Hypothetical scenarios</p>
+    <h2>What is it worth to <em class="g">wait?</em></h2>
+    <p class="screen">Compare the best immediate investment with a decision made after a study.
+      Change the fee to see when the study stops paying for itself. The cost of waiting stays fixed.</p>
+    <div class="screen" data-interactive hidden>
+      <div class="study-controls">
+        <label>Decision<select id="study-case" autocomplete="off">${models.map(m =>
+          `<option data-model="${encodeURIComponent(JSON.stringify(m))}">${escape(m.name)}</option>`).join("")}</select></label>
+        <label>Study fee · whole USD<input id="study-fee" value="${first.fee}" inputmode="numeric" autocomplete="off"></label>
+      </div>
+      <div class="actions">
+        <button type="button" class="btn" id="study-reset">Original fee</button>
+        <button type="button" class="btn" id="study-tie">Break-even fee</button>
+        <button type="button" class="btn" id="study-above">$1 above break-even</button>
+      </div>
+    </div>
+    <div id="study-result" aria-live="polite">${studyResult(first, quote(first, String(first.fee)))}</div>
+    <div class="actions screen" data-interactive hidden>
+      <a class="btn go" id="study-download">Download this decision ↓</a>
+      <button type="button" class="btn" id="study-print">Print review</button>
+      <label><input type="checkbox" id="study-only" autocomplete="off"> Print only this decision</label>
+    </div>
+    <code id="study-command">fmine decide card ${first.file} --brief</code>
+    <code id="study-digest">Worksheet SHA-256 ${createHash("sha256").update(first.text).digest("hex")}</code>
+    <p class="note">The choices, payoffs and probabilities are illustrative. No issuer affiliation, historical
+      decision, realized savings or spending authority is implied.</p>
+  </section>`;
+}
+
 function forecasts() {
   const { rows, digest } = frozen();
   return `<section id="forecast"><p class="micro">05 / Frozen 8 Dec 2026 · Outcomes pending</p><h2>What would count as a miss?</h2>
@@ -565,13 +623,14 @@ export function review(offline = false) {
     <header class="opening"><p class="micro">FrankenMining / Mine reconciliation</p>
     <h1>What do <em class="g">ounces leave out?</em></h1>
     <p class="lede">At Kibali and Pueblo Viejo, the gold totals below differ by less than 2% from their respective estimates. FrankenMining helps teams trace the larger differences in tonnes and grade before relying on the next forecast.</p>
-    <div class="actions screen"><a class="btn go" href="#north-mara">Trace North Mara’s cost increase ↓</a><a href="#gold">Synthetic case · Find the 180 kg gap ↓</a><a href="#shift">Try the disputed close</a><button class="btn" id="print" data-interactive hidden>Print or save PDF</button>${offline ? '<a href="#gold-import">Compare two spreadsheets</a><a id="stream-entry" href="#gold" data-interactive hidden>Check a coded stream ↓</a>' : '<a class="btn" href="/mine-review.html" download="FrankenMining-review.html">Save offline copy</a>'}<a href="#pilot">Evaluate at a site</a></div>
+    <div class="actions screen"><a class="btn go" href="#north-mara">Trace North Mara’s cost increase ↓</a><a href="#study">Price a study before investing ↓</a><a href="#gold">Synthetic case · Find the 180 kg gap ↓</a><a href="#shift">Try the disputed close</a><button class="btn" id="print" data-interactive hidden>Print or save PDF</button>${offline ? '<a href="#gold-import">Compare two spreadsheets</a><a id="stream-entry" href="#gold" data-interactive hidden>Check a coded stream ↓</a>' : '<a class="btn" href="/mine-review.html" download="FrankenMining-review.html">Save offline copy</a>'}<a href="#pilot">Evaluate at a site</a></div>
     <p class="note">Independent analysis of public reports. No issuer affiliation or endorsement. No confidential data required.</p></header>
     ${publicCases()}
     ${costReview(offline)}
     ${costEvidence()}
     <div class="review-page">${partnerCheck()}${exercise()}</div>
     ${goldReview(offline)}
+    ${studyReview()}
     <div class="review-page">${forecasts()}${pilot()}</div>
     <details class="screen" data-pagefind-ignore><summary>Workbook reader · fflate license</summary><small>${escape(license)}</small></details>
   </article>`;

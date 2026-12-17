@@ -1,5 +1,6 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { chromium, type Browser, type Page } from "playwright-core";
@@ -34,6 +35,62 @@ async function offline(check: (page: Page) => Promise<void>) {
     await page.close();
   }
 }
+
+test("the offline study quote, printed choice and downloaded native input stay together", async () => {
+  await offline(async page => {
+    const result = page.locator("#study-result");
+    const fee = page.locator("#study-fee");
+    const link = page.locator("#study-download");
+    const digest = page.locator("#study-digest");
+    const print = page.locator("#study-print");
+    const verify = async (file: string, original: number, price: number) => {
+      const text = readFileSync(resolve(import.meta.dir, "../../tests/decisions", file), "utf8")
+        .replace(`test_cost = "${original}"`, `test_cost = "${price}"`);
+      const hash = createHash("sha256").update(text).digest("hex");
+      await digest.filter({ hasText: hash }).waitFor();
+      const [download] = await Promise.all([page.waitForEvent("download"), link.click()]);
+      expect(await Bun.file(await download.path()).text()).toBe(text);
+      expect(await page.locator("#study-command").innerText()).toBe(`fmine decide card ${download.suggestedFilename()} --brief`);
+      return hash;
+    };
+    await page.locator('.opening a[href="#study"]').click();
+    await verify("lumwana_flotation.toml", 12000000, 12000000);
+    expect(await result.innerText()).toContain("$17,200,000 difference");
+    await page.locator("#study-tie").click();
+    expect(await result.innerText()).toContain("Both choices tie");
+    await page.locator("#study-above").click();
+    expect(await result.innerText()).toMatch(/Act now.*\$1 difference.*passes the 10% limit/s);
+    const hash = await verify("lumwana_flotation.toml", 12000000, 29200001);
+    await page.locator("#gold-only").check();
+    await page.locator("#study-only").check();
+    expect(await page.locator("#gold-only").isChecked()).toBeFalse();
+    const paper = Bun.spawnSync(["pdftotext", "-layout", "-", "-"], { stdin: await page.pdf({ format: "A4" }) });
+    expect(paper.exitCode).toBe(0);
+    const pages = paper.stdout.toString().split("\f").filter(p => p.trim());
+    expect(pages).toHaveLength(1);
+    expect(pages[0]!.replace(/\s/g, "")).toContain(hash);
+    expect(pages[0]).toMatch(/Act now.*\$1 difference.*\$29,200,001/s);
+    await page.locator("#study-only").uncheck();
+    await fee.fill("142000001");
+    expect(await result.innerText()).toContain("fails the 10% limit");
+    await fee.fill("no");
+    expect(await result.innerText()).toContain("whole USD");
+    expect(await link.getAttribute("href")).toBeNull();
+    expect(await digest.textContent()).toBe("");
+    expect(await print.isDisabled()).toBeTrue();
+    await page.locator("#study-case").selectOption({ index: 1 });
+    expect(await fee.inputValue()).toBe("4000000");
+    await fee.fill("14900001");
+    expect(await result.innerText()).toMatch(/Study first.*behind \$9,500,000/s);
+    await verify("loulo_expansion.toml", 4000000, 14900001);
+    await page.locator("#study-reset").click();
+    await verify("loulo_expansion.toml", 4000000, 4000000);
+    for (const width of [320, 375, 768, 1200]) {
+      await page.setViewportSize({ width, height: 810 });
+      expect(await page.locator("#study").evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
+    }
+  });
+}, 30000);
 
 test("offline Kibali review checks seven original pairs and rejects substitutions", async () => {
   await offline(originals);

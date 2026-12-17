@@ -3,6 +3,7 @@ import { goldFinding, nextGoldQuarter } from "../gold";
 import { blankGoldTemplates, compareExports, fingerprint, goldRevision, sampleWindow, type CloseWindow, type Submission } from "../gold-exports";
 import { goldHandoff, reopenGold } from "../gold-handoff";
 import { gradeTest, usd } from "../cost";
+import { quote, studyResult, type Study } from "../study";
 
 const mix = document.querySelector<HTMLInputElement>("#mix")!;
 const panel = document.querySelector<HTMLElement>("#decision")!;
@@ -497,15 +498,75 @@ if (books) {
 const costOnly = document.querySelector<HTMLInputElement>("#cost-only")!;
 const goldOnly = document.querySelector<HTMLInputElement>("#gold-only")!;
 const costBoth = document.querySelector<HTMLInputElement>("#cost-both")!;
-const scopes = [costBoth, costOnly, goldOnly];
+const studyOnly = document.querySelector<HTMLInputElement>("#study-only")!;
+const scopes = [costBoth, costOnly, goldOnly, studyOnly];
 function selectScope(selected: HTMLInputElement | undefined) {
   for (const scope of scopes) scope.checked = scope === selected;
 }
 for (const scope of scopes) scope.addEventListener("change", () => selectScope(scope.checked ? scope : undefined));
 
+function setupStudy() {
+  const picker = document.querySelector<HTMLSelectElement>("#study-case")!;
+  const fee = document.querySelector<HTMLInputElement>("#study-fee")!;
+  const result = document.getElementById("study-result")!;
+  const download = document.querySelector<HTMLAnchorElement>("#study-download")!;
+  const digest = document.getElementById("study-digest")!;
+  const command = document.getElementById("study-command")!;
+  const print = document.querySelector<HTMLButtonElement>("#study-print")!;
+  const models = [...picker.options].map(o => JSON.parse(decodeURIComponent(o.dataset.model!)) as Study);
+  const selected = () => models[picker.selectedIndex]!;
+  let previous = "";
+  function update() {
+    const study = selected();
+    const key = study.file + "/" + fee.value;
+    if (key === previous) return;
+    previous = key;
+    download.hidden = print.disabled = true;
+    download.removeAttribute("href");
+    command.textContent = digest.textContent = "";
+    try {
+      const q = quote(study, fee.value);
+      fee.removeAttribute("aria-invalid");
+      result.innerHTML = studyResult(study, q);
+      download.download = q.fee === study.fee ? study.file : study.file.replace(".toml", `-${q.fee}.toml`);
+      download.href = "data:text/plain;charset=utf-8," + encodeURIComponent(q.text);
+      command.textContent = `fmine decide card ${download.download} --brief`;
+      download.hidden = false;
+      fingerprint(new TextEncoder().encode(q.text).buffer).then(hash => {
+        if (previous !== key) return;
+        digest.textContent = "Worksheet SHA-256 " + hash;
+        print.disabled = false;
+      }).catch(() => {
+        if (previous === key) digest.textContent = "SHA-256 unavailable. Use a local copy to verify the worksheet.";
+      });
+    } catch (error) {
+      fee.setAttribute("aria-invalid", "true");
+      result.textContent = error instanceof Error ? error.message : "Check the study fee.";
+    }
+  }
+  function setFee(value: number) {
+    fee.value = String(value);
+    update();
+  }
+  picker.addEventListener("change", () => setFee(selected().fee));
+  fee.addEventListener("input", update);
+  document.getElementById("study-reset")!.addEventListener("click", () => setFee(selected().fee));
+  document.getElementById("study-tie")!.addEventListener("click", () => setFee(selected().tie));
+  document.getElementById("study-above")!.addEventListener("click", () => setFee(selected().tie + 1));
+  print.addEventListener("click", () => {
+    update();
+    if (print.disabled) return;
+    if (!studyOnly.checked) selectScope(undefined);
+    window.print();
+  });
+  return update;
+}
+const updateStudy = setupStudy();
+
 // History traversal can restore form values after the module and pageshow run.
 function refresh() {
   selectScope(scopes.find(scope => scope.checked));
+  updateStudy();
   updateGrade();
   showPeriod();
   showGold();
@@ -549,7 +610,7 @@ document.querySelector(".review")!.classList.add("interactive");
 for (const button of document.querySelectorAll("#print, #gold-print, #cost-print, #evidence-print")) {
   button.addEventListener("click", () => {
     if (button.id === "evidence-print") selectScope(costBoth);
-    if (button.id === "cost-print" && goldOnly.checked) selectScope(undefined);
+    if (button.id === "cost-print" && (goldOnly.checked || studyOnly.checked)) selectScope(undefined);
     if (button.id === "gold-print" && !goldOnly.checked) selectScope(undefined);
     window.print();
   });

@@ -79,6 +79,12 @@ try {
   await page.keyboard.press("Escape");
   await palette.waitFor({ state: "hidden" });
 
+  await page.locator(".field-review a[href='/review/#study']").click();
+  await page.locator(".review.interactive").waitFor();
+  assert.equal(new URL(page.url()).hash, "#study");
+  await page.locator("#study-above").click();
+  assert.match(await page.locator("#study-result").innerText(), /Act now.*\$1 difference.*passes the 10% limit/s);
+  await page.goBack();
   await page.locator(".field-review a[href='/review/#north-mara']").click();
   await page.locator(".review.interactive").waitFor();
   assert.equal(new URL(page.url()).hash, "#north-mara");

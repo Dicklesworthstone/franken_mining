@@ -27,6 +27,20 @@ can assess forecasts against later outcomes. These three CLI examples run on che
 [blend planning](docs/cli/WORKED_EXAMPLES.md#bound-a-recovery-decision-with-untested-ore), and
 [forecast assessment](docs/cli/WORKED_EXAMPLES.md#assess-a-frozen-forecast-cohort).
 
+### How much would you pay to study a mine before investing?
+
+**DESIGN.** In [the offline review](#test-the-downloadable-mine-review), choose **Price a study before
+investing**. Select **Break-even fee**, then **$1 above break-even**. Choose **Download this decision**
+to take the revised worksheet into `fmine decide card <file.toml> --brief` or use `--json` for the
+full calculation. The fee changes in the file. The delay and all other assumptions stay fixed.
+
+**INFERENCE from two illustrative, uncalibrated models.** In [Lumwana](tests/decisions/lumwana_flotation.toml),
+the study ties immediate investment at a $29.2 million fee after allowing $8 million for delay.
+One dollar more makes acting now worth more, even though the study still passes the downside limit.
+In [Loulo](tests/decisions/loulo_expansion.toml), enter `14900001`. The study still leads on expected
+value, but its worst average under the modeled shift in cost probabilities trails by $1.
+The public reports supply context. Both decisions use assumed payoffs and probabilities.
+
 ### What explains North Mara’s $1,285 increase per ounce?
 
 **FACT ([E877](planning/mor/MOR_CASE.md#L2086)).** Barrick reported all-in sustaining costs (AISC)

@@ -7,7 +7,7 @@ use fmine_numerics::risk::exact::compare;
 use fmine_units::Money;
 
 use super::downside::{DownsideLimit, PolicyScreen};
-use super::information::{ChoiceKind, InformationStats, PolicyRisk};
+use super::information::{ChoiceKind, InformationStats, InformationSummary, PolicyRisk};
 use super::render::{md, ratio, short_decimal};
 use super::{
     AlternativeStats, EvaluatedCard, ExactMoney, ONE, Rat, Result, ZERO, arithmetic, currency_name,
@@ -64,6 +64,48 @@ fn write_fixed_responses(out: &mut String, heading: &str, option: &InformationSt
             ))
         }),
     );
+}
+
+// DESIGN. Vary only this study's fee. A second study can overtake it before
+// acting now would. An action and a study may have the same identifier.
+fn nominal_fee_tie(info: &InformationSummary, option: &InformationStats) -> Result<String> {
+    let mut others = info
+        .overall_order
+        .iter()
+        .filter(|c| c.kind != ChoiceKind::InformationOption || c.id != option.option_id)
+        .peekable();
+    let best = others
+        .peek()
+        .ok_or_else(|| {
+            super::refusal(
+                fmine_evidence::RefusalCode::NumericalCertificateFailed207,
+                "no competing choice in the test fee comparison",
+            )
+        })?
+        .expected_value;
+    let peers = others
+        .take_while(|c| c.expected_value == best)
+        .map(|c| {
+            let kind = match c.kind {
+                ChoiceKind::ActNow => "act now",
+                ChoiceKind::InformationOption => "test",
+            };
+            format!("{} ({kind})", md(&c.id))
+        })
+        .collect::<Vec<_>>()
+        .join(", ");
+    let lead = arithmetic(option.net_value.major.checked_sub(best.major))?;
+    let fee = arithmetic(option.test_cost.major.checked_add(lead))?;
+    let id = md(&option.option_id);
+    let currency = currency_name(best.currency);
+    Ok(if fee.signum() < 0 {
+        format!("Even a zero test fee for {id} leaves it behind {peers}.")
+    } else {
+        format!(
+            "At a total test fee of {} {currency}, {id} ties {peers}. A higher fee puts it behind.",
+            short_decimal(fee)
+        )
+    })
 }
 
 struct FeeHeadroom {
@@ -340,6 +382,9 @@ impl EpistemicOnePager<'_> {
                     option.delay_days,
                     money(option.net_voi)
                 );
+                let tie = nominal_fee_tie(info, option)
+                    .unwrap_or_else(|e| format!("Unavailable ({}). {}", e.code, md(&e.what)));
+                let _ = writeln!(out, "  **Nominal break-even with delay cost fixed.** {tie}");
             }
             out.push('\n');
             if s.downside.is_none() {
@@ -400,6 +445,51 @@ impl EpistemicOnePager<'_> {
 mod tests {
     use super::super::{evaluate, model};
     use fmine_core::{anchor::SourceAnchor, hash::sha256};
+
+    fn testwork_brief(text: &str) -> String {
+        let anchor = SourceAnchor::new("study.toml", sha256(text.as_bytes()).0, "whole worksheet");
+        let inputs = model::parse(text, anchor).expect("valid study model");
+        let card = evaluate(&inputs).expect("evaluate");
+        card.executive_brief().expect("bind brief").to_markdown()
+    }
+
+    #[test]
+    fn nominal_fee_tie_compares_other_studies_and_same_named_actions() {
+        let one = include_str!("../../../../tests/decisions/loulo_expansion.toml");
+        let second = one.split_once("[[information_option]]").expect("option").1;
+        let second = second.split_once("[[robustness]]").expect("stress").0;
+        let two = format!(
+            "{one}\n[[information_option]]{}",
+            second.replace("reagent_power_audit", "staged_debottleneck")
+        );
+        // Both tests have the same signal law, so the rival's fee becomes the threshold.
+        let tied = testwork_brief(&two);
+        assert!(
+            tied.contains(r"4000000 USD, reagent\_power\_audit ties staged\_debottleneck (test)")
+        );
+        let better = two.replacen("4000000", "5000000", 1);
+        let brief = testwork_brief(&better);
+        assert!(
+            brief.contains(r"5000000 USD, staged\_debottleneck ties reagent\_power\_audit (test)")
+        );
+        let three_way = two.replace("4000000", "25500000");
+        assert!(testwork_brief(&three_way).contains(
+            r"25500000 USD, reagent\_power\_audit ties staged\_debottleneck (act now), staged\_debottleneck (test)"
+        ));
+    }
+
+    #[test]
+    fn delay_can_exhaust_the_entire_value_of_the_test() {
+        let one = include_str!("../../../../tests/decisions/lumwana_flotation.toml");
+        let revise = |amount| {
+            testwork_brief(&one.replace(
+                "delay_cost = \"8000000\"",
+                &format!("delay_cost = \"{amount}\""),
+            ))
+        };
+        assert!(revise(37_200_000).contains("At a total test fee of 0 USD,"));
+        assert!(revise(37_200_001).contains("Even a zero test fee"));
+    }
 
     #[test]
     fn a_zero_cost_boundary_preserves_all_tied_immediate_choices() {
