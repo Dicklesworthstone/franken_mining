@@ -75,7 +75,7 @@ FMINE-REF-505
 FMINE-REF-506
 FMINE-REF-507
 FMINE-REF-508
-[verbs] 129
+[verbs] 132
 decide card
 decide production
 decide investment
@@ -97,6 +97,8 @@ metrics waterfall
 compare
 plan pit
 plan schedule
+plan compliance
+plan execution
 plan cutoff
 plan blend
 plan shells
@@ -201,6 +203,7 @@ ops blast
 plan refractory
 strata krige
 strata estimate
+strata update
 explore portfolio
 view export
 acct check
