@@ -1,0 +1,134 @@
+# FACT (E249). Loulo_Gounkoto_Technical_Report_2023.pdf, pp. 36–37, 402 and 405.
+# SHA-256 82d815f5676e9fb64ab0796b2321074d2a6a35b40b5d8d1520648f5bc5106485
+# Plant expansion capital USD 150M. Processing USD 24.68/t actual in 2022 and USD 19.63/t life of mine.
+# DESIGN (bd-226.1). Rehearsal of build_loulo_2023_retrospective in fmine-decide/tests/gate_helm_01.rs.
+# All actions, NPVs, weights, audit performance, costs and stresses are assumed. No historical certification.
+schema = "fmine.decision-model.v1"
+model_key = "retro-loulo-expansion-2023-03-17"
+question = "Loulo exercise. Commit to the plant expansion, stage the work, defer or check processing costs first?"
+currency = "USD"
+valuation_basis = "Hypothetical incremental NPV, 100% project basis, real Q4 2022 USD. Scenario date 2023-03-17. Uncalibrated."
+
+[[state]]
+id = "mean_revert_19_63"
+weight = "1/2"
+
+[[state]]
+id = "persist_24_68"
+weight = "1/2"
+
+[[action]]
+id = "do_nothing"
+label = "Defer the expansion and retain the existing plant"
+role = "do_nothing"
+
+[[action]]
+id = "commit_expansion_now"
+label = "Commit to the USD 150M expansion"
+role = "action"
+
+[[action]]
+id = "staged_debottleneck"
+label = "Stage USD 50M of reagent and power improvements"
+role = "action"
+
+[[payoff]]
+action = "do_nothing"
+state = "mean_revert_19_63"
+value = "0"
+
+[[payoff]]
+action = "do_nothing"
+state = "persist_24_68"
+value = "0"
+
+[[payoff]]
+action = "commit_expansion_now"
+state = "mean_revert_19_63"
+value = "180000000"
+
+[[payoff]]
+action = "commit_expansion_now"
+state = "persist_24_68"
+value = "-120000000"
+
+[[payoff]]
+action = "staged_debottleneck"
+state = "mean_revert_19_63"
+value = "90000000"
+
+[[payoff]]
+action = "staged_debottleneck"
+state = "persist_24_68"
+value = "-25000000"
+
+[[information_option]]
+id = "reagent_power_audit"
+label = "Audit reagent and power costs for 90 days before deciding"
+test_cost = "4000000"
+delay_cost = "2000000"
+delay_days = 90
+
+[[signal]]
+option = "reagent_power_audit"
+id = "sig_revert"
+
+[[signal]]
+option = "reagent_power_audit"
+id = "sig_persist"
+
+[[likelihood]]
+option = "reagent_power_audit"
+state = "mean_revert_19_63"
+signal = "sig_revert"
+probability = "4/5"
+
+[[likelihood]]
+option = "reagent_power_audit"
+state = "mean_revert_19_63"
+signal = "sig_persist"
+probability = "1/5"
+
+[[likelihood]]
+option = "reagent_power_audit"
+state = "persist_24_68"
+signal = "sig_revert"
+probability = "1/5"
+
+[[likelihood]]
+option = "reagent_power_audit"
+state = "persist_24_68"
+signal = "sig_persist"
+probability = "4/5"
+
+[[robustness]]
+method = "wasserstein_1"
+radius = "1/5"
+metric_basis = "Unit distance between the two cost regimes"
+radius_basis = "Assume up to 20 percentage points of weight can move between regimes"
+
+[[transport_distance]]
+from = "mean_revert_19_63"
+to = "mean_revert_19_63"
+value = "0/1"
+
+[[transport_distance]]
+from = "mean_revert_19_63"
+to = "persist_24_68"
+value = "1/1"
+
+[[transport_distance]]
+from = "persist_24_68"
+to = "mean_revert_19_63"
+value = "1/1"
+
+[[transport_distance]]
+from = "persist_24_68"
+to = "persist_24_68"
+value = "0/1"
+
+[[uu]]
+id = "UU-LOULO-CONCESSION"
+description = "Fiscal terms or the concession agreement could change outside the cost scenarios"
+trigger = "A mining code amendment or notice of renegotiation of the establishment convention"
+downside_usd_m = "150.0"

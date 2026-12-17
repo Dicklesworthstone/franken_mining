@@ -3473,6 +3473,39 @@ probabilities do not become calibrated by passing arithmetic checks. The explici
 outside the priced scenario matrix. This comparison supplies no feasibility approval, calibrated selection
 frequency or historical replay proof. To retain this comparison with a choice, use the decision journal.
 
+#### What would make a mining study worth the delay?
+
+**DESIGN (bd-226.1).** Pick an action before looking at either result. Then challenge the
+signal accuracy and the cost of waiting. The two worksheets use the payoff tables and tests
+of information in [the retrospective exercises](../../crates/fmine-decide/tests/gate_helm_01.rs).
+Each file cites the public report pages and SHA-256 behind the setting. The alternatives, weights,
+payoffs and test performance are hypothetical. The CLI binds the worksheet bytes. It does not
+establish historical availability of every input, issuer views, a capital approval or panel acceptance.
+
+```sh
+fmine decide card tests/decisions/loulo_expansion.toml --brief
+fmine decide card tests/decisions/lumwana_flotation.toml --brief
+```
+
+**INFERENCE from the declared scenarios.** All values below are hypothetical incremental NPV
+in millions of USD on a 100% project basis. Run with `--json` in place of `--brief` for the
+exact fractions, state payoffs and source hashes. Compare alternatives within a row only.
+
+| Exercise | Best immediate choice | Test and delay | Choice after the signal | Expected NPV after both costs |
+|---|---|---|---|---|
+| [Loulo](../../tests/decisions/loulo_expansion.toml), Q4 2022 dollars | Stage improvements, 32.5 | Audit 4 + delay 2 | Expand if costs revert, defer if they persist | 54 |
+| [Lumwana](../../tests/decisions/lumwana_flotation.toml), September 2025 dollars | Add flotation capacity, 328 | Test 12 + delay 8 | Base circuit on high recovery, extra capacity on low | 345.2 |
+
+For Loulo, moving 20 percentage points toward persistent costs cuts the fixed audit policy's
+mean to 20.4 and the staged option's to 9.5. For Lumwana, the base circuit breaches the assumed
+−50 floor with 40% probability. The test policy breaches it only on a false high signal in the
+low state (2/5 × 3/20 = 6%). These weights are uncalibrated.
+
+In a separate copy, hold delay fixed and change only `test_cost` to `"25500000"` for Loulo or
+`"29200000"` for Lumwana. Each test now ties its best immediate alternative on nominal value.
+Add one dollar to the fee and the immediate alternative wins. An option can still satisfy the
+downside limit after it loses its economic advantage.
+
 #### Freeze a capital approval and score the outcome later
 
 DESIGN (BD-230). Compare a static NPV and IRR hurdle (H7a) with the policy that chooses among full

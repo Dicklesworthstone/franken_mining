@@ -351,9 +351,9 @@ class TransportScenarios(unittest.TestCase):
             self.assertEqual(item["color"]["name"], "estimated")
             self.assertTrue(item["uu_terms"])
             self.assertTrue(item["anchors"])
-            self.assertTrue(all(anchor["sha256"] == source_hash for anchor in item["anchors"]))
-            self.assertTrue(all(anchor["artifact_path"] == str(root / base.FILE)
-                                for anchor in item["anchors"]))
+            for anchor in item["anchors"]:
+                self.assertEqual(anchor["sha256"], source_hash, anchor["locator"])
+                self.assertEqual(anchor["artifact_path"], str(root / base.FILE), anchor["locator"])
         self.assertEqual(card, self.card(root), "Identical current source bytes give identical certificates")
         return root, card
 
@@ -537,6 +537,57 @@ class TransportScenarios(unittest.TestCase):
         else:
             ranking(result["robust"], robust_eligible)
         return root, card
+
+    def test_loulo_and_lumwana_exercises_preserve_choices_and_cost_of_waiting(self):
+        # DESIGN (bd-226.1). Hand answers from the two gate_helm_01 payoff tables.
+        # Loulo audit nets 138 and -30 million by state. Lumwana test nets 20 and 562.
+        for name, check, act, test, responses, baseline, net in (
+            ("loulo_expansion", self.checked_information, "staged_debottleneck", "reagent_power_audit",
+             {"sig_revert": "commit_expansion_now", "sig_persist": "do_nothing"},
+             32_500_000, 54_000_000),
+            ("lumwana_flotation", self.checked_downside, "fid_resilient_flotation", "bulk_variability_met_test",
+             {"sig_high": "fid_52mtpa_base", "sig_low": "fid_resilient_flotation"},
+             328_000_000, 345_200_000),
+        ):
+            with self.subTest(model=name):
+                text = EXAMPLE.with_name(name + ".toml").read_text(encoding="utf-8")
+                _, card = check(text)
+                summary = card["summary"]
+                info = summary["information"]
+                option, = info["options"]
+                self.assertEqual(summary["expected_value_primary"], act)
+                self.assertEqual(self.exact(info["baseline_value"]), baseline)
+                self.assertEqual(self.exact(option["net_value"]), net)
+                self.assertEqual(self.exact(option["net_voi"]), net - baseline)
+                self.assertEqual({s["signal_id"]: s["selected_action"] for s in option["signals"]}, responses)
+                self.assertEqual([w["id"] for w in info["overall_winners"]], [test])
+                if name == "loulo_expansion":
+                    fixed = summary["robustness"]["fixed_policy_comparison"]
+                    winner, = fixed["maximin_mean_winners"]
+                    self.assertEqual((winner["id"], self.exact(winner["worst_case_mean"])),
+                                     (test, 20_400_000))
+                    staged = self.alternatives(card)[act]
+                    self.assertEqual(self.exact(staged["worst_case_mean"]), 9_500_000)
+                else:
+                    limit = summary["downside"]
+                    self.assertEqual([w["id"] for w in limit["nominal"]["winners"]], [test])
+                    self.assertEqual({row["id"]: self.exact(row["nominal_breach_probability"])
+                                      for row in limit["choices"]},
+                                     {"do_nothing": 0, act: 0, "fid_52mtpa_base": F(2, 5), test: F(3, 50)})
+
+                # Hold the delay fixed. At break-even the nominal comparison must retain both choices.
+                fee = int(tomllib.loads(text)["information_option"][0]["test_cost"])
+                for extra, winners in ((0, {act, test}), (1, {act})):
+                    new_fee = fee + net - baseline + extra
+                    revised = text.replace(f'test_cost = "{fee}"', f'test_cost = "{new_fee}"')
+                    updated = self.card(base.fixture(revised))
+                    self.assertNotEqual(card["digest"], updated["digest"])
+                    nominal = updated["summary"]["information"]
+                    self.assertEqual(self.exact(nominal["options"][0]["net_voi"]), -extra)
+                    self.assertEqual({w["id"] for w in nominal["overall_winners"]}, winners)
+                    if name == "lumwana_flotation":
+                        choices = updated["summary"]["downside"]["choices"]
+                        self.assertTrue(next(row for row in choices if row["id"] == test)["nominal_eligible"])
 
     def test_runnable_downside_example_uses_realized_signal_events_and_retains_all_choices(self):
         root, card = self.checked_downside(DOWNSIDE_EXAMPLE.read_text(encoding="utf-8"))

@@ -1,0 +1,112 @@
+# FACT (E125–E134). Lumwana_Site_Visit_25092025.pdf, pp. 23, 28 and 39.
+# SHA-256 eca7a1026ae3e6ce506b73fe8a666f75f748567b4a47323c4baaaf9f8345dfd7
+# Expansion to 52 Mtpa, construction about USD 2B. Reported recovery 89.4% in 2023 and 89.82% in 2024.
+# DESIGN (bd-226.1). Rehearsal of build_lumwana_2025_retrospective in fmine-decide/tests/gate_helm_01.rs.
+# Both recovery states, actions, NPVs, weights, test properties and limits are assumed. No historical certification.
+schema = "fmine.decision-model.v1"
+model_key = "retro-lumwana-superpit-2025-09-25"
+question = "Lumwana exercise. Choose base flotation, add recovery capacity, defer or test ore variability first?"
+currency = "USD"
+valuation_basis = "Hypothetical incremental NPV, 100% project basis, real September 2025 USD. Scenario date 2025-09-25. Uncalibrated."
+
+[[state]]
+id = "rec_89_5pct"
+weight = "2/5"
+
+[[state]]
+id = "rec_92pct"
+weight = "3/5"
+
+[[action]]
+id = "do_nothing"
+label = "Keep the existing plant and defer the expansion"
+role = "do_nothing"
+
+[[action]]
+id = "fid_52mtpa_base"
+label = "Choose the 52 Mtpa expansion with base flotation"
+role = "action"
+
+[[action]]
+id = "fid_resilient_flotation"
+label = "Add USD 120M of regrind and flotation capacity"
+role = "action"
+
+[[payoff]]
+action = "do_nothing"
+state = "rec_89_5pct"
+value = "0"
+
+[[payoff]]
+action = "do_nothing"
+state = "rec_92pct"
+value = "0"
+
+[[payoff]]
+action = "fid_52mtpa_base"
+state = "rec_89_5pct"
+value = "-300000000"
+
+[[payoff]]
+action = "fid_52mtpa_base"
+state = "rec_92pct"
+value = "600000000"
+
+[[payoff]]
+action = "fid_resilient_flotation"
+state = "rec_89_5pct"
+value = "100000000"
+
+[[payoff]]
+action = "fid_resilient_flotation"
+state = "rec_92pct"
+value = "480000000"
+
+[[information_option]]
+id = "bulk_variability_met_test"
+label = "Test bulk ore variability for 180 days before selecting the circuit"
+test_cost = "12000000"
+delay_cost = "8000000"
+delay_days = 180
+
+[[signal]]
+option = "bulk_variability_met_test"
+id = "sig_high"
+
+[[signal]]
+option = "bulk_variability_met_test"
+id = "sig_low"
+
+[[likelihood]]
+option = "bulk_variability_met_test"
+state = "rec_92pct"
+signal = "sig_high"
+probability = "17/20"
+
+[[likelihood]]
+option = "bulk_variability_met_test"
+state = "rec_92pct"
+signal = "sig_low"
+probability = "3/20"
+
+[[likelihood]]
+option = "bulk_variability_met_test"
+state = "rec_89_5pct"
+signal = "sig_high"
+probability = "3/20"
+
+[[likelihood]]
+option = "bulk_variability_met_test"
+state = "rec_89_5pct"
+signal = "sig_low"
+probability = "17/20"
+
+[[downside_limit]]
+floor = "-50000000"
+max_breach_probability = "1/10"
+
+[[uu]]
+id = "UU-LUMWANA-ORE-HARDNESS"
+description = "Ore hardness, stripping requirements or a difference in the reserve basis could change both alternatives"
+trigger = "Pre-strip ratio or flotation tails assay outside the design envelope"
+downside_usd_m = "300.0"
