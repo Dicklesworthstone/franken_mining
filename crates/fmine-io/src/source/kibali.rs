@@ -81,7 +81,8 @@ pub(super) fn operating(
         || at(3, 3)?.text() != "ended"
         || at(4, 3)?.text() != &month[..3]
         || at(5, 3)?.text() != year
-        || site.text() != "Kibali - Attributable 45% (1)"
+        // FACT. Filed 6-Ks split the footnote into its own inline run, so spacing is not evidence.
+        || site.text().split_whitespace().collect::<String>() != "Kibali-Attributable45%(1)"
         || amount.number().is_none()
         || amount.column_span() != 1
         || amount.row_span() != 1
