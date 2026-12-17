@@ -1,0 +1,96 @@
+# DESIGN (bd-m23m). Synthetic internal review. All metal movements are
+# attributable troy ounces. Every label and evidence identifier is illustrative.
+# fmine reserves rollforward --worksheet tests/decisions/reserve_replacement.toml --json
+schema = "fmine.reserves-rollforward.v1"
+deposit_id = "synthetic-pit"
+kind = "reserve"
+lane = "internal"
+confidentiality = "internal"
+metal = "Au"
+unit = "toz"
+ownership_basis = "attributable"
+
+opening_id = "STMT-2024"
+opening_date = "2024-12-31"
+opening_price_deck = "D24"
+opening_ownership_share = "1/2"
+opening_evidence_cut = "1111111111111111111111111111111111111111111111111111111111111111"
+opening_spec_hash = "2222222222222222222222222222222222222222222222222222222222222222"
+opening_projection_receipt = "3333333333333333333333333333333333333333333333333333333333333333"
+
+closing_id = "STMT-2025"
+closing_date = "2025-12-31"
+closing_price_deck = "D25"
+closing_ownership_share = "3/5"
+closing_evidence_cut = "4444444444444444444444444444444444444444444444444444444444444444"
+closing_spec_hash = "5555555555555555555555555555555555555555555555555555555555555555"
+closing_projection_receipt = "6666666666666666666666666666666666666666666666666666666666666666"
+
+[[cp_act]]
+act_id = "illustrative-review"
+person_ref = "synthetic-role"
+rpo_membership = "synthetic"
+relevant_experience_doc = "synthetic-experience"
+support_pack_ref = "illustration"
+signature_digest = "7777777777777777777777777777777777777777777777777777777777777777"
+date = "2026-02-04"
+
+[[cp_decision]]
+act_id = "illustrative-review"
+domain = "oxide"
+class = "probable"
+rationale = "Synthetic input only. No real attestation."
+support_pack_ref = "illustration"
+
+[[opening_row]]
+row_id = "west-2024"
+domain = "oxide"
+class = "probable"
+source = "in_situ_open_pit"
+point_of_reference = "rom_at_crusher"
+tonnes = "1000"
+metal_qty = "100"
+
+[[closing_row]]
+row_id = "west-2025"
+domain = "oxide"
+class = "probable"
+source = "in_situ_open_pit"
+point_of_reference = "rom_at_crusher"
+tonnes = "1400"
+metal_qty = "140"
+
+[[driver]]
+driver_id = "interest"
+kind = "ownership_change"
+metal_delta = "20"
+note = "Interest rose from 50% to 60% on 200 opening project ounces."
+evidence_digest = "8888888888888888888888888888888888888888888888888888888888888888"
+
+[[driver]]
+driver_id = "acquired-ground"
+kind = "acquisition_divestment"
+metal_delta = "35"
+note = "Adjacent ground acquired after the interest change."
+evidence_digest = "9999999999999999999999999999999999999999999999999999999999999999"
+
+[[driver]]
+driver_id = "revised-model"
+kind = "model_update"
+metal_delta = "5"
+note = "Additional drilling increased the estimate."
+evidence_digest = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+[[driver]]
+driver_id = "revised-economics"
+kind = "price_deck_and_cost"
+metal_delta = "-10"
+note = "The revised price and cost assumptions reduced the estimate."
+evidence_digest = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+
+[[driver]]
+driver_id = "mined"
+kind = "depletion"
+metal_delta = "-10"
+note = "Mined during the year."
+evidence_digest = "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc"

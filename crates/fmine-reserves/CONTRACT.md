@@ -16,6 +16,14 @@ Hallmark resource and reserve register, signed human `CompetentPersonAct` author
 - Roll-forward drivers ([`rollforward::RollForwardDriver`]) or multi-factor lattice evaluations (`2^k` state values for `1 <= k <= 4` factors) for [`rollforward::shapley_decompose_factors`].
 - Authority ledger cell (`fmine_ledger::l0::L0Ledger`) and `CellLease` for [`ledger::commit`].
 - Dependencies include `fmine-econ` (K1) for typed price decks, `fmine-units` for Money, `fmine-claim`, `fmine-core`, `fmine-evidence`, `fmine-ledger` and `fmine-registry`. Zero external crates, zero IO, zero clock access, zero bare `f64` public parameters (`L-6`).
+- DESIGN (bd-m23m). In a roll-forward, `ownership_basis` names the basis of **all** quantities and drivers.
+  `project_100` excludes ownership changes from project metal. `attributable` takes quantities already
+  scaled by the preparer, requires both `opening_ownership_share` and `closing_ownership_share`, and needs
+  a cited `ownership_change` driver when interests differ. Both views show dated price deck references.
+  `replacement_net_excluding_transactions` divides signed additions excluding acquisition, divestment
+  and ownership drivers by absolute mined depletion. It retains adverse revisions. The ratio is null
+  without depletion or a declared basis. Legacy inputs keep their original net and gross measures.
+  This single-metal calculation makes no issuer KPI, gold-equivalent or QP determination.
 - DESIGN (bd-xoot). The optional internal reserve review in [the example](../../tests/decisions/reserve_price_change.toml)
   binds `price_as_of` and `statement_available` to ISO dates. Each `[[price_revision]]` names the statement deck,
   metal, positive revision, effective and availability dates, currency, unit and exact price. Revision 1 is the

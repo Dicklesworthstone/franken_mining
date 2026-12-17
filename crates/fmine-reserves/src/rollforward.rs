@@ -107,6 +107,9 @@ impl RollForwardDriver {
 pub enum ReserveReplacementDef {
     /// `(net_change + |depletion|) / |depletion|` — net additions (including negative revisions) divided by depletion.
     NetAdditionsOverDepletion,
+    /// Signed additions excluding acquisitions, divestments and changes of interest,
+    /// divided by mined depletion on the same metal and ownership basis (§24.7).
+    NetExcludingTransactionsOverDepletion,
     /// `(Σ positive non-depletion drivers) / |depletion|` — gross positive additions divided by depletion.
     GrossAdditionsOverDepletion,
 }
@@ -327,6 +330,20 @@ pub fn compute_reserve_replacement(
         ReserveReplacementDef::NetAdditionsOverDepletion => {
             rec.net_change.amount.checked_add(depletion_mag)?
         }
+        ReserveReplacementDef::NetExcludingTransactionsOverDepletion => rec
+            .by_kind
+            .iter()
+            .filter(|(kind, _)| {
+                !matches!(
+                    kind,
+                    RollForwardDriverKind::Depletion
+                        | RollForwardDriverKind::AcquisitionDivestment
+                        | RollForwardDriverKind::OwnershipChange
+                )
+            })
+            .try_fold(ExactRatio::zero(), |sum, (_, delta)| {
+                sum.checked_add(*delta)
+            })?,
         ReserveReplacementDef::GrossAdditionsOverDepletion => {
             let mut gross = ExactRatio::zero();
             for d in &rec.drivers {
@@ -511,6 +528,7 @@ pub struct RollForwardWorksheetReport {
     pub shapley_drivers: Vec<RollForwardDriver>,
     pub replacement_net: Option<ExactRatio>,
     pub replacement_gross: Option<ExactRatio>,
+    pub replacement_net_excluding_transactions: Option<ExactRatio>,
     pub json: String,
     pub markdown: String,
 }
@@ -576,6 +594,7 @@ pub fn evaluate_rollforward_worksheet(
             "contains_internal_sensitivity",
             "process_inventory",
             "opening_id",
+            "ownership_basis",
             "opening_date",
             "opening_price_deck",
             "opening_ownership_share",
@@ -680,14 +699,26 @@ pub fn evaluate_rollforward_worksheet(
         )?);
     }
 
-    let opening_share = match opt_str(&doc.top, "rollforward.top", "opening_ownership_share")? {
-        Some(s) => parse_exact_ratio("opening_ownership_share", s)?,
-        None => ExactRatio::one(),
+    // DESIGN (bd-m23m). Quantities are already on the declared basis. Applying
+    // the interests to an attributable series again would count ownership twice.
+    let basis = opt_str(&doc.top, "rollforward.top", "ownership_basis")?;
+    if !matches!(basis, None | Some("project_100" | "attributable")) {
+        return Err(ReservesError::BasisMismatch {
+            detail: "use project_100 or attributable for both statements and drivers".into(),
+        });
+    }
+    let share = |field| {
+        opt_str(&doc.top, "rollforward.top", field)?
+            .map(|raw| parse_exact_ratio(field, raw))
+            .transpose()
     };
-    let closing_share = match opt_str(&doc.top, "rollforward.top", "closing_ownership_share")? {
-        Some(s) => parse_exact_ratio("closing_ownership_share", s)?,
-        None => ExactRatio::one(),
-    };
+    let opening_share = share("opening_ownership_share")?;
+    let closing_share = share("closing_ownership_share")?;
+    if basis == Some("attributable") && (opening_share.is_none() || closing_share.is_none()) {
+        return Err(ReservesError::BasisMismatch {
+            detail: "attributable roll-forward requires both ownership shares".into(),
+        });
+    }
 
     let opening = EstimateStatement {
         statement_id: req_str(&doc.top, "rollforward.top", "opening_id")?.to_string(),
@@ -714,7 +745,7 @@ pub fn evaluate_rollforward_worksheet(
         process_inventory,
         price_deck_ref: req_str(&doc.top, "rollforward.top", "opening_price_deck")?.to_string(),
         cutoffs: Vec::new(),
-        ownership_share: opening_share,
+        ownership_share: opening_share.unwrap_or_else(ExactRatio::one),
         resource_inclusion: ResourceInclusion::Exclusive,
         qp_relationship: QpRelationship::Employee,
         item22: Item22Treatment::ProducingIssuerExemption,
@@ -749,7 +780,7 @@ pub fn evaluate_rollforward_worksheet(
         process_inventory,
         price_deck_ref: req_str(&doc.top, "rollforward.top", "closing_price_deck")?.to_string(),
         cutoffs: Vec::new(),
-        ownership_share: closing_share,
+        ownership_share: closing_share.unwrap_or_else(ExactRatio::one),
         resource_inclusion: ResourceInclusion::Exclusive,
         qp_relationship: QpRelationship::Employee,
         item22: Item22Treatment::ProducingIssuerExemption,
@@ -845,6 +876,19 @@ pub fn evaluate_rollforward_worksheet(
     };
 
     let rec = reconcile_statements(&opening, &closing, metal, unit, &drivers)?;
+    let ownership_driver = rec
+        .by_kind
+        .contains_key(&RollForwardDriverKind::OwnershipChange);
+    if basis == Some("project_100") && ownership_driver {
+        return Err(ReservesError::BasisMismatch {
+            detail: "an ownership change cannot move full-project metal".into(),
+        });
+    }
+    if basis == Some("attributable") && opening_share != closing_share && !ownership_driver {
+        return Err(ReservesError::BasisMismatch {
+            detail: "a changed interest needs a cited ownership_change driver".into(),
+        });
+    }
     let (replacement_net, replacement_gross) = if rec
         .delta_for_kind(RollForwardDriverKind::Depletion)
         .is_negative()
@@ -861,6 +905,15 @@ pub fn evaluate_rollforward_worksheet(
         )
     } else {
         (None, None)
+    };
+
+    let replacement_net_excluding_transactions = if basis.is_some() && replacement_net.is_some() {
+        Some(compute_reserve_replacement(
+            &rec,
+            ReserveReplacementDef::NetExcludingTransactionsOverDepletion,
+        )?)
+    } else {
+        None
     };
 
     let by_kind_json: Vec<String> = rec
@@ -891,17 +944,29 @@ pub fn evaluate_rollforward_worksheet(
         .iter()
         .map(|d| format!("\"{}\"", escape_json(&d.driver_id)))
         .collect();
-    let rep_net_json = match replacement_net {
-        Some(r) => format!("\"{r}\""),
-        None => "null".to_string(),
+    let ratio_json = |value: Option<ExactRatio>| {
+        value.map_or_else(|| "null".to_string(), |r| format!("\"{r}\""))
     };
-    let rep_gross_json = match replacement_gross {
-        Some(r) => format!("\"{r}\""),
-        None => "null".to_string(),
-    };
+    let rep_net_json = ratio_json(replacement_net);
+    let rep_gross_json = ratio_json(replacement_gross);
+    let basis_label = basis.unwrap_or("undeclared");
+    let context = format!(
+        r#""kind":"{}","ownership_basis":"{basis_label}","opening_ownership_share":{},"closing_ownership_share":{},"opening_date":"{}","closing_date":"{}","opening_price_deck":"{}","closing_price_deck":"{}","replacement_net_excluding_transactions":{}"#,
+        match kind {
+            StatementKind::Reserve => "reserve",
+            StatementKind::Resource => "resource",
+        },
+        ratio_json(opening_share),
+        ratio_json(closing_share),
+        opening.effective_date,
+        closing.effective_date,
+        escape_json(&opening.price_deck_ref),
+        escape_json(&closing.price_deck_ref),
+        ratio_json(replacement_net_excluding_transactions)
+    );
 
     let json = format!(
-        "{{\"schema\":\"{ROLLFORWARD_WORKSHEET_SCHEMA}\",\"deposit_id\":\"{}\",\"opening_statement_id\":\"{}\",\"closing_statement_id\":\"{}\",\"metal\":\"{}\",\"unit\":\"{}\",\"opening_metal\":\"{}\",\"closing_metal\":\"{}\",\"net_change\":\"{}\",\"closure_gap\":\"{}\",\"by_kind\":{{{}}},\"drivers\":[{}],\"shapley_driver_ids\":[{}],\"replacement_net\":{rep_net_json},\"replacement_gross\":{rep_gross_json},\"rsrf_digest\":\"{}\",\"reserve_disclosure_claim\":false,\"no_claim\":\"{}\"}}",
+        "{{\"schema\":\"{ROLLFORWARD_WORKSHEET_SCHEMA}\",{context},\"deposit_id\":\"{}\",\"opening_statement_id\":\"{}\",\"closing_statement_id\":\"{}\",\"metal\":\"{}\",\"unit\":\"{}\",\"opening_metal\":\"{}\",\"closing_metal\":\"{}\",\"net_change\":\"{}\",\"closure_gap\":\"{}\",\"by_kind\":{{{}}},\"drivers\":[{}],\"shapley_driver_ids\":[{}],\"replacement_net\":{rep_net_json},\"replacement_gross\":{rep_gross_json},\"rsrf_digest\":\"{}\",\"reserve_disclosure_claim\":false,\"no_claim\":\"{}\"}}",
         escape_json(&rec.deposit_id),
         escape_json(&rec.opening_statement_id),
         escape_json(&rec.closing_statement_id),
@@ -938,6 +1003,20 @@ pub fn evaluate_rollforward_worksheet(
         rec.closing_metal.amount,
         rec.unit.code(),
     );
+    let show_share = |value: Option<ExactRatio>| {
+        value.map_or_else(|| "undeclared".to_string(), |r| r.to_string())
+    };
+    let _ = writeln!(
+        md,
+        "- {} · {basis_label} · interest {} → {}\n- {} · deck `{}` → {} · deck `{}`",
+        escape_md_cell(metal),
+        show_share(opening_share),
+        show_share(closing_share),
+        opening.effective_date,
+        escape_md_cell(&opening.price_deck_ref),
+        closing.effective_date,
+        escape_md_cell(&closing.price_deck_ref),
+    );
     let _ = writeln!(
         md,
         "- Net change: `{}` {} | Closure gap: `{}` | RSRF digest: `{}`",
@@ -951,6 +1030,18 @@ pub fn evaluate_rollforward_worksheet(
             md,
             "- {kind_title} replacement: net-over-depletion = `{net}`, gross-over-depletion = `{gross}`"
         );
+        if let Some(ratio) = replacement_net_excluding_transactions {
+            let _ = writeln!(
+                md,
+                "- Net additions excluding acquisitions, divestments and ownership changes / depletion = `{ratio}`"
+            );
+        } else {
+            md.push_str(
+                "- Declare ownership_basis to compare replacement excluding transactions.\n",
+            );
+        }
+    } else {
+        md.push_str("- Replacement ratios require positive mined depletion.\n");
     }
     let _ = writeln!(
         md,
@@ -976,6 +1067,7 @@ pub fn evaluate_rollforward_worksheet(
         shapley_drivers,
         replacement_net,
         replacement_gross,
+        replacement_net_excluding_transactions,
         json,
         markdown: md,
     })
@@ -1013,6 +1105,92 @@ mod tests {
              [[driver]]\ndriver_id = \"DRV|1`x\"\nkind = \"depletion\"\nmetal_delta = \"{depl_delta}\"\n\
              note = \"mined | `2025`\"\nevidence_digest = \"{h8}\"\n"
         )
+    }
+
+    #[test]
+    fn replacement_separates_signed_revisions_from_acquisitions_and_ownership() {
+        let case = include_str!("../../../tests/decisions/reserve_replacement.toml");
+        let original = evaluate_rollforward_worksheet(case).expect("attributed roll-forward");
+        assert_eq!(original.reconciliation.closure_gap, ExactRatio::zero());
+        // FACT (synthetic). Opening 100 less 10 mined plus 20 + 35 + 5 - 10 = 140.
+        // Net additions are 50, gross additions 60 and non-transaction additions -5.
+        assert_eq!(original.replacement_net, Some(ExactRatio::from_i64(5)));
+        assert_eq!(original.replacement_gross, Some(ExactRatio::from_i64(6)));
+        assert_eq!(
+            original.replacement_net_excluding_transactions,
+            Some(ExactRatio::new(-1, 2).expect("half"))
+        );
+        assert!(
+            original
+                .markdown
+                .contains("attributable · interest 1/2 → 3/5")
+        );
+        assert!(original.markdown.contains("2025-12-31 · deck `D25`"));
+        assert!(
+            original
+                .json
+                .contains(r#""replacement_net_excluding_transactions":"-1/2""#)
+        );
+        for (from, to, key) in [
+            ("3/5", "11/20", "closing_ownership_share"),
+            ("D25", "D25-b", "closing_price_deck"),
+        ] {
+            let updated = evaluate_rollforward_worksheet(&case.replace(from, to)).expect("updated");
+            assert_eq!(
+                updated.reconciliation.closing_metal,
+                original.reconciliation.closing_metal
+            );
+            assert_ne!(
+                updated.reconciliation.digest,
+                original.reconciliation.digest
+            );
+            assert!(updated.json.contains(&format!(r#""{key}":"{to}""#)));
+        }
+        assert_eq!(
+            original,
+            evaluate_rollforward_worksheet(case).expect("replay")
+        );
+        assert!(!original.reserve_disclosure_claim());
+        let wrong = case.replace("attributable", "project_100");
+        assert_eq!(
+            evaluate_rollforward_worksheet(&wrong)
+                .expect_err("double count")
+                .to_refusal()
+                .code,
+            "FMINE-REF-105"
+        );
+    }
+
+    #[test]
+    fn replacement_withholds_unsupported_bases_and_zero_depletion() {
+        for invalid in [
+            "ownership_basis = \"attributable\"",
+            "ownership_basis = \"other\"",
+            "ownership_basis = \"attributable\"\nopening_ownership_share = \"1/2\"\nclosing_ownership_share = \"3/4\"",
+        ] {
+            let case = base_rollforward_toml(invalid, "-10", "90");
+            assert_eq!(
+                evaluate_rollforward_worksheet(&case)
+                    .expect_err("basis")
+                    .to_refusal()
+                    .code,
+                "FMINE-REF-105"
+            );
+        }
+        let run = |top, mined, close| {
+            evaluate_rollforward_worksheet(&base_rollforward_toml(top, mined, close)).expect("case")
+        };
+        let legacy = run("", "-10", "90");
+        assert!(legacy.json.contains(r#""opening_ownership_share":null"#));
+        assert_eq!(legacy.replacement_net_excluding_transactions, None);
+        let project = "ownership_basis = \"project_100\"";
+        let zero = run(project, "0", "100");
+        assert!(zero.markdown.contains("require positive mined depletion"));
+        assert_eq!(zero.replacement_net_excluding_transactions, None);
+        assert_eq!(
+            run(project, "-10", "90").replacement_net_excluding_transactions,
+            Some(ExactRatio::zero())
+        );
     }
 
     #[test]
