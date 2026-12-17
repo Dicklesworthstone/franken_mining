@@ -90,6 +90,20 @@
 .review th { font-family: var(--sans); color: var(--text) }
 .review th:first-child { text-align: left }
 .review tbody td:nth-child(2) { color: var(--life-2) }
+#north-mara { scroll-margin-top: 4rem }
+.cost-rates b { font-size: clamp(1.05rem, 1.7vw, 1.4rem) }
+.cost-rates > div:last-child b { color: var(--sky) }
+#north-mara .cost-bar { position: relative; width: 30%; background: linear-gradient(to right, transparent calc(50% - .5px), var(--muted) 50%, transparent calc(50% + .5px)) }
+.cost-bar i { position: absolute; height: 28%; top: 36%; background: var(--life); border-radius: .12rem }
+.cost-bar i.decrease { background: var(--sky) }
+#cost-sales { border-inline-start: 3px solid var(--sky); padding-inline-start: 1rem }
+.cost-test { padding: 1rem 1.25rem; border-inline-start: 3px solid var(--life); background: var(--panel) }
+.cost-test h3 { color: var(--text); font-size: 1.2em; line-height: 1.3 }
+.cost-test > * + * { margin-top: .6rem }
+.cost-sources { display: grid; grid-template-columns: repeat(2, minmax(0,1fr)); gap: .9rem; font-size: .85em; overflow-wrap: anywhere }
+#cost-status { display: block; font-weight: 650 }
+#cost-books { max-width: 100% }
+#north-mara label[for="cost-books"] { display: block }
 #gold-original > * + *, #paired > * + *, #gold-import > * + *,
 #gold-results [data-period] > * + *, #pair-result > * + * { margin-top: .85rem }
 .gold-findings .flow > div, .gold-findings td { min-width: 0; overflow-wrap: anywhere }
@@ -130,9 +144,19 @@
 .review li::marker { font: 600 1em var(--mono); color: var(--life) }
 .review li { padding-left: .5rem }
 @media screen {
+  .cost-test .screen { display: flex; flex-wrap: wrap; align-items: center; gap: .7rem }
+  #cost-grade { flex: 1 1 12rem; width: 100% }
   #pair-package { display: flex; flex-wrap: wrap; gap: .8rem 1.2rem; align-items: center; padding: 1rem; background: var(--panel) }
   #pair-package .note { flex: 1 1 19rem; margin: 0 }
   .review.interactive .first-state { display: none }
+}
+@media screen and (max-width: 760px) {
+  .cost-sources { grid-template-columns: 1fr }
+  .review .cost-rates { grid-template-columns: 1fr 1fr; gap: 1rem .75rem }
+  #north-mara .cost-bar, #north-mara th[aria-hidden] { display: none }
+}
+@media screen and (max-width: 365px) {
+  .review .cost-rates { grid-template-columns: 1fr }
 }
 @media (min-width: 860px) {
   .review .cases { grid-template-columns: repeat(2, minmax(0, 1fr)) }
@@ -169,6 +193,9 @@
   #gold td:nth-child(2)::before { content: "Calculated" }
   #gold td:nth-child(3)::before { content: "Reported" }
   #gold td:nth-child(4)::before { content: "Check" }
+  #north-mara td:nth-child(3)::before { content: "USD/oz sold" }
+  #north-mara td:nth-child(4)::before { content: "Rounding range" }
+  #north-mara tbody tr { grid-template-columns: 2fr 3fr }
 }
 @page {
   size: A4;
@@ -197,6 +224,15 @@
   .review .review-page { break-before: page }
   .review:has(#gold-only:checked) > :not(#gold) { display: none }
   .review:has(#gold-only:checked) > #gold { break-before: auto; border: none }
+  .review:has(#cost-only:checked) > :not(#north-mara) { display: none }
+  .review:has(#cost-only:checked) > #north-mara { break-before: auto; border: none }
+  #north-mara { font-size: 10pt; line-height: 1.36; padding-block: .35rem }
+  #north-mara > * + * { margin-top: .46rem }
+  #north-mara th, #north-mara td { padding-block: .27rem }
+  #north-mara .cost-rates b { font-size: 11pt }
+  .cost-test { padding: .55rem .8rem }
+  .cost-sources { grid-template-columns: 1fr; gap: .35rem }
+  .cost-sources code { margin: 0 }
   .review .review-page::before { content: "FrankenMining   /   Mine reconciliation                                         frankenmining.com"; white-space: pre; color: var(--muted); font: 8.3pt var(--mono) }
   .review .opening { padding-bottom: 1rem }
   .review h1 { font-size: 30pt }

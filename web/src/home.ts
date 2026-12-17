@@ -51,6 +51,7 @@ const hero = () => `
   <p>Many mines already reconcile production. The harder question is whether a different team could reconstruct a decision months later, using only the evidence available that day.</p>
   <p>The aim is one record from drillhole to capital request. Follow a parcel across geology, haulage, processing and finance. See which forecasts depend on a disputed reading and which decisions can stand.</p></div>
   <nav aria-label="Mine review examples">
+    <a href="/review/#north-mara"><span>Public filings · North Mara</span><b>What explains the change in cost per ounce?</b>${icon("right")}</a>
     <a href="/review/#gold"><span>Synthetic case · Compare two spreadsheets</span><b>All 24 ratios agree. Why reopen three quarters?</b>${icon("right")}</a>
     <a href="/review/#kibali"><span>Public report · Kibali</span><b>How did tonnes and grade offset each other?</b>${icon("right")}</a>
     <a href="/review/#pueblo-viejo"><span>Public report · Pueblo Viejo</span><b>How much of the feed came from stockpiles?</b>${icon("right")}</a>

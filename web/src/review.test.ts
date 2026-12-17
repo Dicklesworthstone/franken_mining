@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { costSources, frozen, goldExample, pairs, review } from "./review";
-import { costBridge, mara } from "./cost";
+import { costBridge, mara, salesTest } from "./cost";
 import { assessGold, goldFinding, nextGoldQuarter, type GoldQuarter } from "./gold";
 import { carryGold, compareExports, goldRevision, goldTemplates, sampleWindow } from "./gold-exports";
 import { goldHandoff, reopenGold } from "./gold-handoff";
@@ -383,6 +383,18 @@ test("North Mara reconciles to displayed USD per ounce sold and keeps the printe
     ["2025Q2", "aisc_reconciliation", 41599], ["2025Q2", "mine_stats", 107135],
     ["2026Q2", "aisc_reconciliation", 49738], ["2026Q2", "mine_stats", 131296],
   ]);
+});
+
+test("the North Mara gross cost check fits in 2025 and misses even allowing for rounding in 2026", () => {
+  // FACT. QTD!A19 and the respective AISC footnotes A35 and A32 (E819, E826).
+  expect(salesTest(mara[0])).toEqual({ low: 49500, high: 50500, impliedLow: 49031, impliedHigh: 49654, overlaps: true });
+  expect(salesTest(mara[1])).toEqual({ low: 36500, high: 37500, impliedLow: 35761, impliedHigh: 36082, overlaps: false });
+  for (const html of [review(), review(true)]) {
+    expect(html).toContain("35,761–36,082 oz");
+    expect(html).toContain("36,500–37,500 oz");
+    expect(html).toContain("Q2 2026!M5:M19, M21, A32");
+    for (const file of costSources()) expect(html).toContain(file.sha256);
+  }
 });
 
 test("seven same-period filing pairs exclude the annual report and keep the Q3 row move", () => {

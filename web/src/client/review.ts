@@ -2,6 +2,7 @@ import { decision, holdbacks, pocketResult, score } from "../reconciliation";
 import { goldFinding, nextGoldQuarter } from "../gold";
 import { compareExports, fingerprint, goldRevision, sampleWindow, type Submission } from "../gold-exports";
 import { goldHandoff, reopenGold } from "../gold-handoff";
+import { gradeTest, usd } from "../cost";
 
 const mix = document.querySelector<HTMLInputElement>("#mix")!;
 const panel = document.querySelector<HTMLElement>("#decision")!;
@@ -372,8 +373,47 @@ function setupComparison() {
 }
 setupComparison();
 
+const grade = document.querySelector<HTMLInputElement>("#cost-grade")!;
+function updateGrade() {
+  grade.setAttribute("aria-valuetext", (grade.valueAsNumber / 100).toFixed(2) + " grams per tonne");
+  document.getElementById("cost-trial")!.textContent = gradeTest(grade.valueAsNumber);
+}
+grade.addEventListener("input", updateGrade);
+for (const [id, value] of [["cost-filed", "180"], ["cost-higher", "198"]] as const) {
+  document.getElementById(id)!.addEventListener("click", () => {
+    grade.value = value;
+    updateGrade();
+  });
+}
+
+const books = document.querySelector<HTMLInputElement>("#cost-books");
+if (books) {
+  const status = document.getElementById("cost-status")!;
+  let version = 0;
+  books.addEventListener("change", async () => {
+    const current = ++version;
+    const files = [...(books.files ?? [])];
+    books.value = "";
+    status.textContent = "Checking four original workbooks…";
+    try {
+      const { checkMara } = await import("./partner");
+      const checked = await checkMara(files);
+      if (current === version) status.textContent = `4/4 originals verified locally. Recomputed increase ${usd(checked.change)}/oz. Change in gap ${usd(checked.gap)}/oz.`;
+    } catch (error) {
+      if (current === version) status.textContent = "Local verification failed. " +
+        (error instanceof Error && !(error instanceof DOMException) ? error.message : "Check the original files.");
+    }
+  });
+}
+const costOnly = document.querySelector<HTMLInputElement>("#cost-only")!;
+const goldOnly = document.querySelector<HTMLInputElement>("#gold-only")!;
+costOnly.addEventListener("change", () => { if (costOnly.checked) goldOnly.checked = false; });
+goldOnly.addEventListener("change", () => { if (goldOnly.checked) costOnly.checked = false; });
+
 // History traversal can restore form values after the module and pageshow run.
 function refresh() {
+  if (costOnly.checked) goldOnly.checked = false;
+  updateGrade();
   showPeriod();
   showGold();
   replay();
@@ -413,6 +453,10 @@ for (const pair of document.querySelectorAll<HTMLElement>("[data-row]")) {
 }
 document.querySelectorAll<HTMLElement>("[data-interactive]").forEach((el) => el.hidden = false);
 document.querySelector(".review")!.classList.add("interactive");
-for (const button of document.querySelectorAll("#print, #gold-print")) {
-  button.addEventListener("click", () => window.print());
+for (const button of document.querySelectorAll("#print, #gold-print, #cost-print")) {
+  button.addEventListener("click", () => {
+    if (button.id === "cost-print") goldOnly.checked = false;
+    if (button.id === "gold-print") costOnly.checked = false;
+    window.print();
+  });
 }

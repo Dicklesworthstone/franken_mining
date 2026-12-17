@@ -2,7 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { escape, repo } from "./layout";
-import { mara } from "./cost";
+import { costBridge, gradeTest, mara, salesTest, usd } from "./cost";
 import { assessGold, goldFinding, type GoldQuarter } from "./gold";
 import { goldTemplates, sampleWindow } from "./gold-exports";
 import { decision, holdbacks, micro, pocketResult } from "./reconciliation";
@@ -21,8 +21,11 @@ function registry(issuer: string) {
 }
 
 export function costSources() {
-  const books = registry("barrick") as { url_prefix: string; source: (Pin & { quarter: string; kind: string; path: string })[] };
-  return mara.flatMap(({ year, column, totalRow, rateRow, costHash, mineHash }) => {
+  const books = registry("barrick") as { url_prefix: string; source: (Pin & { quarter: string; kind: string; path: string })[];
+    share: { subject: string; num: number; den: number }[] };
+  const [share, ...other] = books.share.filter(s => s.subject === "North Mara");
+  if (other.length || share?.num !== 21 || share.den !== 25) throw Error("Recheck North Mara ownership.");
+  return mara.flatMap(({ year, column, totalRow, rateRow, costHash, mineHash, footnote }) => {
     const pin = (kind: string, hash: string, locator: string) => {
       const [book, ...others] = books.source.filter(b => b.quarter === year + "Q2" && b.kind === kind);
       if (!book || others.length || book.sha256 !== hash)
@@ -30,8 +33,8 @@ export function costSources() {
       return { ...book, url: books.url_prefix + book.path, locator };
     };
     return [pin("aisc_reconciliation", costHash,
-      `Q2 ${year}!${column}5:${column}${totalRow - 1}, ${column}${totalRow}, ${column}${totalRow + 1}, ${column}${rateRow}`),
-      pin("mine_stats", mineHash, "Minestats3!H2:H3, H12, H18:H20")];
+      `Q2 ${year}!${column}5:${column}${totalRow + 2}, ${column}${rateRow}, ${footnote}`),
+      pin("mine_stats", mineHash, "QTD!A19 · Minestats3!H2:H3, H12, H18:H20")];
   });
 }
 
@@ -117,6 +120,69 @@ function publicCases() {
     <a class="next" href="#shift">Replay a stockpile dispute ↓</a>
   </section></div>
   <p class="note">Both charts use 2025 figures before allocating ownership shares. Kibali covers open-pit ore only. Each bar shows (comparison ÷ reference − 1) × 100, using each published column separately. Reclaim share uses stocks to crusher ÷ actual crusher feed. Both sites already reconcile production.</p>`;
+}
+
+function costReview(offline: boolean) {
+  const a = mara[0].values, b = mara[1].values;
+  const { rates, printed, change, gap, effects } = costBridge(a, b);
+  const volume = salesTest(mara[1]);
+  const oz = (v: number) => v.toLocaleString("en-US");
+  const limit = Math.max(...effects.map(e => Math.abs(e.amount)));
+  const rows = effects.map(({ key, name, amount, low, high }) => {
+    const width = 50 * Math.abs(amount) / limit;
+    const range = usd(Math.floor(low * 100) / 100) + " to " + usd(Math.ceil(high * 100) / 100);
+    return `<tr data-effect="${key}"><th scope="row">${name}</th>
+      <td class="cost-bar" aria-hidden="true"><i class="${amount < 0 ? "decrease" : "increase"}" style="width:${width}%;${amount < 0 ? "right" : "left"}:50%"></i></td>
+      <td>${amount > 0 ? "+" : ""}${usd(amount)}</td><td>${range}${low <= 0 && high >= 0 ? " · Sign not determined" : ""}</td></tr>`;
+  }).join("");
+  const sources = costSources().map(p => `<div><a href="${escape(p.url)}" target="_blank" rel="noopener noreferrer">${escape(p.file)}</a>
+    · ${escape(p.locator)}<code>SHA-256 ${p.sha256}</code></div>`).join("");
+  return `<section class="review-page" id="north-mara">
+    <p class="micro">North Mara · Barrick 84% · Q2 2025 to Q2 2026</p>
+    <h2>What explains the ${usd(printed, 0)} rise per ounce?</h2>
+    <p>Barrick reported all-in sustaining costs (AISC) of ${usd(a.printed, 0)} and ${usd(b.printed, 0)} per attributable gold ounce sold.
+      Lower grade has the largest estimated effect, but its range overlaps that of total AISC. Sales rose relative to production, offsetting part of the increase.</p>
+    <div class="flow cost-rates">${mara.map(({ year, values: v }, i) =>
+      `<div>Q2 ${year} · Recomputed<b>${usd(rates[i]!)}/oz</b>${usd(v.cost, 0)}m ÷ ${v.sold},000 oz sold</div>`).join("")}
+      <div>Recomputed change<b>+${usd(change)}/oz</b>Six effects below</div>
+      <div>Change in rate gap<b>+${usd(gap)}/oz</b>Outside the six effects</div>
+    </div>
+    <p class="note">The printed rate exceeded cost divided by sales by ${usd(a.printed - rates[0])}/oz in 2025 and ${usd(b.printed - rates[1])}/oz in 2026.
+      The totals alone cannot explain the difference.</p>
+    <p id="cost-sales"><b>Which sales volume did finance use?</b> At 84%, Q2 2026 gross cost of sales of ${usd(mara[1].gross, 0)}m and
+      ${usd(mara[1].grossRate, 0)}/oz imply ${oz(volume.impliedLow)}–${oz(volume.impliedHigh)} oz after rounding.
+      Reported sales of ${b.sold},000 oz allow ${oz(volume.low)}–${oz(volume.high)} oz.
+      The ranges ${volume.overlaps ? "overlap" : "do not overlap"}. The same test ${salesTest(mara[0]).overlaps ? "passes" : "fails"} in Q2 2025.
+      Request unrounded sales and the basis of each rate before inferring an error.</p>
+    <table><thead><tr><th scope="col">Effect</th><th aria-hidden="true"></th><th scope="col">USD/oz sold</th><th scope="col">Rounding range</th></tr></thead>
+      <tbody>${rows}</tbody></table>
+    <p class="note">Processed tonnes fell from ${a.tonnesKt},000 to ${b.tonnesKt},000, grade from ${a.grade.toFixed(2)} to ${b.grade.toFixed(2)} g/t,
+      recovery from ${a.recovery * 100}% to ${b.recovery * 100}% and production from ${a.produced},000 to ${b.produced},000 oz.
+      Metal balance compares production with recovered gold implied by tonnes, grade and recovery.</p>
+    <div class="cost-test">
+      <h3>What if the processed grade were different?</h3>
+      <div class="screen" data-interactive hidden>
+        <label for="cost-grade">Illustrative Q2 2026 grade</label>
+        <input type="range" min="162" max="198" step="1" value="198" id="cost-grade" autocomplete="off">
+        <button type="button" class="btn" id="cost-filed">Use 1.80 g/t</button>
+        <button type="button" class="btn" id="cost-higher">Try +10%</button>
+      </div>
+      <p><b>Illustration · </b><span id="cost-trial" aria-live="polite">${gradeTest(198)}</span></p>
+      <p><b>Ask metallurgy</b> for feed assays and opening and closing gold in circuit. The arithmetic alone cannot establish cause.</p>
+    </div>
+    <p class="note">Public calculation · The log-mean method splits the recomputed change without ordering the effects.
+      Ranges allow half a displayed unit per input. The AISC breakdown allows US$0.5m per component (12 then 11).
+      Only the separate cost-of-sales check applies the share to a gross amount.</p>
+    <div class="cost-sources">${sources}</div>
+    ${offline ? `<div class="screen" data-interactive hidden><label for="cost-books">Recheck all four original workbooks locally</label>
+      <input id="cost-books" type="file" accept=".xlsx" multiple autocomplete="off"></div>
+      <output id="cost-status" aria-live="polite">Reference calculation. Local workbooks have not been checked.</output>` :
+      `<p class="screen"><a href="/mine-review.html" download="FrankenMining-review.html">Save the offline review</a> to check all four original workbooks locally.</p>`}
+    <div data-interactive hidden class="actions screen">
+      <label><input id="cost-only" type="checkbox" autocomplete="off"> Print only North Mara</label>
+      <button class="btn" id="cost-print" type="button">Print or save PDF</button>
+    </div>
+  </section>`;
 }
 
 function partnerCheck() {
@@ -395,9 +461,10 @@ export function review(offline = false) {
     <header class="opening"><p class="micro">FrankenMining / Mine reconciliation</p>
     <h1>What do <em class="g">ounces leave out?</em></h1>
     <p class="lede">At Kibali and Pueblo Viejo, the gold totals below differ by less than 2% from their respective estimates. FrankenMining helps teams trace the larger differences in tonnes and grade before relying on the next forecast.</p>
-    <div class="actions screen"><a class="btn go" href="#gold">Synthetic case · Find the 180 kg gap ↓</a><a href="#shift">Try the disputed close</a><button class="btn" id="print" data-interactive hidden>Print or save PDF</button>${offline ? '<a href="#gold-import">Compare two spreadsheets</a>' : '<a class="btn" href="/mine-review.html" download="FrankenMining-review.html">Save offline copy</a>'}<a href="#pilot">Evaluate at a site</a></div>
+    <div class="actions screen"><a class="btn go" href="#north-mara">Trace North Mara’s cost increase ↓</a><a href="#gold">Synthetic case · Find the 180 kg gap ↓</a><a href="#shift">Try the disputed close</a><button class="btn" id="print" data-interactive hidden>Print or save PDF</button>${offline ? '<a href="#gold-import">Compare two spreadsheets</a>' : '<a class="btn" href="/mine-review.html" download="FrankenMining-review.html">Save offline copy</a>'}<a href="#pilot">Evaluate at a site</a></div>
     <p class="note">Independent analysis of public reports. No issuer affiliation or endorsement. No confidential data required.</p></header>
     ${publicCases()}
+    ${costReview(offline)}
     <div class="review-page">${partnerCheck()}${exercise()}</div>
     ${goldReview(offline)}
     <div class="review-page">${forecasts()}${pilot()}</div>

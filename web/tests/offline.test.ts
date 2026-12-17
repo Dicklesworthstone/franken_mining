@@ -4,6 +4,7 @@ import { resolve } from "node:path";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { originals } from "../src/originals";
+import { costSources } from "../src/review";
 
 // DESIGN. Exercise the exact file about to ship. A fresh context per test keeps
 // previous file selections, print state and form history out of the next case.
@@ -36,6 +37,65 @@ async function offline(check: (page: Page) => Promise<void>) {
 
 test("offline Kibali review checks seven original pairs and rejects substitutions", async () => {
   await offline(originals);
+}, 30000);
+
+test("North Mara checks four originals offline and keeps hypothetical grade separate on paper", async () => {
+  await offline(async page => {
+    const sources = costSources();
+    const books = await Promise.all(sources.map(async ({ file }) => ({
+      name: file, mimeType: "application/octet-stream",
+      buffer: Buffer.from(await Bun.file(resolve(import.meta.dir, "../../corpus_of_input_docs/downloaded/mine_stats", file)).arrayBuffer()),
+    })));
+    const section = page.locator("#north-mara");
+    const picker = page.locator("#cost-books"), status = page.locator("#cost-status");
+    const check = async (files: typeof books, expected: string) => {
+      await picker.setInputFiles(files);
+      await status.filter({ hasText: expected }).waitFor();
+    };
+    const print = async (format: "A4" | "Letter" = "A4") => {
+      const result = Bun.spawnSync(["pdftotext", "-layout", "-", "-"], { stdin: await page.pdf({ format }) });
+      expect(result.exitCode).toBe(0);
+      const text = result.stdout.toString();
+      expect(text.split("\f").filter(s => s.trim())).toHaveLength(1);
+      return text.replace(/\s/g, "");
+    };
+    await page.locator('a[href="#north-mara"]').click();
+    expect(await status.innerText()).toContain("not been checked");
+    const history = await section.locator("table").innerText();
+    expect(history).toContain("+$1,028.72");
+    expect(history).toContain("−$494.78");
+    await page.locator("#cost-filed").click();
+    expect(await page.locator("#cost-trial").innerText()).toContain("published grade");
+    await page.locator("#cost-grade").press("Home");
+    expect(await page.locator("#cost-trial").innerText()).toContain("from metal balance to grade");
+    await page.locator("#cost-higher").click();
+    expect(await page.locator("#cost-trial").innerText()).toContain("$174.22/oz moves from grade to metal balance");
+    expect(await section.locator("table").innerText()).toBe(history);
+    await page.locator("#gold-only").check();
+    await page.locator("#cost-only").check();
+    expect(await page.locator("#gold-only").isChecked()).toBeFalse();
+    await check([...books].reverse(), "4/4 originals verified");
+    const paper = await print();
+    expect(await print("Letter")).toBe(paper);
+    for (const s of ["4/4originalsverified", "$1,233.51", "$51.49", "35,761–36,082", "36,500–37,500",
+      "Illustration", "Holdproduction,salesandcostsfixed", "1.98g/t", "$174.22", "Q22026!M5:M19,M21,A32", ...sources.map(p => p.sha256)])
+      expect(paper).toContain(s);
+    for (const file of books) {
+      const buffer = Buffer.from(file.buffer);
+      buffer[0] = buffer[0]! ^ 1;
+      await check(books.map(b => b === file ? { ...file, buffer } : b), "SHA-256 differs");
+    }
+    expect(await print()).not.toContain("4/4originalsverified");
+    await check(books.slice(1), "Choose all four");
+    await check([...books.slice(1), books[1]!], "Duplicate workbook");
+    await check(books, "4/4 originals verified");
+    for (const width of [320, 375, 480, 768, 900]) {
+      await page.setViewportSize({ width, height: 780 });
+      expect(await section.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
+    }
+    await page.locator("#gold-only").check();
+    expect(await page.locator("#cost-only").isChecked()).toBeFalse();
+  });
 }, 30000);
 
 test("offline export handoff follows the disputed cell through a correction and clears stale evidence", async () => {

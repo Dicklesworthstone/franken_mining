@@ -3,13 +3,13 @@
 // public build carries these transcriptions, never the issuer's workbooks.
 export const mara = [
   {
-    year: 2025, column: "P", totalRow: 18, rateRow: 23,
+    year: 2025, column: "P", totalRow: 18, rateRow: 23, footnote: "A35", gross: 84, grossRate: 1430,
     costHash: "1cbd6b739a276d64e4752ebbc67c369720ccb8eec16845a4858dccd04fd6d178",
     mineHash: "599864f9958b5a109530c321e9481fa7d59c53ed2c730be96f51035390a2d822",
     values: { cost: 64, sold: 50, printed: 1292, tonnesKt: 698, grade: 3.16, recovery: .88, produced: 62, lines: 12 },
   },
   {
-    year: 2026, column: "M", totalRow: 17, rateRow: 21,
+    year: 2026, column: "M", totalRow: 17, rateRow: 21, footnote: "A32", gross: 117, grossRate: 2736,
     costHash: "66515a4ae4305de130b72fa1a3a78bf6aa51ac5a10350fc43732bb621c6d0e99",
     mineHash: "cf0d3f4fea9c96f967c138d0aca549f4ff4f4a233bd2c5946c4035bf96c3df8e",
     values: { cost: 93, sold: 37, printed: 2577, tonnesKt: 688, grade: 1.80, recovery: .85, produced: 35, lines: 11 },
@@ -17,8 +17,19 @@ export const mara = [
 ] as const;
 
 type Inputs = Record<keyof typeof mara[0]["values"], number>;
-const names = { g: "Processed grade", C: "All-in sustaining costs", R: "Recovery", T: "Tonnes processed",
+const names = { g: "Processed grade", C: "Total AISC", R: "Recovery", T: "Tonnes processed",
   B: "Metal balance", S: "Sold ÷ produced" } as const;
+
+// INFERENCE (E819, E826, fmine-public::aisc::implied_ounces). Apply the
+// registered 21/25 only to gross cost of sales. Compare integer cross-products
+// before rounding the implied interval out to whole ounces for the reader.
+export function salesTest(p: typeof mara[number]) {
+  const minCost = 1_000_000 * 21 * (2 * p.gross - 1), maxCost = 1_000_000 * 21 * (2 * p.gross + 1);
+  const minRate = 25 * (2 * p.grossRate - 1), maxRate = 25 * (2 * p.grossRate + 1);
+  const low = p.values.sold * 1000 - 500, high = p.values.sold * 1000 + 500;
+  return { low, high, impliedLow: Math.floor(minCost / maxRate), impliedHigh: Math.ceil(maxCost / minRate),
+    overlaps: minCost <= high * maxRate && maxCost >= low * minRate };
+}
 
 // DESIGN. Keep the conservative display rounding bounds from E877, including
 // half a million dollars per signed cost component, even a displayed zero.
@@ -64,4 +75,23 @@ export function costBridge(first: Inputs, last: Inputs) {
   if (Math.abs(effects.reduce((s, e) => s + e.amount, 0) - change) > 1e-8)
     throw Error("Effects do not reconcile to the recomputed change.");
   return { rates: [a.mid.rate, b.mid.rate] as const, printed, change, gap: printed - change, effects };
+}
+
+export function usd(value: number, decimals = 2) {
+  const digits = Math.abs(value).toLocaleString("en-US", { minimumFractionDigits: decimals, maximumFractionDigits: decimals });
+  return (value < 0 ? "−$" : "$") + digits;
+}
+
+// DESIGN. Only grade changes in this illustration. The reported production,
+// sales and costs stay fixed, so the implied metal balance must move as well.
+export function gradeTest(hundredths: number) {
+  const first = mara[0].values, last = mara[1].values;
+  const grade = hundredths / 100;
+  const base = costBridge(first, last), trial = costBridge(first, { ...last, grade });
+  const effect = (bridge: typeof base, key: "g" | "B") => bridge.effects.find(e => e.key === key)!.amount;
+  const shift = effect(trial, "g") - effect(base, "g");
+  const message = !shift ? "This is the published grade." :
+    `${usd(Math.abs(shift))}/oz moves from ${shift < 0 ? "grade to metal balance" : "metal balance to grade"}.`;
+  return `Hold production, sales and costs fixed. At ${grade.toFixed(2)} g/t, the grade effect is ${usd(effect(trial, "g"))}/oz and metal balance is ${usd(effect(trial, "B"))}/oz. ` +
+    `${message} The recomputed increase stays at ${usd(trial.change)}/oz.`;
 }

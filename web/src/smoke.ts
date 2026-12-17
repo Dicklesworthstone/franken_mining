@@ -79,6 +79,17 @@ try {
   await page.keyboard.press("Escape");
   await palette.waitFor({ state: "hidden" });
 
+  await page.locator(".field-review a[href='/review/#north-mara']").click();
+  await page.locator(".review.interactive").waitFor();
+  assert.equal(new URL(page.url()).hash, "#north-mara");
+  assert.equal(await page.locator("#north-mara input[type=file]").count(), 0);
+  assert.match(await page.locator("#cost-sales").innerText(), /35,761–36,082.*36,500–37,500.*do not overlap/s);
+  await page.locator("#cost-filed").click();
+  assert.match(await page.locator("#cost-trial").innerText(), /published grade/);
+  await page.locator("#cost-higher").click();
+  assert.match(await page.locator("#cost-trial").innerText(), /174\.22.*1,233\.51/);
+  await page.goBack();
+
   // The two digests are the actual worksheets replayed by recon run.
   await page.locator(".field-review a[href='/review/#gold']").click();
   await page.locator(".review.interactive").waitFor();
@@ -298,6 +309,7 @@ try {
   assert((await text.locator("main").innerText()).length > 8000);
   assert(await text.locator('img[src*="/media/lineup"]').first().isVisible());
   await text.goto("/review/");
+  assert.match(await text.locator("#north-mara").innerText(), /1,285.*1,233\.51.*51\.49/s);
   assert.match(await text.locator("#shift").innerText(), /FMINE-REF-101.*US\$1,500/s);
   assert.equal(await text.locator("#forecast tbody tr").count(), 3);
   assert.equal(await text.locator("[data-interactive]:visible").count(), 0);

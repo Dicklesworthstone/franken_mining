@@ -22,10 +22,29 @@ the board's capital decision, every number carries its evidence, its uncertainty
 
 **FACT.** The CLI runs on supplied mine worksheets. A mine geologist can reconcile dry tonnes and
 contained metal, a plant planner can bound a blend with untested ore, and a technical services team
-can assess forecasts against later outcomes. Each example below runs on checked-in synthetic inputs.
+can assess forecasts against later outcomes. These three CLI examples run on checked-in synthetic inputs.
 [Reconciliation](docs/cli/WORKED_EXAMPLES.md#find-a-grade-miss-hidden-by-on-plan-metal),
 [blend planning](docs/cli/WORKED_EXAMPLES.md#bound-a-recovery-decision-with-untested-ore), and
 [forecast assessment](docs/cli/WORKED_EXAMPLES.md#assess-a-frozen-forecast-cohort).
+
+### What explains North Mara’s $1,285 increase per ounce?
+
+**FACT ([E877](planning/mor/MOR_CASE.md#L2086)).** Barrick reported all-in sustaining costs (AISC)
+of $1,292 per attributable gold ounce sold in Q2 2025 and $2,577 in Q2 2026.
+
+**INFERENCE (E877).** Dividing $64 million by 50,000 oz and $93 million by 37,000 oz reproduces
+$1,233.51/oz of the increase. The remaining $51.49/oz is the change in the gap between the printed
+and recomputed rates. With production, sales and costs fixed, raising the assumed grade from 1.80 to
+1.98 g/t moves $174.22/oz from grade to metal balance. The total stays the same.
+
+**INFERENCE ([E819](planning/mor/MOR_CASE.md#L447), [E826](planning/mor/MOR_CASE.md#L551)).**
+Applying the 84% share to gross cost of sales implies 35,761–36,082 oz in Q2 2026, outside the
+36,500–37,500 oz allowed by rounded sales. The same check passes in Q2 2025. Ask finance for the
+unrounded volumes behind each rate before drawing a conclusion about the difference.
+
+**DESIGN.** Open [the downloaded review](#test-the-downloadable-mine-review) and choose
+**Trace North Mara’s cost increase**. Try **+10%**, check the four linked workbooks locally in
+any order, then select **Print only North Mara**. The page includes the source cells and file hashes.
 
 ### Can you find the wrong cell in two quarterly spreadsheets?
 
@@ -799,7 +818,8 @@ proven otherwise.
 **DESIGN (bd-vmse).** In `web/`, `bun run test` checks the numerical engine and the review calculations.
 Before upload, `bun run deploy` also runs `bun run test:release` against the just-built offline file in headless
 Chrome. The release check needs the seven original workbook and filing pairs from 2025Q1 through 2026Q3 in
-`corpus_of_input_docs/downloaded/{mine_stats,partners}/`. It reads them locally with the browser offline.
+`corpus_of_input_docs/downloaded/{mine_stats,partners}/` and the Q2 2025 and Q2 2026 Barrick AISC
+workbooks in `mine_stats/`. It reads them locally with the browser offline.
 To check a build without publishing, use a new output directory after building the WASM engine.
 
 ```sh

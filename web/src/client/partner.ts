@@ -41,6 +41,12 @@ export async function checkMara(files: File[]) {
     if (!cost || !mine) throw Error(`Q2 ${p.year} ${!cost ? "AISC" : "Mine Stats"} SHA-256 differs or the file is missing.`);
     const c = sheetCells(cost, 1, "Q2 " + p.year), m = sheetCells(mine, 5, "Minestats3");
     const col = p.column, total = p.totalRow;
+    if (sheetCells(mine, 1, "QTD")("A19") !== "North Mara (84%)" ||
+        !c(p.footnote)?.includes("both on an attributable basis using Barrick's ownership share") ||
+        c("A5") !== "Cost of sales applicable to gold production" ||
+        !["Cost of sales per ounce", "COS/oz"].includes(c("A" + (total + 2)) ?? "") ||
+        Number(c(col + "5")) !== p.gross || Number(c(col + (total + 2))) !== p.grossRate)
+      throw Error("Check the cost of sales and the share applied to it.");
     if (c(col + "4") !== "North Mara" || c("A" + total) !== "All-in sustaining costs" ||
         c("A" + (total + 1)) !== "Ounces sold - attributable basis (000s ounces)" ||
         !["AISC/oz", "All-in sustaining costs per ounce"].includes(c("A" + p.rateRow) ?? "") ||
