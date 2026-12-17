@@ -68,6 +68,135 @@ fn case<'a>(report: &'a ExecutionReport, id: &str) -> &'a ExecutionCase {
     report.cases.iter().find(|c| c.plan_id == id).unwrap()
 }
 
+fn shift() -> (ExecutionInput, crew::Offer) {
+    let mut i = input();
+    i.scenarios[0].unavailable_crew_roles.clear();
+    i.blocks[1].crew_role = Some("specialist".into());
+    let offer = crew::Offer {
+        role: "specialist".into(),
+        available_at_ns: 10,
+        source: anchor("$.crew_offer"),
+        regular_hours: Qty::new(2.0),
+        extra_hours: Qty::new(6.0),
+        fee_usd: Qty::new(1000.0),
+        block_hours: BTreeMap::from([
+            ("rich".into(), Qty::new(8.0)),
+            ("replacement".into(), Qty::new(4.0)),
+        ]),
+    };
+    (i, offer)
+}
+
+#[test]
+fn a_shared_shift_prices_the_next_best_plan_and_never_double_books_substitutes() {
+    let (i, mut offer) = shift();
+    for dollar in [-1, 0, 1] {
+        offer.fee_usd = Qty::new(f64::from(1000 + dollar));
+        let r = crew::compare(&i, &offer).unwrap();
+        let old = case(&r.regular, "ambitious");
+        let usage = old.crew_usage.as_ref().unwrap();
+        assert_eq!(usage.used_hours.value(), 2.0);
+        assert_eq!(
+            usage.limited_blocks,
+            BTreeSet::from(["rich".into(), "replacement".into()])
+        );
+        assert_eq!(old.executed_net_value_usd.value(), 500.0);
+        assert_eq!(old.compliance.closing_debt_dry_tonnes.value(), 75.0);
+        assert!(old.brittle);
+        let new = case(&r.expanded, "ambitious");
+        assert_eq!(new.crew_usage.as_ref().unwrap().used_hours.value(), 8.0);
+        assert!(!new.brittle);
+        let c = &r.comparisons[0];
+        assert_eq!(c.best_regular_plan_id, "baseline");
+        assert_eq!(c.same_plan_gain_usd.value(), 1500.0);
+        assert_eq!(c.break_even_fee_usd.unwrap().value(), 1000.0);
+        assert_eq!(c.margin_vs_best_regular_usd.value(), f64::from(-dollar));
+        assert_eq!(r.comparisons[1].break_even_fee_usd.unwrap().value(), 0.0);
+    }
+}
+
+#[test]
+fn substitute_uses_its_own_hours_and_the_fixed_fee_survives_a_shutdown() {
+    let (mut i, offer) = shift();
+    i.scenarios[0].unavailable_faces.push("rich".into());
+    i.scenarios.push(ExecutionScenario {
+        scenario_id: "shutdown".into(),
+        unavailable_crew_roles: vec!["specialist".into()],
+        ..i.scenarios[0].clone()
+    });
+    let r = crew::compare(&i, &offer).unwrap();
+    let old = case(&r.regular, "ambitious");
+    assert_eq!(
+        old.compliance.unscheduled_extracted_dry_tonnes.value(),
+        50.0
+    );
+    assert_eq!(old.compliance.extracted_metal_grams.value(), 25.0);
+    assert_eq!(old.compliance.closing_debt_dry_tonnes.value(), 100.0);
+    assert_eq!(r.comparisons[0].break_even_fee_usd, None);
+    assert_eq!(r.comparisons[2].scenario_id, "shutdown");
+    assert_eq!(r.comparisons[2].after_fee_usd.value(), -1000.0);
+    assert_eq!(
+        r.expanded.cases[2]
+            .crew_usage
+            .as_ref()
+            .unwrap()
+            .used_hours
+            .value(),
+        0.0
+    );
+}
+
+#[test]
+fn scarce_hours_do_not_release_a_successor_before_stripping_finishes() {
+    let (mut i, mut offer) = shift();
+    i.blocks[1].block.is_waste = true;
+    i.blocks[1].block.planned_metal_grams = Qty::new(0.0);
+    i.blocks[1].net_value_usd = Qty::new(-200.0);
+    i.blocks[0].block.predecessors = vec!["replacement".into()];
+    i.blocks[0].adjacent_substitutes.clear();
+    i.plans[0].block_order.insert(0, "replacement".into());
+    offer.regular_hours = Qty::new(0.1);
+    offer.extra_hours = Qty::new(0.3);
+    offer
+        .block_hours
+        .insert("replacement".into(), Qty::new(0.2));
+    offer.block_hours.insert("rich".into(), Qty::new(0.4));
+    let r = crew::compare(&i, &offer).unwrap();
+    let a = case(&r.regular, "ambitious");
+    assert_eq!(a.executed_net_value_usd.value(), -100.0);
+    assert_eq!(a.blockages[0].unfinished_predecessors, ["replacement"]);
+    let b = case(&r.expanded, "ambitious");
+    assert_eq!(b.executed_net_value_usd.value(), 800.0);
+    assert_eq!(b.compliance.closing_debt_dry_tonnes.value(), 50.0);
+    assert_eq!(b.crew_usage.as_ref().unwrap().used_hours.value(), 0.4);
+    assert_eq!(r.comparisons[0].break_even_fee_usd, None);
+}
+
+#[test]
+fn shift_terms_are_dated_source_bound_complete_and_exact() {
+    let (mut i, mut o) = shift();
+    let r = crew::compare(&i, &o).unwrap();
+    i.plans.reverse();
+    i.blocks.reverse();
+    assert_eq!(crew::compare(&i, &o).unwrap(), r);
+    o.fee_usd = Qty::new(1001.0);
+    assert_ne!(crew::compare(&i, &o).unwrap().digest_hex, r.digest_hex);
+    o.fee_usd = Qty::new(-1.0);
+    assert_eq!(crew::compare(&i, &o).unwrap_err().code, "FMINE-REF-109");
+    o.fee_usd = Qty::new(1000.0);
+    o.available_at_ns = 11;
+    assert_eq!(crew::compare(&i, &o).unwrap_err().code, "FMINE-REF-108");
+    o.available_at_ns = 10;
+    o.block_hours.insert("rich".into(), Qty::new(6.0));
+    assert_eq!(crew::compare(&i, &o).unwrap_err().code, "FMINE-REF-207");
+    o.block_hours.insert("rich".into(), Qty::new(0.0));
+    assert_eq!(crew::compare(&i, &o).unwrap_err().code, "FMINE-REF-109");
+    o.block_hours.remove("rich");
+    assert_eq!(crew::compare(&i, &o).unwrap_err().code, "FMINE-REF-109");
+    o.block_hours.insert("steady".into(), Qty::new(1.0));
+    assert_eq!(crew::compare(&i, &o).unwrap_err().code, "FMINE-REF-109");
+}
+
 #[test]
 fn unavailable_crew_and_adjacent_grade_reverse_the_nominal_winner() {
     let report = evaluate_execution(&input()).unwrap();

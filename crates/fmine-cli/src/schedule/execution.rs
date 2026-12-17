@@ -11,7 +11,7 @@ use fmine_plan::stochastic::{
     compliance::{BlockDue, PlannedBlock},
     execution::{
         ExecutionBlock, ExecutionInput, ExecutionPlan, ExecutionReport, ExecutionScenario,
-        MAX_BLOCKS, MAX_PLANS, MAX_SCENARIOS, evaluate_execution,
+        MAX_BLOCKS, MAX_PLANS, MAX_SCENARIOS, crew, evaluate_execution,
     },
 };
 
@@ -30,6 +30,7 @@ pub const ROBOT_DOCS_JSON: &str = concat!(
     r#""blocks":"Shared remaining inventories: block_id, due backlog|unscheduled, is_waste, face_available, dry_tonnes, planned_metal_grams, predecessors, net_value_usd, crew_role (string or null), adjacent_substitutes. Each candidate marks its target blocks current without counting opening backlog twice. Adjacency and homogeneous per-block net values are declarations, not geometric or economic validation.","#,
     r#""plans":"Unique plan_id, is_baseline, approved_at_ns, available_at_ns and ordered block_order. Exactly one baseline. Plans must be approved and available by the decision cut, before the execution period. Every candidate is evaluated from the same opening inventory.","#,
     r#""scenarios":"Unique scenario_id, available_at_ns, attainable_fraction in [0,1], unavailable_faces (block IDs), unavailable_crew_roles. Each named scenario is paired across every plan; it caps each block's extraction, honors predecessors and availability, and tries declared adjacent substitutes in their listed order. A substitute remains real finite inventory and never clears the missed target's sequence debt.","#,
+    r#""crew_offer":"Optional. See tests/planning/crew_offer.json. One qualified role with available_at_ns, regular_hours, extra_hours, fee_usd and block_hours [{block_id, hours}] covering exactly that role's inventories. The fixed incremental fee is paid once even when idle. Compare each expanded plan after the fee with the best regular plan in each scenario. No relief from closures, prerequisites or unavailable roles.","#,
     r#""output":"Each plan/scenario case retains hypothetical movements, exact physical/debt balances, metal, blockages, planned and executed net USD contributions, and paired deltas against the same-scenario baseline. brittle means a candidate strictly beats the baseline without execution and strictly loses under that scenario. No probability, aggregate winner or calibrated forecast is inferred."}"#,
 );
 
@@ -78,6 +79,7 @@ fn parse(value: &Json, source: &SourceAnchor) -> Result<ExecutionInput, Refusal>
             "blocks",
             "plans",
             "scenarios",
+            "crew_offer",
         ],
     )?;
     if text(value, "schema")? != SCHEMA {
@@ -201,8 +203,46 @@ fn parse(value: &Json, source: &SourceAnchor) -> Result<ExecutionInput, Refusal>
     })
 }
 
-fn render(report: &ExecutionReport, declared: &str, evidence: &str) -> Envelope {
-    let cases = array(report.cases.iter().map(|case| {
+fn parse_offer(value: &Json, source: &SourceAnchor) -> Result<crew::Offer, Refusal> {
+    object(
+        value,
+        &[
+            "role",
+            "available_at_ns",
+            "regular_hours",
+            "extra_hours",
+            "fee_usd",
+            "block_hours",
+        ],
+    )?;
+    let mut block_hours = std::collections::BTreeMap::new();
+    for row in rows(value, "block_hours", MAX_BLOCKS)? {
+        object(row, &["block_id", "hours"])?;
+        let id = text(row, "block_id")?;
+        if block_hours
+            .insert(id.into(), quantity(row, "hours")?)
+            .is_some()
+        {
+            return Err(bad(format!("duplicate crew hours for block {id}")));
+        }
+    }
+    Ok(crew::Offer {
+        role: text(value, "role")?.into(),
+        available_at_ns: timestamp(value, "available_at_ns")?,
+        source: SourceAnchor::new(
+            source.artifact_path.clone(),
+            source.artifact_sha256,
+            "$.crew_offer",
+        ),
+        regular_hours: quantity(value, "regular_hours")?,
+        extra_hours: quantity(value, "extra_hours")?,
+        fee_usd: quantity(value, "fee_usd")?,
+        block_hours,
+    })
+}
+
+fn cases_json(report: &ExecutionReport, evidence: &str) -> String {
+    array(report.cases.iter().map(|case| {
         let blockages = array(case.blockages.iter().map(|b| {
             obj(&[
                 ("target_block_id", j(&b.target_block_id)),
@@ -220,7 +260,7 @@ fn render(report: &ExecutionReport, declared: &str, evidence: &str) -> Envelope 
                 ),
             ])
         }));
-        obj(&[
+        let mut fields = vec![
             ("plan_id", j(&case.plan_id)),
             ("scenario_id", j(&case.scenario_id)),
             ("movement_kind", j("hypothetical")),
@@ -246,8 +286,57 @@ fn render(report: &ExecutionReport, declared: &str, evidence: &str) -> Envelope 
                 "compliance",
                 compliance::render(&case.compliance, evidence).payload_json,
             ),
+        ];
+        if let Some(usage) = &case.crew_usage {
+            fields.push(("crew_hours_used", usage.used_hours.value().to_string()));
+            fields.push((
+                "crew_limited_blocks",
+                array(usage.limited_blocks.iter().map(|id| j(id))),
+            ));
+        }
+        obj(&fields)
+    }))
+}
+
+fn offer_json(r: &crew::Report, evidence: &str) -> String {
+    let comparisons = array(r.comparisons.iter().map(|c| {
+        obj(&[
+            ("plan_id", j(&c.plan_id)),
+            ("scenario_id", j(&c.scenario_id)),
+            ("best_regular_plan_id", j(&c.best_regular_plan_id)),
+            ("best_regular_usd", c.best_regular_usd.value().to_string()),
+            (
+                "same_plan_gain_usd",
+                c.same_plan_gain_usd.value().to_string(),
+            ),
+            (
+                "break_even_fee_usd",
+                c.break_even_fee_usd
+                    .map_or_else(|| "null".into(), |x| x.value().to_string()),
+            ),
+            ("after_fee_usd", c.after_fee_usd.value().to_string()),
+            (
+                "margin_vs_best_regular_usd",
+                c.margin_vs_best_regular_usd.value().to_string(),
+            ),
         ])
     }));
+    obj(&[
+        ("source", anchor(&r.offer.source)),
+        ("regular_digest", j(&r.regular.digest_hex)),
+        ("expanded_digest", j(&r.expanded.digest_hex)),
+        ("expanded_cases", cases_json(&r.expanded, evidence)),
+        ("comparisons", comparisons),
+    ])
+}
+
+fn render(
+    report: &ExecutionReport,
+    declared: &str,
+    evidence: &str,
+    offer: Option<&crew::Report>,
+) -> Envelope {
+    let digest = offer.map_or(&report.digest_hex, |r| &r.digest_hex);
     let sources = |plans: bool| {
         if plans {
             array(
@@ -266,7 +355,7 @@ fn render(report: &ExecutionReport, declared: &str, evidence: &str) -> Envelope 
             }))
         }
     };
-    let payload = obj(&[
+    let mut fields = vec![
         ("schema", j("fmine.schedule-execution-report.v1")),
         ("study_id", j(&report.input.study_id)),
         ("baseline_plan_id", j(&report.baseline_plan_id)),
@@ -278,22 +367,53 @@ fn render(report: &ExecutionReport, declared: &str, evidence: &str) -> Envelope 
         ("currency", j("USD")),
         ("value_basis", j("period_block_net_contribution")),
         ("source", anchor(&report.input.source)),
-        ("digest", j(&report.digest_hex)),
+        ("digest", j(digest)),
         ("plan_sources", sources(true)),
         ("scenario_sources", sources(false)),
         ("declared_input", declared.into()),
-        ("cases", cases),
+        ("cases", cases_json(report, evidence)),
         ("reserve_disclosure_claim", "false".into()),
         ("execution_authorized", "false".into()),
         ("geotechnical_signoff", "false".into()),
         ("regulatory_compliance_claim", "false".into()),
-    ]);
+    ];
     let mut markdown = format!(
-        "# Conditional plan execution\n\nStudy **{}**. Baseline **{}**.\n\n{}\n\n| Plan | Scenario | Planned USD | Executed USD | Paired executed delta USD | Closing debt (dry t) | Brittle |\n|---|---|---:|---:|---:|---:|---|\n",
+        "# Conditional plan execution\n\nStudy **{}**. Baseline **{}**.\n\n{}\n\n",
         worksheet_input::markdown_cell(&report.input.study_id),
         worksheet_input::markdown_cell(&report.baseline_plan_id),
         NO_CLAIM
     );
+    if let Some(r) = offer {
+        fields.push(("crew_offer", offer_json(r, evidence)));
+        let o = &r.offer;
+        let cell = worksheet_input::markdown_cell;
+        let _ = writeln!(
+            markdown,
+            "## Extra coverage for {}\n\nThe quote adds {} hours to {} regular hours for a fixed USD {}, payable even if unused. Each comparison uses the highest regular contribution in that scenario. A dash means even free coverage falls short.\n\n| Scenario | Expanded plan | Best regular plan | Best regular USD | Same-plan gain USD | Break-even fee USD | After fee USD | Margin USD | Debt after coverage (dry t) |\n|---|---|---|---:|---:|---:|---:|---:|---:|",
+            cell(&o.role),
+            o.extra_hours.value(),
+            o.regular_hours.value(),
+            o.fee_usd.value()
+        );
+        for (c, expanded) in r.comparisons.iter().zip(&r.expanded.cases) {
+            let _ = writeln!(
+                markdown,
+                "| {} | {} | {} | {} | {} | {} | {} | {} | {} |",
+                cell(&c.scenario_id),
+                cell(&c.plan_id),
+                cell(&c.best_regular_plan_id),
+                c.best_regular_usd.value(),
+                c.same_plan_gain_usd.value(),
+                c.break_even_fee_usd
+                    .map_or_else(|| "—".into(), |x| x.value().to_string()),
+                c.after_fee_usd.value(),
+                c.margin_vs_best_regular_usd.value(),
+                expanded.compliance.closing_debt_dry_tonnes.value()
+            );
+        }
+        markdown.push_str("\n## Regular roster\n\n");
+    }
+    markdown.push_str("| Plan | Scenario | Planned USD | Executed USD | Paired executed delta USD | Closing debt (dry t) | Brittle |\n|---|---|---:|---:|---:|---:|---|\n");
     for case in &report.cases {
         let _ = writeln!(
             markdown,
@@ -307,10 +427,10 @@ fn render(report: &ExecutionReport, declared: &str, evidence: &str) -> Envelope 
             case.brittle,
         );
     }
-    let _ = writeln!(markdown, "\nResult digest: {}.", report.digest_hex);
+    let _ = writeln!(markdown, "\nResult digest: {digest}.");
     let mut env = Envelope::ok(
         VERB,
-        payload,
+        obj(&fields),
         vec![NextAction::new(
             "fmine robot-docs",
             "Inspect the conditional execution worksheet contract.",
@@ -324,8 +444,18 @@ fn render(report: &ExecutionReport, declared: &str, evidence: &str) -> Envelope 
 fn assess(input_text: &str, source: &SourceAnchor) -> Result<Envelope, Refusal> {
     let value = json::parse(input_text.as_bytes()).map_err(bad)?;
     let input = parse(&value, source)?;
-    let report = evaluate_execution(&input)?;
-    Ok(render(&report, input_text, text(&value, "evidence")?))
+    let evidence = text(&value, "evidence")?;
+    if let Some(quote) = value.get("crew_offer") {
+        let offer = crew::compare(&input, &parse_offer(quote, source)?)?;
+        Ok(render(&offer.regular, input_text, evidence, Some(&offer)))
+    } else {
+        Ok(render(
+            &evaluate_execution(&input)?,
+            input_text,
+            evidence,
+            None,
+        ))
+    }
 }
 
 pub fn execute(path: &Path, root: &Path) -> Envelope {
@@ -381,6 +511,46 @@ mod tests {
         let changed =
             run(&EXAMPLE.replace("\"net_value_usd\": 200", "\"net_value_usd\": 150")).unwrap();
         assert_ne!(report.get("digest"), changed.get("digest"));
+    }
+
+    #[test]
+    fn shift_quote_refuses_ambiguous_costs_and_unavailable_or_unmatched_hours() {
+        let input = include_str!("../../../../tests/planning/crew_offer.json");
+        for (from, to, code) in [
+            (
+                "1893452400000000000",
+                "1893456000000000001",
+                "FMINE-REF-108",
+            ),
+            (
+                "\"fee_usd\": 75000",
+                "\"fee_usd\": 75000.0000000000001",
+                "FMINE-REF-207",
+            ),
+            ("\"extra_hours\": 4", "\"extra_hours\": 0", "FMINE-REF-109"),
+            (
+                "\"regular_hours\": 8",
+                "\"regular_hours\": -1",
+                "FMINE-REF-109",
+            ),
+            (
+                "\"steady\", \"hours\"",
+                "\"rich\", \"hours\"",
+                "FMINE-REF-107",
+            ),
+            (
+                "\"steady\", \"hours\"",
+                "\"bench\", \"hours\"",
+                "FMINE-REF-109",
+            ),
+            ("\"fee_usd\"", "\"quoted_price\"", "FMINE-REF-107"),
+        ] {
+            assert_eq!(
+                run(&input.replacen(from, to, 1)).unwrap_err().code,
+                code,
+                "{from}"
+            );
+        }
     }
 
     #[test]

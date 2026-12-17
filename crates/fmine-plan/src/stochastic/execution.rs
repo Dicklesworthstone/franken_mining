@@ -15,6 +15,8 @@ use super::compliance::{
 };
 use crate::{Fraction, Usd};
 
+pub mod crew;
+
 pub const MAX_BLOCKS: usize = 2_048;
 pub const MAX_PLANS: usize = 32;
 pub const MAX_SCENARIOS: usize = 128;
@@ -96,6 +98,7 @@ pub struct ExecutionCase {
     /// Scenario accounting only: every movement and its observation cut are hypothetical.
     pub compliance: ComplianceReport,
     pub blockages: Vec<ExecutionBlockage>,
+    pub crew_usage: Option<crew::Usage>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -219,6 +222,7 @@ fn period_input(input: &ExecutionInput, plan: &ExecutionPlan) -> ComplianceInput
 fn retained_text_budget(
     input: &ExecutionInput,
     indexes: &BTreeMap<&str, usize>,
+    runs: usize,
 ) -> Result<(), Refusal> {
     // Six bytes per source byte bounds JSON escaping; fixed allowances cover keys, quantities and IDs.
     let escaped = |n: usize| n.saturating_mul(6);
@@ -272,7 +276,7 @@ fn retained_text_budget(
                 );
             }
         }
-        if estimate > MAX_RETAINED_TEXT_BYTES {
+        if estimate > MAX_RETAINED_TEXT_BYTES / runs {
             return Err(domain(
                 "execution retained-text estimate exceeds 64 MiB; reduce the scenario/candidate population",
             ));
@@ -287,8 +291,10 @@ fn run_case(
     scenario: &ExecutionScenario,
     indexes: &BTreeMap<&str, usize>,
     work: &mut usize,
+    shift: Option<crew::Shift<'_>>,
 ) -> Result<ExecutionCase, Refusal> {
     let mut period = period_input(input, plan);
+    let mut hours = shift.map(crew::Ledger::new);
     let mut used = vec![ZERO; input.blocks.len()];
     let masses = input
         .blocks
@@ -356,6 +362,11 @@ fn run_case(
             } else {
                 need
             };
+            // A substitute draws from its own role's pool, never the missed target's.
+            let take = match &mut hours {
+                Some(ledger) => ledger.allocate(actual_id, take, masses[actual])?,
+                None => take,
+            };
             if take.signum() == 0 {
                 continue;
             }
@@ -410,12 +421,21 @@ fn run_case(
         brittle: false,
         compliance: evaluate_compliance(&period)?,
         blockages,
+        crew_usage: hours.map(crew::Ledger::finish).transpose()?,
     })
 }
 
 /// Evaluate every candidate against the same named conditions. No probability or mean winner is inferred.
 /// Substitution uses the actual adjacent inventory's grade and net value, never the target's grade.
 pub fn evaluate_execution(input: &ExecutionInput) -> Result<ExecutionReport, Refusal> {
+    evaluate(input, None)
+}
+
+fn evaluate(
+    input: &ExecutionInput,
+    shift: Option<crew::Shift<'_>>,
+) -> Result<ExecutionReport, Refusal> {
+    let runs = if shift.is_some() { 2 } else { 1 };
     if input.blocks.is_empty()
         || input.blocks.len() > MAX_BLOCKS
         || input.plans.is_empty()
@@ -427,7 +447,7 @@ pub fn evaluate_execution(input: &ExecutionInput) -> Result<ExecutionReport, Ref
             .len()
             .saturating_mul(input.plans.len())
             .saturating_mul(input.scenarios.len())
-            > MAX_CASE_BLOCKS
+            > MAX_CASE_BLOCKS / runs
     {
         return Err(domain("execution population or case-block limit"));
     }
@@ -526,6 +546,9 @@ pub fn evaluate_execution(input: &ExecutionInput) -> Result<ExecutionReport, Ref
         .iter()
         .filter_map(|b| b.crew_role.as_deref())
         .collect();
+    if let Some(shift) = shift {
+        shift.validate(input)?;
+    }
     for row in &input.blocks {
         exact(row.net_value_usd.value())?;
         if let Some(role) = &row.crew_role {
@@ -574,12 +597,12 @@ pub fn evaluate_execution(input: &ExecutionInput) -> Result<ExecutionReport, Ref
             }
         }
     }
-    if retained_graph_rows.saturating_add(allocation_work) > MAX_WORK {
+    if retained_graph_rows.saturating_add(allocation_work) > MAX_WORK / runs {
         return Err(domain(
             "execution combined retained rows and allocation work limit",
         ));
     }
-    retained_text_budget(input, &indexes)?;
+    retained_text_budget(input, &indexes, runs)?;
     for scenario in &input.scenarios {
         label(&scenario.scenario_id)?;
         source(&scenario.source)?;
@@ -618,7 +641,7 @@ pub fn evaluate_execution(input: &ExecutionInput) -> Result<ExecutionReport, Ref
     for scenario in &input.scenarios {
         let first = cases.len();
         for plan in &input.plans {
-            cases.push(run_case(input, plan, scenario, &indexes, &mut work)?);
+            cases.push(run_case(input, plan, scenario, &indexes, &mut work, shift)?);
         }
         let base = cases[first..]
             .iter()
@@ -638,8 +661,11 @@ pub fn evaluate_execution(input: &ExecutionInput) -> Result<ExecutionReport, Ref
             case.brittle = dp.signum() > 0 && da.signum() < 0;
         }
     }
-    let mut enc = Encoder::new_frame(*b"SEXC", 1);
+    let mut enc = Encoder::new_frame(*b"SEXC", if shift.is_some() { 2 } else { 1 });
     encode_input(&mut enc, input);
+    if let Some(shift) = shift {
+        shift.encode(&mut enc)?;
+    }
     for case in &cases {
         enc.put_str(&case.compliance.digest_hex);
     }

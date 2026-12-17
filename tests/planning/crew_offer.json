@@ -1,0 +1,76 @@
+{
+  "schema": "fmine.schedule-execution.v1",
+  "study_id": "synthetic-extra-shift",
+  "site_id": "synthetic-mine",
+  "pit_id": "synthetic-pit",
+  "element": "Au",
+  "evidence": "synthetic",
+  "mass_basis": "dry_metric_tonne",
+  "metal_basis": "contained_gram",
+  "ownership_basis": "100_percent_project",
+  "currency": "USD",
+  "value_basis": "period_block_net_contribution",
+  "decision_cutoff_ns": 1893456000000000000,
+  "period_start_ns": 1893477600000000000,
+  "period_end_ns": 1893520800000000000,
+  "crew_offer": {
+    "role": "loading",
+    "available_at_ns": 1893452400000000000,
+    "regular_hours": 8,
+    "extra_hours": 4,
+    "fee_usd": 75000,
+    "block_hours": [
+      {"block_id": "steady", "hours": 8},
+      {"block_id": "strip", "hours": 4},
+      {"block_id": "rich", "hours": 8}
+    ]
+  },
+  "blocks": [
+    {
+      "block_id": "steady", "due": "unscheduled", "is_waste": false,
+      "face_available": true, "dry_tonnes": 7000, "planned_metal_grams": 7000,
+      "predecessors": [], "net_value_usd": 340000, "crew_role": "loading",
+      "adjacent_substitutes": []
+    },
+    {
+      "block_id": "strip", "due": "unscheduled", "is_waste": true,
+      "face_available": true, "dry_tonnes": 2000, "planned_metal_grams": 0,
+      "predecessors": [], "net_value_usd": -40000, "crew_role": "loading",
+      "adjacent_substitutes": []
+    },
+    {
+      "block_id": "rich", "due": "unscheduled", "is_waste": false,
+      "face_available": true, "dry_tonnes": 8000, "planned_metal_grams": 12800,
+      "predecessors": ["strip"], "net_value_usd": 480000, "crew_role": "loading",
+      "adjacent_substitutes": ["bench"]
+    },
+    {
+      "block_id": "bench", "due": "unscheduled", "is_waste": false,
+      "face_available": true, "dry_tonnes": 4000, "planned_metal_grams": 2400,
+      "predecessors": [], "net_value_usd": 100000, "crew_role": "backup",
+      "adjacent_substitutes": []
+    }
+  ],
+  "plans": [
+    {
+      "plan_id": "steady", "is_baseline": true,
+      "approved_at_ns": 1893445200000000000, "available_at_ns": 1893448800000000000,
+      "block_order": ["steady"]
+    },
+    {
+      "plan_id": "push", "is_baseline": false,
+      "approved_at_ns": 1893445200000000000, "available_at_ns": 1893448800000000000,
+      "block_order": ["strip", "rich"]
+    }
+  ],
+  "scenarios": [
+    {
+      "scenario_id": "clear", "available_at_ns": 1893452400000000000,
+      "attainable_fraction": 1, "unavailable_faces": [], "unavailable_crew_roles": []
+    },
+    {
+      "scenario_id": "rich-face-closed", "available_at_ns": 1893452400000000000,
+      "attainable_fraction": 1, "unavailable_faces": ["rich"], "unavailable_crew_roles": []
+    }
+  ]
+}

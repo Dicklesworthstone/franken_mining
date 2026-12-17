@@ -3677,3 +3677,20 @@ registered forecast is reported. Outputs remain Assumed and uncalibrated; all fo
 flags are false. The synthetic fixture `tests/planning/schedule_execution.json` and public
 router tests retain a nominal USD 200 advantage reversing to minus USD 600 while 100 dry
 tonnes of deferred target inventory remain debt.
+
+DESIGN (bd-uxg1). The optional `crew_offer` in
+[`tests/planning/crew_offer.json`](../../tests/planning/crew_offer.json) names one `role`, the
+offer's `available_at_ns`, `regular_hours`, `extra_hours`, a fixed incremental `fee_usd` and
+`block_hours` rows with `block_id` and `hours` per entire remaining block. Include each block of
+that role exactly once, including substitutes. Net block values exclude the extra fee. Availability
+and qualifications are assumptions at the decision cut. Neither roster can override a closed face,
+missing role or unfinished predecessor.
+
+With the offer, `cases` uses regular hours. `crew_offer.expanded_cases` repeats the allocation with
+the extra hours. Both show gross period contributions, `crew_hours_used`, `crew_limited_blocks` and
+the full physical record. Match by scenario and plan ID. In `crew_offer.comparisons`,
+`same_plan_gain_usd` is the gross change for that plan. `break_even_fee_usd` instead compares its
+expanded contribution with the best regular plan in that scenario. Null means even free coverage
+falls short. `after_fee_usd` deducts the quote once regardless of utilization.
+`margin_vs_best_regular_usd` compares that net figure to the same regular alternative. In the
+synthetic clear case these are USD 140,000, 100,000, 365,000 and 25,000 respectively.

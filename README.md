@@ -27,6 +27,31 @@ can assess forecasts against later outcomes. These three CLI examples run on che
 [blend planning](docs/cli/WORKED_EXAMPLES.md#bound-a-recovery-decision-with-untested-ore), and
 [forecast assessment](docs/cli/WORKED_EXAMPLES.md#assess-a-frozen-forecast-cohort).
 
+### Is an extra four hours of loading worth $75,000?
+
+**DESIGN.** Run the [synthetic shift comparison](tests/planning/crew_offer.json) before committing to
+extra coverage. The planner spends hours on each block actually mined, including substitutes. It
+charges the full quote even if a closure leaves the crew idle.
+
+```sh
+fmine plan execution --input tests/planning/crew_offer.json --format markdown
+fmine plan execution --input tests/planning/crew_offer.json --json
+```
+
+**INFERENCE from the example.** Stripping consumes four of the eight regular loading hours. On a clear
+shift, four remaining hours cover half the rich ore. An adjacent bench makes up the tonnes but leaves
+4,000 tonnes of rich ore behind. Extra hours increase that plan's contribution from $300,000 to $440,000.
+The steady plan already earns $340,000 on regular hours, so the **break-even fee is $100,000**.
+
+| Condition | Best regular plan | Rich-ore plan after $75,000 fee | Difference |
+|---|---:|---:|---:|
+| Clear | $340,000 | $365,000 | +$25,000 |
+| Rich face closed | $340,000 | −$15,000 | −$355,000 |
+
+The closure still binds with extra coverage. In that case the $355,000 gap includes $280,000 from
+the plan choice and $75,000 from the fee. These are conditional period contributions in USD. The
+worksheet assigns no odds to either condition and grants no authority to staff or operate a shift.
+
 ### How much can we offer for the right to drill first?
 
 **DESIGN.** Compare an outright purchase, a minority stake, a staged earn-in and walking away using
