@@ -217,7 +217,7 @@ function exportExercise(rows: GoldQuarter[], offline: boolean) {
         <a download="quarter-reported.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(single.reported)}">Shared report ↓</a>
       </div>
     </details>
-    <details><summary>${offline ? "Edit and recheck the two CSV files" : "Inspect the sample files or repeat offline"}</summary>
+    <details><summary>${offline ? "Edit and recheck the two CSV files or reopen a ZIP" : "Inspect the sample files or repeat offline"}</summary>
       <div class="actions">
         <a download="balance.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(balance)}">Balance CSV ↓</a>
         <a download="reported.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(reported)}">Reported ratios CSV ↓</a>
@@ -232,8 +232,13 @@ function exportExercise(rows: GoldQuarter[], offline: boolean) {
         <label>First quarter<input id="pair-first" value="${sampleWindow.first}" autocomplete="off" spellcheck="false"></label>
         <label>Last quarter<input id="pair-last" value="${sampleWindow.last}" autocomplete="off" spellcheck="false"></label>
       </div>
-      <p id="pair-reference">Local files are compared with the original sample. Keep a pair as the baseline to check the next opening against its prior close.</p>
-      <label>Compare two local CSVs<input type="file" id="pair-files" multiple accept=".csv" autocomplete="off"></label>`
+      <p id="pair-reference">Local CSVs are compared with the original sample. Keep a pair as the baseline to check the next opening against its prior close.</p>
+      <label>Compare two local CSVs<input type="file" id="pair-files" multiple accept=".csv" autocomplete="off"></label>
+      <p>To replay a review, set the expected quarters above and choose the original ZIP below.
+      If you received its SHA-256 separately, paste it first to check that the files match.
+      This check cannot establish who sent them.</p>
+      <label class="gold-inputs">Expected ZIP SHA-256 (optional)<input id="pair-expected" autocomplete="off" spellcheck="false" placeholder="64 hexadecimal characters"></label>
+      <label>Reopen a review ZIP<input type="file" id="pair-open" accept=".zip" autocomplete="off"></label>`
       : `<p>Only the built-in examples run here. To change other measurements, <a href="/mine-review.html" download="FrankenMining-review.html">save the offline review</a> and open it locally. Use invented data only.</p>`}
     </details>
   </div>
@@ -254,6 +259,11 @@ function exportExercise(rows: GoldQuarter[], offline: boolean) {
     <p id="pair-action" hidden></p>
     <div class="gold-findings" id="pair-result" aria-live="polite"></div>
     <p id="pair-source"></p>
+    <div class="screen" id="pair-package">
+      <a id="pair-zip" class="btn go" download="gold_review.zip">Download review ZIP</a>
+      <p class="note" id="pair-contents"></p>
+    </div>
+    <small id="pair-zip-hash"></small>
     <a id="pair-download" class="screen" download="gold_matched.toml">Download matched worksheet</a>
     <code class="screen">fmine recon run --input gold_matched.toml --json</code>
     <div class="screen" id="stock-replay" hidden>
@@ -267,7 +277,7 @@ function exportExercise(rows: GoldQuarter[], offline: boolean) {
 }
 
 function goldReview(offline: boolean) {
-  const { text, rows, lines, sheetHash, registryHash } = goldExample();
+  const { text, rows, lines, sheetHash, registryHash, registry } = goldExample();
   const results = rows.map(assessGold);
   const comparisons = results.flatMap(r => r.factors);
   const initial = rows[0]!;
@@ -324,6 +334,7 @@ function goldReview(offline: boolean) {
     <details class="screen" id="original-cli"><summary>Reproduce the comparison with the CLI</summary>
       <p>Use the open-pit gold definitions in registries/ffactors.toml at c6306c2b. Run from the repository root with the downloaded worksheet.</p>
       <a id="gold-download" href="data:text/plain;charset=utf-8,${encodeURIComponent(text)}" download="gold_pack.toml">Download the original eight quarters</a>
+      <a id="gold-registry" href="data:text/plain;charset=utf-8,${encodeURIComponent(registry)}" download="ffactors.toml">Download the factor definitions</a>
       <code>fmine recon run --input gold_pack.toml --json</code>
       <p>Find the selected period in payload.quarters. Follow f2_claims.root to trace the mill and stock measurements.</p>
     </details>

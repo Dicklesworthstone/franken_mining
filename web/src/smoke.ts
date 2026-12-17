@@ -6,6 +6,7 @@
  *   bun run smoke https://frankenmining.com        # a deployment
  */
 import assert from "node:assert/strict";
+import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { chromium, type Page } from "playwright-core";
@@ -114,7 +115,13 @@ try {
   await status.filter({ hasText: "1/3 ratios agree" }).waitFor();
   assert.match(await page.locator("#pair-result").innerText(), /\+180 kg/);
   assert.match(await page.locator("#pair-prior").innerText(), /df25ca127ce8884d91bcfcbef21a99c200c86a7e1429227bb836531f0ea92a11/);
+  const [bundle] = await Promise.all([page.waitForEvent("download"), page.locator("#pair-zip").click()]);
+  assert.equal(bundle.suggestedFilename(), "gold_review.zip");
+  const zipHash = createHash("sha256").update(readFileSync(await bundle.path())).digest("hex");
+  assert((await page.locator("#pair-zip-hash").innerText()).includes(zipHash));
   await page.getByRole("button", { name: "Return to original example" }).click();
+  assert.equal(await page.locator("#pair-zip").getAttribute("href"), null);
+  assert.equal(await page.locator("#pair-zip-hash").textContent(), "");
   assert.equal(await page.locator("#pair-download").getAttribute("href"), null);
   assert.equal(await page.locator("#stock-download").getAttribute("href"), null);
   await page.goBack();

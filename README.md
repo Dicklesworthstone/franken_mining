@@ -86,6 +86,25 @@ of CSVs. Run `fmine recon run --input gold_carry.toml --json` to check continuit
 counts that additional quarter in its totals. In the example, four of six ratios agree across
 both quarters and one of three agrees in the new quarter alone.
 
+### Can a second analyst repeat the review offline?
+
+**DESIGN.** Choose **Download review ZIP** and print the selected quarter. The ZIP includes the
+original synthetic CSVs, a row for every submitted quarter in `review.csv`, the matched worksheet
+and the factor definitions. When you compare two submissions, it also includes the earlier
+files. A successful opening stock check adds `gold_carry.toml`.
+
+**FACT (synthetic example).** After **Try 100 kg opening**, save the ZIP. Open a fresh offline
+review, expand **Edit and recheck the two CSV files or reopen a ZIP**, set **both** quarters
+to `2026Q1`. Paste the ZIP SHA-256 from the sender’s separately supplied printout if available,
+then choose the original ZIP. The reader rebuilds the files from the CSVs and compares every
+byte. The result shows 1/3 ratios agreeing and a +180 kg difference. Replay alone cannot establish
+authorship or detect substitution of another internally consistent package.
+
+**DESIGN.** Keep the ZIP intact for the reader. To check the arithmetic separately, extract
+a copy and run `FMINE_WORKSPACE="$PWD" fmine recon run --input gold_carry.toml --json` from
+the extracted directory. Use `gold_matched.toml` for just the submitted window. The website
+offers sample downloads. Only the standalone reader opens local files.
+
 ### Can a mine-to-mill result of 100% hide a 180 kg discrepancy?
 
 **DESIGN.** In the [mine review](web/src/review.ts), choose **Synthetic case · Find the 180 kg gap**.

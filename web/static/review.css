@@ -105,7 +105,7 @@
 #pair-edits { color: var(--life-2); white-space: pre-line }
 #pair-action { color: var(--life-2); font-weight: 650 }
 #pair-source { font: .85rem/1.5 var(--mono); color: var(--soft) }
-#pair-digests, #pair-prior, #pair-conflict { white-space: pre-line; font: .73rem/1.5 var(--mono); overflow-wrap: anywhere }
+#pair-digests, #pair-prior, #pair-conflict, #pair-zip-hash { white-space: pre-line; font: .73rem/1.5 var(--mono); overflow-wrap: anywhere }
 #pair-status[data-refused] { padding-inline-start: .8rem; border-inline-start: 3px solid var(--coral) }
 #stock-exercise { scroll-margin-top: 5rem }
 #stock-replay code { margin-top: .5rem }
@@ -130,6 +130,8 @@
 .review li::marker { font: 600 1em var(--mono); color: var(--life) }
 .review li { padding-left: .5rem }
 @media screen {
+  #pair-package { display: flex; flex-wrap: wrap; gap: .8rem 1.2rem; align-items: center; padding: 1rem; background: var(--panel) }
+  #pair-package .note { flex: 1 1 19rem; margin: 0 }
   .review.interactive .first-state { display: none }
 }
 @media (min-width: 860px) {

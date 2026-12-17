@@ -1,6 +1,7 @@
 import { decision, holdbacks, pocketResult, score } from "../reconciliation";
 import { goldFinding, nextGoldQuarter } from "../gold";
-import { carryGold, compareExports, fingerprint, goldRevision, sampleWindow } from "../gold-exports";
+import { compareExports, fingerprint, goldRevision, sampleWindow, type Submission } from "../gold-exports";
+import { goldHandoff, reopenGold } from "../gold-handoff";
 
 const mix = document.querySelector<HTMLInputElement>("#mix")!;
 const panel = document.querySelector<HTMLElement>("#decision")!;
@@ -111,10 +112,10 @@ document.getElementById("gold-reset")!.addEventListener("click", () => {
   showGold();
 });
 
-// Only the standalone document can select CSV files. Both views run the same sample.
+// Only the standalone document can select local files. Both views run the same sample.
 const csvFiles = document.querySelector<HTMLInputElement>("#pair-files");
 const pairedPeriod = document.querySelector<HTMLSelectElement>("#pair-period")!;
-type Submission = Awaited<ReturnType<typeof compareExports>>;
+type Handoff = Awaited<ReturnType<typeof goldHandoff>>;
 let comparison: Submission | undefined;
 let revisions = new Map<string, string[]>();
 function showPeriod() {
@@ -144,6 +145,13 @@ function setupComparison() {
   const clear = document.getElementById("pair-clear")!;
   const hashes = document.getElementById("pair-digests")!;
   const download = document.querySelector<HTMLAnchorElement>("#pair-download")!;
+  const registry = embedded("#gold-registry");
+  const zip = document.querySelector<HTMLAnchorElement>("#pair-zip")!;
+  const zipHash = document.getElementById("pair-zip-hash")!;
+  const contents = document.getElementById("pair-contents")!;
+  const openZip = document.querySelector<HTMLInputElement>("#pair-open");
+  const expectedHash = document.querySelector<HTMLInputElement>("#pair-expected");
+  const readHash = () => expectedHash?.value.trim().toLowerCase();
   const stockDownload = document.querySelector<HTMLAnchorElement>("#stock-download")!;
   const stockReplay = document.getElementById("stock-replay")!;
   const stock = document.getElementById("pair-stock")!;
@@ -157,7 +165,7 @@ function setupComparison() {
   const summary = document.getElementById("pair-summary")!;
   const priorHash = document.getElementById("pair-prior")!;
   let pinned: Submission | undefined;
-  let selectedWindow: { first: string; last: string } | undefined;
+  let selectedWindow: { first: string; last: string; zipHash?: string } | undefined;
   let version = 0;
   function reset(active: boolean, expected?: typeof selectedWindow) {
     version++;
@@ -168,6 +176,9 @@ function setupComparison() {
     stockReplay.hidden = stock.hidden = conflict.hidden = true;
     stock.textContent = conflict.textContent = "";
     stockDownload.removeAttribute("href");
+    if (zip.hasAttribute("href")) URL.revokeObjectURL(zip.href);
+    zip.removeAttribute("href");
+    zipHash.textContent = contents.textContent = "";
     status.removeAttribute("data-refused");
     summary.textContent = priorHash.textContent = document.getElementById("pair-edits")!.textContent = "";
     if (pin) pin.hidden = true;
@@ -187,15 +198,19 @@ function setupComparison() {
     return version;
   }
   function invalidateWindow() {
-    if (!selectedWindow || (selectedWindow.first === start?.value && selectedWindow.last === end?.value)) return;
+    if (!selectedWindow) return;
+    const hashChanged = selectedWindow.zipHash !== undefined && selectedWindow.zipHash !== readHash();
+    if (!hashChanged && selectedWindow.first === start?.value && selectedWindow.last === end?.value) return;
     reset(true);
-    status.textContent = "Expected window changed. Select both CSV files again.";
+    status.textContent = hashChanged ? "Expected ZIP hash changed. Reopen the ZIP." :
+      "Expected window changed. Select both CSV files again or reopen the ZIP.";
   }
+  expectedHash?.addEventListener("input", invalidateWindow);
   start?.addEventListener("input", invalidateWindow);
   end?.addEventListener("input", invalidateWindow);
   window.addEventListener("pageshow", () => requestAnimationFrame(invalidateWindow));
   window.addEventListener("beforeprint", invalidateWindow);
-  function showRevision(data: Submission, prior: Submission, name: string, carry: Awaited<ReturnType<typeof carryGold>>) {
+  function showRevision(data: Submission, prior: Submission, name: string, carry: Handoff["carry"]) {
     const diff = goldRevision(prior, data);
     revisions = diff.changes;
     const coverage = (label: string, periods: string[]) => periods.length ? ` ${label} ${periods.join(", ")}.` : "";
@@ -220,10 +235,12 @@ function setupComparison() {
   }
   const sample = (name: string) => new Blob([embedded(`a[download="${name}.csv"]`)]);
   const captions = { initial: "Sample CSVs", revised: "Sample with G5 at 100%", next: "Next sample close",
-    local: "Selected CSVs", alone: "Quarter alone", check: "Stock comparison", aligned: "Opening at 100 kg" };
+    local: "Selected CSVs", alone: "Quarter alone", check: "Stock comparison", aligned: "Opening at 100 kg", zip: "Replayed ZIP" };
   async function load(files: Blob[], view: keyof typeof captions) {
-    const current = reset(true, view === "local" ? { first: start!.value, last: end!.value } : undefined);
-    status.textContent = "Matching quarters…";
+    const local = view === "local" || view === "zip";
+    const zipHashExpected = view === "zip" ? readHash() : undefined;
+    const current = reset(true, local ? { first: start!.value, last: end!.value, zipHash: zipHashExpected } : undefined);
+    status.textContent = view === "zip" ? "Rebuilding from packaged CSVs…" : "Matching quarters…";
     let stockSources = "";
     try {
       const localBaseline = selectedWindow && pinned;
@@ -231,25 +248,36 @@ function setupComparison() {
       const expected = stockCase || view === "alone" ? { first: "2026Q1", last: "2026Q1" }
         : view === "next" ? { ...sampleWindow, last: "2026Q1" } : selectedWindow ?? sampleWindow;
       const baselineReport = view === "next" || stockCase ? "revised" : "reported";
-      const [data, prior] = await Promise.all([
-        compareExports(files, original, expected),
-        view === "initial" || view === "alone" ? undefined : localBaseline ??
-          compareExports([sample("balance"), sample(baselineReport)], original, sampleWindow),
-      ]);
-      if (current !== version) return;
-      let carry: Awaited<ReturnType<typeof carryGold>>;
-      if (prior && (localBaseline || stockCase)) {
-        stockSources = `SHA-256 · Kept balance CSV ${prior.balanceHash}\nSubmitted balance CSV ${data.balanceHash}`;
-        carry = await carryGold(prior, data);
-        stockSources = "";
+      let result: Handoff;
+      if (view === "zip") {
+        if (files.length !== 1) throw Error("Choose one review ZIP.");
+        if (zipHashExpected && !/^[0-9a-f]{64}$/.test(zipHashExpected))
+          throw Error("The expected ZIP SHA-256 must contain 64 hexadecimal characters.");
+        result = await reopenGold(files[0]!, original, registry, expected, pinned);
+        if (zipHashExpected && result.hash !== zipHashExpected)
+          throw Error("This file differs from the expected ZIP SHA-256. Check the original download and the separate record.");
+      } else {
+        const [data, prior] = await Promise.all([
+          compareExports(files, original, expected),
+          view === "initial" || view === "alone" ? undefined : localBaseline ??
+            compareExports([sample("balance"), sample(baselineReport)], original, sampleWindow),
+        ]);
         if (current !== version) return;
+        const kind = localBaseline || stockCase ? "prior" : "reference";
+        if (prior && kind === "prior")
+          stockSources = `SHA-256 · Kept balance CSV ${prior.balanceHash}\nSubmitted balance CSV ${data.balanceHash}`;
+        result = await goldHandoff(data, registry, prior && { kind, data: prior });
+        stockSources = "";
       }
+      if (current !== version) return;
       invalidateWindow();
       if (current !== version) return;
+      const { data, carry, reference: included } = result;
       const { entries } = data;
-      const name = localBaseline ? "kept files" : baselineReport === "revised" ? "corrected sample" : "original sample";
-      if (prior) showRevision(data, prior, name, carry);
-      if (!carry && (view === "alone" || view === "local")) {
+      const name = view === "zip" ? "packaged " + (included?.kind === "prior" ? "baseline" : "reference")
+        : localBaseline ? "kept files" : baselineReport === "revised" ? "corrected sample" : "original sample";
+      if (included) showRevision(data, included.data, name, carry);
+      if (!carry && (view === "alone" || local)) {
         stock.textContent = `Opening stock for ${expected.first} has not been checked against a preceding close.`;
         stock.hidden = false;
       }
@@ -270,6 +298,7 @@ function setupComparison() {
           `${entries.length} matched · ${matches} ` +
           `${reviews} of ${entries.length} quarters flagged, including ${offsets} with offsetting deviations.`;
       }
+      if (view === "zip") status.textContent += zipHashExpected ? " ZIP matches the supplied SHA-256." : " No separate ZIP hash checked.";
       let first = -1;
       for (const [index, { q, result }] of entries.entries()) {
         const cues = result.factors.flatMap((f, i) => f.matches ? [] : [`F${i + 1} mismatch`]);
@@ -281,6 +310,10 @@ function setupComparison() {
       pairedPeriod.selectedIndex = first >= 0 ? first : Math.max(0, entries.findIndex(e => e.result.review));
       hashes.textContent = `SHA-256 · Balance CSV ${data.balanceHash}\nReported CSV ${data.reportedHash}\ngold_matched.toml ${data.hash}`;
       download.href = "data:text/plain;charset=utf-8," + encodeURIComponent(data.text);
+      zip.href = URL.createObjectURL(new Blob([result.bytes], { type: "application/zip" }));
+      zipHash.textContent = `gold_review.zip · SHA-256 ${result.hash}`;
+      contents.textContent = "The ZIP contains all submitted quarters in review.csv, the original CSVs, worksheet and factor definitions" +
+        (included ? ", plus the earlier CSVs and worksheet" : "") + (carry ? " and the stock replay" : "") + ".";
       comparison = data;
       showPeriod();
       paired.hidden = false;
@@ -292,8 +325,9 @@ function setupComparison() {
       status.setAttribute("data-refused", "");
       conflict.textContent = stockSources;
       conflict.hidden = !stockSources;
-      status.textContent = "No comparison. " + (error instanceof TypeError || error instanceof DOMException
-        ? "Check that both CSV files are readable UTF-8." : error instanceof Error ? error.message : "Check both files.");
+      const hint = view === "zip" ? "Check that the ZIP and its CSVs are readable." : "Check that both CSV files are readable UTF-8.";
+      status.textContent = "No comparison. " + (error instanceof Error && !(error instanceof TypeError || error instanceof DOMException)
+        ? error.message : hint);
     }
   }
   pairedPeriod.addEventListener("change", showPeriod);
@@ -329,6 +363,11 @@ function setupComparison() {
     const files = [...(csvFiles.files ?? [])];
     csvFiles.value = "";
     void load(files, "local");
+  });
+  openZip?.addEventListener("change", () => {
+    const files = [...(openZip.files ?? [])];
+    openZip.value = "";
+    void load(files, "zip");
   });
 }
 setupComparison();

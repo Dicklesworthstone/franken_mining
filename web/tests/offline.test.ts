@@ -1,6 +1,7 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
+import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { chromium, type Browser, type Page } from "playwright-core";
 import { originals } from "../src/originals";
 
@@ -301,6 +302,84 @@ test("the kept stock check survives a failed submission and replays just the pre
     await status.filter({ hasText: "3/3 ratios agree" }).waitFor();
     expect(await page.locator("#pair-stock").innerText()).toContain("has not been checked");
     expect(await combined.getAttribute("href")).toBeNull();
+  });
+}, 30000);
+
+test("a second offline browser can reproduce the stock review and detect a changed exception sheet", async () => {
+  async function download(page: Page) {
+    const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#pair-zip").click()]);
+    expect(file.suggestedFilename()).toBe("gold_review.zip");
+    return Buffer.from(await Bun.file(await file.path()).arrayBuffer());
+  }
+  async function print(page: Page) {
+    const pdf = Bun.spawnSync(["pdftotext", "-layout", "-", "-"], { stdin: await page.pdf({ format: "A4" }) });
+    expect(pdf.exitCode).toBe(0);
+    const text = pdf.stdout.toString();
+    expect(text.split("\f").filter(p => p.trim())).toHaveLength(1);
+    return text.replace(/\s/g, "");
+  }
+  let buffer: Buffer<ArrayBuffer>;
+  await offline(async page => {
+    await page.locator("#stock-exercise summary").click();
+    await page.locator("#stock-aligned").click();
+    await page.locator("#pair-status").filter({ hasText: "1/3 ratios agree" }).waitFor();
+    buffer = await download(page);
+    await page.locator("#gold-only").check();
+    const paper = await print(page);
+    expect(paper).toContain(createHash("sha256").update(buffer).digest("hex"));
+    expect(paper).not.toContain("DownloadreviewZIP");
+    await page.locator("#stock-check").click();
+    await page.locator("#pair-status").filter({ hasText: "Stock differs" }).waitFor();
+    expect(await page.locator("#pair-zip").getAttribute("href")).toBeNull();
+    expect(await page.locator("#pair-zip-hash").textContent()).toBe("");
+  });
+  await offline(async page => {
+    const input = page.locator("#pair-open"), status = page.locator("#pair-status");
+    const file = { name: "gold_review.zip", mimeType: "application/zip", buffer };
+    const hash = createHash("sha256").update(buffer).digest("hex");
+    await page.getByText("Edit and recheck the two CSV files").click();
+    await input.setInputFiles(file);
+    await status.filter({ hasText: "outside the expected window" }).waitFor();
+    expect(await page.locator("#paired").isVisible()).toBeFalse();
+    await page.locator("#pair-first").fill("2026Q1");
+    await page.locator("#pair-last").fill("2026Q1");
+    await input.setInputFiles(file);
+    await status.filter({ hasText: "Replayed ZIP" }).waitFor();
+    expect(await status.innerText()).toContain("No separate ZIP hash checked");
+    const expected = page.locator("#pair-expected");
+    await expected.fill(hash.slice(0, 12));
+    expect(await page.locator("#pair-zip").getAttribute("href")).toBeNull();
+    await input.setInputFiles(file);
+    await status.filter({ hasText: "64 hexadecimal characters" }).waitFor();
+    await expected.fill(hash.slice(0, 63) + (hash.endsWith("0") ? "1" : "0"));
+    await input.setInputFiles(file);
+    await status.filter({ hasText: "differs from the expected ZIP" }).waitFor();
+    expect(await page.locator("#paired").isVisible()).toBeFalse();
+    await expected.fill(" " + hash.toUpperCase() + " ");
+    await input.setInputFiles(file);
+    await status.filter({ hasText: "matches the supplied SHA-256" }).waitFor();
+    expect(await status.innerText()).toContain("1/3 ratios agree");
+    expect(await page.locator("#pair-summary").innerText()).toMatch(/packaged baseline.*close I9 · 100 kg.*opening H2 · 100 kg/);
+    expect(await page.locator("#pair-result").innerText()).toContain("+180 kg");
+    expect(await page.locator("#pair-zip-hash").innerText()).toContain(hash);
+    expect(await download(page)).toEqual(buffer);
+    await page.locator("#gold-only").check();
+    const paper = await print(page);
+    const files = unzipSync(buffer);
+    for (const name of ["gold_matched.toml", "gold_carry.toml"])
+      expect(paper).toContain(createHash("sha256").update(files[name]!).digest("hex"));
+    expect(paper).toContain(hash);
+    expect(paper).toContain("ZIPmatchesthesuppliedSHA-256");
+    const sheet = strFromU8(files["review.csv"]!);
+    expect(sheet).toContain(",820,1000,180,");
+    files["review.csv"] = strToU8(sheet.replace(",1000,180,", ",1000,0,"));
+    const changed = zipSync(files, { level: 0, mtime: new Date(2000, 0, 1, 12) });
+    await input.setInputFiles({ ...file, buffer: Buffer.from(changed) });
+    await status.filter({ hasText: "does not reproduce" }).waitFor();
+    for (const id of ["pair-zip", "pair-download", "stock-download"])
+      expect(await page.locator("#" + id).getAttribute("href")).toBeNull();
+    expect(await page.locator("#pair-result").textContent()).toBe("");
+    expect(await print(page)).not.toContain(hash);
   });
 }, 30000);
 
