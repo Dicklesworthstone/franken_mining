@@ -83,6 +83,237 @@ fn registry(source: &str, extra: &str) -> String {
     )
 }
 
+// Invented amounts and markup. The combined headings and split period arrangement follow
+// the public AngloGold operating-statistics layout; this fixture is not an issuer transcription.
+fn stacked_source() -> String {
+    let mut html = String::new();
+    for (metric, amounts) in [
+        ("production", [123, 100, 345, 300]),
+        ("sold", [121, 99, 340, 299]),
+    ] {
+        html.push_str(&format!(
+            "<table>\
+             <tr><td></td><td></td><td></td><td></td><td></td><td></td></tr>\
+             <tr><th rowspan=\"5\"><font>G</font><font>old {metric}</font><span> (000 </span><font>ounces</font><span>)</span></th><td></td><th>Quarter</th><th>Quarter</th><th>Nine months</th><th>Nine months</th></tr>\
+             <tr><td></td><th>ended</th><th>ended</th><th>ended</th><th>ended</th></tr>\
+             <tr><td></td><th>Sep</th><th>Sep</th><th>Sep</th><th>Sep</th></tr>\
+             <tr><td></td><th>2026</th><th>2025</th><th>2026</th><th>2025</th></tr>\
+             <tr><td></td><th>Unaudited</th><th>Unaudited</th><th>Unaudited</th><th>Unaudited</th></tr>\
+             <tr><td></td><td></td><td></td><td></td><td></td><td></td></tr>\
+             <tr><th>Group</th><td></td><td>1000</td><td>900</td><td>3000</td><td>2900</td></tr>\
+             <tr><th><font>Site A - Attributable 45%</font><sup>(1)</sup></th><td>Attributable (60%)</td><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>\
+             <tr><th>Site B - Attributable 45%</th><td></td><td>1</td><td>1</td><td>1</td><td>1</td></tr>\
+             </table>",
+            amounts[0], amounts[1], amounts[2], amounts[3]
+        ));
+    }
+    html
+}
+
+fn stacked_mappings() -> String {
+    let mut text = "schema = \"fmine.html-claims.v1\"\nissuer = \"html_example\"\n".to_string();
+    for (table, metric) in [(1, "production"), (2, "sold")] {
+        for (column, duration, year) in [
+            ("C", "Quarter", "2026"),
+            ("D", "Quarter", "2025"),
+            ("E", "Nine months", "2026"),
+            ("F", "Nine months", "2025"),
+        ] {
+            text.push_str(&format!(
+                "\n[[claim]]\nid = \"{metric}_{column}\"\nfile = \"filing.html\"\ntable = {table}\ncell = \"{column}9\"\n\
+                 subject_cell = \"A9\"\nsubject_label = \"Site A - Attributable 45%(1)\"\n\
+                 ownership_cell = \"A9\"\nownership_label = \"Site A - Attributable 45%(1)\"\n\
+                 metric_cell = \"A2\"\nmetric_label = \"Gold {metric} (000 ounces)\"\n\
+                 unit_cell = \"A2\"\nunit_label = \"Gold {metric} (000 ounces)\"\n\
+                 period_cell = \"{column}2\"\nperiod_label = \"{duration}\"\n\
+                 period_ending_cell = \"{column}3\"\nperiod_ending_label = \"ended\"\n\
+                 period_month_cell = \"{column}4\"\nperiod_month_label = \"Sep\"\n\
+                 period_year_cell = \"{column}5\"\nperiod_year_label = \"{year}\"\n"
+            ));
+        }
+    }
+    text
+}
+
+fn stacked_fixture(source: &str, mappings: &str) -> Fixture {
+    let fixture = Fixture::new();
+    fixture.write_source(source, "");
+    fs::write(
+        fixture.root.join("registries/sources/html_example.toml"),
+        registry(source, "")
+            .replace("2025Q2", "2026Q3")
+            .replace("2025-07-31", "2026-11-05")
+            .replace("2025-08-01", "2026-12-14"),
+    )
+    .unwrap();
+    fs::write(fixture.root.join("mappings.toml"), mappings).unwrap();
+    fixture
+}
+
+#[test]
+fn combined_headings_and_stacked_periods_retain_every_original_source() {
+    let source = stacked_source();
+    let fixture = stacked_fixture(&source, &stacked_mappings());
+    let report = fixture.run();
+    assert_eq!(report.claims.len(), 8);
+    assert_eq!(report.claims_digest, fixture.run().claims_digest);
+    for (metric, table, values) in [
+        ("production", 1, [123, 100, 345, 300]),
+        ("sold", 2, [121, 99, 340, 299]),
+    ] {
+        for ((column, period), amount) in [
+            ("C", "2026Q3"),
+            ("D", "2025Q3"),
+            ("E", "20269M"),
+            ("F", "20259M"),
+        ]
+        .into_iter()
+        .zip(values)
+        {
+            let claim = report
+                .claims
+                .iter()
+                .find(|claim| claim.definition_id == format!("{metric}_{column}"))
+                .unwrap();
+            assert_eq!(claim.cell.key.subject, "Site A");
+            assert_eq!(claim.cell.key.valid_period.code(), period);
+            assert_eq!(claim.cell.key.reporting_vintage.release, "2026Q3");
+            assert_eq!(claim.cell.key.unit, "koz");
+            assert_eq!(
+                claim.cell.key.line.label,
+                if metric == "production" {
+                    "html:gold_production_koz"
+                } else {
+                    "html:gold_sales_koz"
+                }
+            );
+            assert_eq!(claim.exact_number.as_ref().unwrap().value.mantissa, amount);
+            assert_eq!(
+                claim.cell.key.ownership_basis,
+                OwnershipBasis::Attributable {
+                    num: 9,
+                    den: 20,
+                    source: ShareSource::Printed
+                }
+            );
+            assert_eq!(
+                claim.value_source.anchor.locator,
+                format!("Table{table}!{column}9")
+            );
+            let (start, end) = claim.value_source.byte_range;
+            assert_eq!(&source[start..end], amount.to_string());
+            for (role, row) in [
+                ("period", 2),
+                ("period_ending", 3),
+                ("period_month", 4),
+                ("period_year", 5),
+            ] {
+                let interpretation = claim
+                    .interpretations
+                    .iter()
+                    .find(|item| item.role == role)
+                    .unwrap();
+                assert_eq!(
+                    interpretation.source.anchor.locator,
+                    format!("Table{table}!{column}{row}")
+                );
+                assert!(
+                    claim
+                        .cell
+                        .claim
+                        .anchors
+                        .contains(&interpretation.source.anchor)
+                );
+            }
+            for role in ["subject", "ownership"] {
+                let interpretation = claim
+                    .interpretations
+                    .iter()
+                    .find(|item| item.role == role)
+                    .unwrap();
+                assert_eq!(interpretation.source.text, "Site A - Attributable 45%(1)");
+                assert_eq!(
+                    interpretation.source.anchor.locator,
+                    format!("Table{table}!A9")
+                );
+            }
+            assert_eq!(
+                claim.value_source.anchor.artifact_sha256,
+                sha256(source.as_bytes()).0
+            );
+            claim.cell.claim.check_id().unwrap();
+        }
+    }
+}
+
+#[test]
+fn composite_labels_refuse_ambiguous_shares_periods_and_cross_column_or_row_mapping() {
+    let source = stacked_source();
+    let mappings = stacked_mappings();
+    let mut controls = vec![
+        (
+            source.clone(),
+            mappings.replacen("period_year_cell = \"C5\"", "period_year_cell = \"E5\"", 1),
+        ),
+        (
+            source.clone(),
+            mappings.replacen(
+                "period_month_cell = \"C4\"",
+                "period_month_cell = \"D4\"",
+                1,
+            ),
+        ),
+        (
+            source.clone(),
+            mappings.replacen("period_ending_label = \"ended\"\n", "", 1),
+        ),
+        (
+            source.clone(),
+            mappings.replacen("cell = \"C9\"", "cell = \"C8\"", 1),
+        ),
+        (
+            source.clone(),
+            mappings.replacen(
+                "ownership_cell = \"A9\"\nownership_label = \"Site A - Attributable 45%(1)\"",
+                "ownership_cell = \"B9\"\nownership_label = \"Attributable (60%)\"",
+                1,
+            ),
+        ),
+        (
+            source.clone(),
+            mappings.replacen(
+                "ownership_cell = \"A9\"\nownership_label = \"Site A - Attributable 45%(1)\"",
+                "ownership_cell = \"A10\"\nownership_label = \"Site B - Attributable 45%\"",
+                1,
+            ),
+        ),
+    ];
+    for (old, new) in [
+        ("Sep", "Oct"),
+        ("Nine months", "Six months"),
+        ("(1)", "(restated)"),
+        ("45%", "45% or 50%"),
+        ("ounces", "pounds"),
+    ] {
+        controls.push((source.replace(old, new), mappings.replace(old, new)));
+    }
+    for (index, (source, mappings)) in controls.into_iter().enumerate() {
+        let fixture = stacked_fixture(&source, &mappings);
+        let refusal = run(
+            &fixture.root,
+            "html_example",
+            std::path::Path::new("mappings.toml"),
+            None,
+        )
+        .unwrap_err();
+        assert_eq!(
+            refusal.code,
+            fmine_evidence::RefusalCode::SourceCellUnusable208,
+            "control {index}: {refusal:?}"
+        );
+    }
+}
+
 fn mapping_rows() -> String {
     let mut text = "schema = \"fmine.html-claims.v1\"\nissuer = \"html_example\"\n".to_string();
     for (row, metric, unit) in [

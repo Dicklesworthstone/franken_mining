@@ -8,6 +8,8 @@
 //! `as_of_decision` availability cut are refused (`FMINE-REF-108`), and outputs never classify
 //! mineral resources or reserves.
 
+pub(super) mod update;
+
 use std::path::{Path, PathBuf};
 
 use fmine_belief::projection::{

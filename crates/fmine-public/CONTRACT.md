@@ -200,6 +200,19 @@ The public lane of M0 (`fmine assure public`).
     and quarter-end date (for example, “Three months ended June 30”). Six months ended June 30,
     nine months ended September 30 and a full year ended December 31 retain their cumulative periods.
     Both headers must cover the amount's columns above its row. Both source anchors enter the Claim.
+    Stacked headings additionally supply `period_ending_cell`/`period_ending_label` and
+    `period_month_cell`/`period_month_label`, alongside the year pair. The duration, `ended`,
+    quarter-end month and year must occur in that order above the amount and cover its columns.
+    Quarter, six-month June, nine-month September and full-year December durations retain their
+    distinct calendar support. All four original labels remain cited; no period comes from position.
+    A combined `<registered site> - Attributable <percentage>%` row, optionally ending with one
+    numerical footnote marker, establishes the site and printed share only for amounts on that row.
+    A separately selected ownership label must agree. The complete label, including its marker,
+    remains in the Claim; no footnote definition or independent reader is inferred.
+    `Gold production (000 ounces)` and `Gold sold (000 ounces)` explicitly supply both metric and
+    native koz unit when mapped as both labels. Direct synthetic controls are
+    `combined_headings_and_stacked_periods_retain_every_original_source` and
+    `composite_labels_refuse_ambiguous_shares_periods_and_cross_column_or_row_mapping`.
     The optional `accounting_close_cell` explicitly cites the adjacent closing parenthesis when
     `cell` holds the opening parenthesis and digits. The joined token retains its printed precision
     and negative sign. Both origins enter the canonical Claim, and the receipt retains a separate

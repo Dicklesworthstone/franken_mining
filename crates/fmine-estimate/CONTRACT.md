@@ -10,12 +10,22 @@ Strata Layer-E estimation orchestration and certification crate (`fmine-estimate
 - **Allowed Module Families:** `["calibration", "certificate", "runner", "scheduler"]`
 
 ## 2. Inputs
+- `scheduler::incremental::BrickSnapshotInput` supplies one domain's fixed regeneration recipe,
+  explicit support/CRS/code revision, immutable data-vintage digest, complete before/after observation
+  inventories with stable sample IDs and logical source-page IDs, active brick coordinates, transform
+  training values/tails, summary metadata, and generation quotas. The owning adapter must admit the
+  observations at the declared availability and custody cut before calling this pure engine.
 - `SnapshotTriple` (`data_cut_digest_hex`, `code_rev`, `seed_root`), `BeliefSpecInput`, candidate `AssayCutCandidate`s (`INV-016`), `TonnageGradeInput`, and optional `ClassificationSupportInput`.
 - Panel-level synthetic-truth vs nominal 80% `[p10, p90]` metal intervals (`>= 50` panels), injected vs recovered F2 bias, and post-12-period residual resource bias (`GateStrataG3Input`).
 - Original and independently replayed `EstimationCertificate`s (`ReplayVerificationInput`).
 - Dependencies: `fmine-core`, `fmine-units`, `fmine-time`, `fmine-evidence`, `fmine-claim`, `fmine-numerics`, `fmine-calib`, `fmine-geostat`, `fmine-belief` (downward-only `E -> K3/K2/K0/S0`, zero I/O, zero bare `f64` parameters in `pub fn` per `L-6`).
 
 ## 3. Outputs
+- The incremental scheduler returns an immutable `BrickSnapshot` and, on update, the retained previous
+  anchor/vintage, new vintage, rebuilt/reused/removed bricks, canonical invalidation causes, dependent
+  sample/page IDs, and the complete final physical summaries and realization roots. Page IDs are logical
+  source dependencies, not measured I/O. Physical summaries and exact cutoff contributions are sealed with
+  the realization and dependency digests; changing only the vintage changes the snapshot anchor.
 - `EstimationRunReport`, `GateStrataG3Report` (with `GateStrataG3Verdict::{Passed, FallbackUncalibratedDeclaredOkOnly}`), `EstimationCertificate` (carrying canonical `FMNE`+`ECER` BLAKE3 digest), and `QpReplayVerificationReport`.
 - All outputs permanently carry `reserve_disclosure_claim = false`, `execution_authorized = false`, and `regulatory_compliance_claim = false` (`INV-002`).
 
@@ -27,6 +37,11 @@ Strata Layer-E estimation orchestration and certification crate (`fmine-estimate
   Changed contributions and retained ones enter the same canonical reduction. Uncertain
   dependencies, soft contacts and global parameter changes rebuild the domain. The adapter
   supplies the authorized cut, reads the pages and publishes only the completed result.
+- DESIGN (`bd-o7rb`, PO-STRATA-7): compare complete old/new inventories through the existing anisotropic
+  index with the exact regeneration tie order. New, removed, moved, corrected and domain-transferred samples
+  invalidate every affected brick. Nearest-data metadata also depends on observations outside the kriging
+  radius. Global recipe changes and uncertain dependencies force full regeneration. Reused summaries are
+  checked against their original immutable anchor; partial updates never mutate the old snapshot.
 - **INV-016 (`FMINE-REF-108`):** Any estimation run containing an assay with `availability_time > EvidenceCut.availability_cutoff_ns` is refused prior to projection.
 - **INV-012:** Estimation also requires each candidate's commit to be visible under its own cell's anchor and its physical support to overlap the cut. Tests `estimation_refuses_assays_committed_after_its_evidence_cut`, `estimation_refuses_assays_outside_its_physical_cut`, and `estimation_checks_each_cells_anchor_and_inclusive_availability_boundary` exercise the production runner. `estimation_certificate_binds_canonical_per_cell_anchor` covers the specification and certificate identities.
 - **GATE-STRATA-G3 (`PO-STRATA-6`, `BD-268`):** Requires `>= 50` panels, 80%-interval coverage in `[0.72, 0.88]`, F2 bias recovery error `<= 0.02`, and post-12-period resource bias `< 0.02`; failure explicitly downgrades `EvidenceClass` to `ModelledUncalibrated` and disables probabilistic management claims (`INV-006`).
@@ -40,6 +55,7 @@ Strata Layer-E estimation orchestration and certification crate (`fmine-estimate
 - `FMINE-REF-109` (`OutsidePhysicalDomain109`): empty snapshot triple, `< 50` panels in `GATE-STRATA-G3`, inverted interval `p10 > p90`, or non-finite inputs.
 - `FMINE-REF-202` (`NotObservable202`): assay authority cell absent from the evidence-cut anchor.
 - `FMINE-REF-502` (`StaleAnchor502`): assay commit beyond its cell's evidence-cut anchor, `GATE-STRATA-G5` replay digest mismatch, or stale belief cut.
+- `FMINE-REF-505` (`DigestMismatch505`): incremental cached summaries, contributions, realization digests, or dependencies fail their seal or retained snapshot anchor.
 
 ## 6. Determinism class
 `BitwisePortable` (plan §29.2): canonical `Encoder` + BLAKE3 framing over bit-exact upstream `fmine-belief` projections.
@@ -58,6 +74,11 @@ Strata Layer-E estimation orchestration and certification crate (`fmine-estimate
 - Exact `GATE-STRATA-G5` snapshot-triple replay digest identity and tamper refusal (`FMINE-REF-502`).
 
 ## 10. Known gaps
+- The incremental scheduler retains compact summaries in memory and rebuilds dependency queries over
+  supplied inventories. It does not provide a persisted cache format, out-of-core page ownership, a
+  100-million-block scale result, a 5% dirty-brick guarantee, or field calibration. The new schedule digest
+  binds physical summaries and exact contributions as well as realization hashes; it is distinct from the
+  existing tiled scheduler's `STSC` digest. Both paths must yield the same physical totals and roots.
 - Deterministic single-node memory-bounded out-of-core brick tiling (`scheduler::execute_tiled_brick_schedule`, `NB-21.1`) with `SparseBrickSummaryGrid` (`<= 64 B/block`) and §26.7 `Budget` metering (`OnExhaust::Cancel`) is implemented and tile-partition-invariant; end-to-end Strata verification across anisotropic ball-tree parity, Vecchia `N = 1,024` dense Cholesky audit, Hermite DGM/UC/LUC + E029, ILR/MAF/PPMT + `G-STRATA-11`, and live `fmine strata` CLI envelopes is covered by `NB-21.3` (`fmine-geostat::tests::strata_scalability_and_vecchia`, `fmine-verify::tests::strata_advanced_e2e`); distributed multi-node 64-core wall-clock benchmarking (`GATE-STRATA-G2`) belongs to target-hardware verification.
 
 ## 11. Public API
@@ -65,6 +86,8 @@ Strata Layer-E estimation orchestration and certification crate (`fmine-estimate
   `affected()` and `touched_pages()` name regenerated bricks and their logical pages.
   The report covers the whole domain. Resident voxels and metered regeneration costs cover
   the work performed in this call.
+- `scheduler::incremental::{BrickConditioningRecord, BrickSnapshotInput, BrickSnapshotReport,
+  BrickSnapshot, BrickInvalidation, BrickUpdateReport, build_brick_snapshot, update_brick_snapshot}`
 - `calibration::{PanelIntervalCheck, GateStrataG3Input, GateStrataG3Verdict, GateStrataG3Report, evaluate_gate_strata_g3}`
 - `certificate::{SnapshotTriple, EstimationCertificate, ReplayVerificationInput, QpReplayVerificationReport, verify_qp_replay}`
 - `runner::{EstimationRunInput, EstimationRunReport, execute_estimation_run}`

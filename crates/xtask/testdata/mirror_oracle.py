@@ -7,6 +7,7 @@ arithmetic, never from regenerating expected results with the Rust candidate.
 import argparse
 from dataclasses import dataclass, replace
 import hashlib
+import html
 import json
 from pathlib import Path
 import subprocess
@@ -324,6 +325,105 @@ class Fixture:
         result = self.run(arguments + ["--format", "markdown"])
         assert result.returncode == 0, (result.stdout, result.stderr)
         return result.stdout
+
+
+class HtmlFixture(Fixture):
+    """Invented, local HTML filings; real issuer keys exercise dated pair checks only."""
+
+    def __init__(self, binary, tag, mixed=False):
+        self.binary = binary
+        self.root = Path(tempfile.mkdtemp(prefix=f"fmine-mirror-html-{tag}-"))
+        self.asset, self.subject = "kibali", "Kibali"
+        self.period, self.metric, self.unit = "2025FY", "Gold production", "koz"
+        self.documents = []
+        self.mixed = mixed
+        for issuer, file, rows in (
+            ("barrick", "Left.htm", [("100%", "1000"), ("attributable (45%)", "450")]),
+            ("anglogold_ashanti", "Right.htm", [("attributable (45%)", "450")]),
+        ):
+            self.documents.append({"issuer": issuer, "file": file, "rows": rows,
+                                   "published_at": "2026-01-15",
+                                   "published_at_basis": "FACT: invented fixture publication date",
+                                   "write_bytes": True})
+        if mixed:
+            self.documents[0]["file"] = "Left.pdf"
+        for directory in ("registries/sources", "registries/transcriptions", "mappings",
+                          "corpus/barrick", "corpus/anglogold_ashanti"):
+            (self.root / directory).mkdir(parents=True)
+
+    def definition(self, document):
+        return self.root / "mappings" / f"{document['issuer']}.toml"
+
+    def source_path(self, document):
+        return self.root / "corpus" / document["issuer"] / document["file"]
+
+    def write(self):
+        for index, document in enumerate(self.documents):
+            issuer, file = document["issuer"], document["file"]
+            source = toml_fields({"schema": "fmine.sources.v1", "issuer": issuer,
+                                  "corpus_dir": f"corpus/{issuer}",
+                                  "retrieved_utc": "2026-02-01T00:00:00Z",
+                                  "url_prefix": f"https://example.invalid/{issuer}/"})
+            source += "\n[[subject]]\n" + toml_fields({"name": self.subject})
+            if self.mixed and index == 0:
+                pdf = Document(issuer, file, "450", "45", True)
+                pdf.published_at = document["published_at"]
+                pdf.publication_basis = document["published_at_basis"]
+                raw = pdf.bytes
+            else:
+                mappings = toml_fields({"schema": "fmine.html-claims.v1", "issuer": issuer})
+                rows = ["<tr><th>Subject</th><th>Period</th><th>Metric</th><th>Unit</th>"
+                        "<th>Basis</th><th>Amount</th></tr>"]
+                for row, (basis, value) in enumerate(document["rows"], 2):
+                    labels = (self.subject, self.period, self.metric, self.unit, basis)
+                    rows.append("<tr>" + "".join(f"<td>{html.escape(text)}</td>"
+                                                 for text in (*labels, value)) + "</tr>")
+                    fields = {"id": f"quantity-{row}", "file": file, "table": 1,
+                              "cell": f"F{row}"}
+                    for column, role, label in zip("ABCDE", ("subject", "period", "metric",
+                                                             "unit", "ownership"), labels):
+                        fields[f"{role}_cell"] = f"{column}{row}"
+                        fields[f"{role}_label"] = label
+                    mappings += "\n[[claim]]\n" + toml_fields(fields)
+                raw = ("<html><body><p>Invented test quantities; no issuer assertion.</p><table>"
+                       + "".join(rows) + "</table></body></html>").encode("utf-8")
+                self.definition(document).write_text(mappings, encoding="utf-8")
+            document["bytes"] = raw
+            digest = hashlib.sha256(raw).hexdigest()
+            fields = {"file": file, "url": f"https://example.invalid/{issuer}/{file}",
+                      "url_basis": "fetched and verified 2026-02-01",
+                      "published_at": document["published_at"],
+                      "published_at_basis": document["published_at_basis"],
+                      "bytes": len(raw), "sha256": digest}
+            if self.mixed and index == 0:
+                source += "\n[[document]]\n" + toml_fields({**fields, "kind": "partner_filing", "pages": 2})
+                readings = toml_fields({"schema": "fmine.transcriptions.v1", "issuer": issuer})
+                for reading in pdf.readings:
+                    context = reading.basis.replace("perimeter=group", f"perimeter={self.asset}")
+                    context = context.replace("members=mine-a+mine-b", "members=kibali")
+                    readings += "\n[[entry]]\n" + toml_fields({
+                        "doc": file, "doc_sha256": digest, "page": 1,
+                        "table": "Invented reported quantities", "row": reading.row, "col": "2025",
+                        "token": reading.token,
+                        "quantity": reading.quantity.replace("example_jv", self.asset.replace("-", "_")),
+                        "unit": reading.unit, "basis": context, "period": reading.period,
+                        "reader": reading.reader,
+                    })
+                (self.root / "registries/transcriptions" / f"{issuer}.toml").write_text(readings, encoding="utf-8")
+            else:
+                source += "\n[[html]]\n" + toml_fields({**fields, "release": "2025Q4"})
+            (self.root / "registries/sources" / f"{issuer}.toml").write_text(source, encoding="utf-8")
+            if document["write_bytes"]:
+                self.source_path(document).write_bytes(raw)
+
+    def arguments(self):
+        arguments = ["mirror", "--asset", self.asset, "--period", "2025",
+                     "--as-of", "2026-02-01"]
+        for index, (side, document) in enumerate(zip(("left", "right"), self.documents)):
+            arguments += [f"--{side}-issuer", document["issuer"], f"--{side}-document", document["file"]]
+            if not (self.mixed and index == 0):
+                arguments += [f"--{side}-html-definitions", str(self.definition(document))]
+        return arguments
 
 
 class MirrorIntegration(unittest.TestCase):
@@ -825,6 +925,234 @@ class MirrorIntegration(unittest.TestCase):
             self.assertEqual((fixture.root / "corpus" / issuer / document.file).read_bytes(), document.bytes)
 
 
+class MirrorHtmlIntegration(unittest.TestCase):
+    binary = None
+
+    def fixture(self, tag, mixed=False):
+        return HtmlFixture(self.binary, tag, mixed)
+
+    def test_html_preserves_original_claims_labels_byte_ranges_and_real_anchors(self):
+        fixture = self.fixture("source-chain")
+        fixture.write()
+        report = successful(fixture.invoke())
+        payload = report["payload"]
+        self.assertEqual(payload["verdict"]["status"], "consistent")
+        self.assertTrue(payload["verdict"]["independently_checked"])
+        self.assertFalse(payload["gate_eligible"])
+        self.assertEqual(bounds(payload["common"]["interval_koz"]),
+                         (Fraction(1999, 2), Fraction(2001, 2)))
+        self.assertEqual(len(payload["inputs"]), 3)
+        self.assertEqual({cell["scope"] for cell in payload["proof"]["cells"]}, {"Visible"})
+        for source in payload["sources"]:
+            document = next(d for d in fixture.documents if d["issuer"] == source["issuer"])
+            self.assertEqual(source["document"]["kind"], "html")
+            self.assertNotIn("pages", source["document"])
+            self.assertEqual(source["readings"], [])
+            self.assertEqual(rat(source["ownership_claim"]["fraction"]), Fraction(9, 20))
+            evidence = source["html_evidence"]
+            self.assertEqual(evidence["independent_reader_review"], "not_recorded")
+            self.assertEqual(evidence["perimeter_policy"], "registered_single_site_for_requested_period")
+            self.assertEqual(evidence["perimeter"]["operations"], ["kibali"])
+            self.assertEqual(evidence["perimeter"]["valid_from"], "2025-01-01")
+            self.assertEqual(evidence["perimeter"]["valid_through"], "2025-12-31")
+            self.assertEqual(len(evidence["pair_registry_sha256"]), 64)
+            original = evidence["source_claims"]
+            self.assertEqual(original["definitions"]["sha256"],
+                             hashlib.sha256(fixture.definition(document).read_bytes()).hexdigest())
+            for claim in original["claims"]:
+                projected = next(c for c in payload["inputs"]
+                                 if c["reporter"] == document["issuer"]
+                                 and c["source"]["locator"] == claim["value_source"]["anchor"]["locator"])
+                self.assertIn(claim["claim"]["claim_id"], projected["parents"])
+                self.assertEqual(projected["evidence"], claim["claim"]["evidence"])
+                self.assertEqual(projected["evidence"], "Assertion { source: Issuer }")
+                self.assertTrue(all(":p" not in anchor["locator"] for anchor in projected["anchors"]))
+                for anchor in claim["claim"]["anchors"]:
+                    self.assertIn({"artifact": anchor["artifact_path"], "sha256": anchor["sha256"],
+                                   "locator": anchor["locator"]}, projected["anchors"])
+                value = claim["value_source"]
+                span = value["byte_range"]
+                self.assertEqual(document["bytes"][span["start"]:span["end_exclusive"]].decode(),
+                                 value["text"])
+                self.assertEqual(value["anchor"]["sha256"], hashlib.sha256(document["bytes"]).hexdigest())
+                self.assertIn("Table1!F", value["anchor"]["locator"])
+                self.assertEqual({meaning["role"] for meaning in claim["interpretations"]},
+                                 {"subject", "period", "metric", "unit", "ownership", "scope"})
+        no_authority(report)
+        markdown = fixture.markdown()
+        self.assertIn("Right.htm:Table1!F2", markdown)
+        self.assertIn("HTML extraction, independent review not recorded", markdown)
+        same(report, successful(fixture.invoke()))
+        swapped = fixture.arguments()
+        left, right = fixture.documents
+        for flag, value in (("--left-issuer", right["issuer"]), ("--left-document", right["file"]),
+                            ("--right-issuer", left["issuer"]), ("--right-document", left["file"]),
+                            ("--left-html-definitions", str(fixture.definition(right))),
+                            ("--right-html-definitions", str(fixture.definition(left)))):
+            replace_argument(swapped, flag, value)
+        same(report, successful(fixture.invoke(swapped)))
+        self.assertEqual(markdown, fixture.markdown(swapped))
+
+    def test_mixed_pdf_and_html_keep_their_actual_source_and_review_kinds(self):
+        fixture = self.fixture("mixed", mixed=True)
+        fixture.write()
+        report = successful(fixture.invoke())
+        payload = report["payload"]
+        self.assertEqual(payload["verdict"]["status"], "consistent")
+        self.assertEqual(bounds(payload["common"]["interval_koz"]),
+                         (Fraction(1999, 2), Fraction(2001, 2)))
+        self.assertEqual({cell["scope"] for cell in payload["proof"]["cells"]}, {"Pdf", "Visible"})
+        pdf = next(source for source in payload["sources"] if source["issuer"] == "barrick")
+        html_source = next(source for source in payload["sources"] if source["issuer"] == "anglogold_ashanti")
+        self.assertNotIn("html_evidence", pdf)
+        self.assertTrue(all(row["readers"] == ["reader_a", "reader_b"] for row in pdf["readings"]))
+        self.assertEqual(html_source["readings"], [])
+        self.assertEqual(html_source["html_evidence"]["independent_reader_review"], "not_recorded")
+        self.assertIn("Left.pdf", fixture.markdown())
+        self.assertIn("Right.htm:Table1!F2", fixture.markdown())
+        no_authority(report)
+
+    def test_html_pueblo_viejo_uses_its_own_dated_shares(self):
+        fixture = self.fixture("pueblo-viejo")
+        fixture.asset, fixture.subject = "pueblo-viejo", "Pueblo Viejo"
+        fixture.documents[0]["rows"] = [("100%", "1000"), ("attributable (60%)", "600")]
+        fixture.documents[1]["issuer"] = "newmont"
+        fixture.documents[1]["rows"] = [("attributable (40%)", "400")]
+        fixture.source_path(fixture.documents[1]).parent.mkdir(parents=True)
+        fixture.write()
+        report = successful(fixture.invoke())
+        payload = report["payload"]
+        self.assertEqual(bounds(payload["common"]["interval_koz"]),
+                         (Fraction(1999, 2), Fraction(2001, 2)))
+        self.assertEqual({source["issuer"]: rat(source["ownership_claim"]["fraction"])
+                          for source in payload["sources"]},
+                         {"barrick": Fraction(3, 5), "newmont": Fraction(2, 5)})
+        self.assertTrue(all(source["html_evidence"]["perimeter"]["operations"] == ["pueblo-viejo"]
+                            for source in payload["sources"]))
+        no_authority(report)
+
+    def test_html_native_gold_and_copper_quantities_share_exact_mirror_solver(self):
+        for metric, unit, selector, amount in (
+            ("Gold sold", "koz", "sold", "interval_koz"),
+            ("Copper production", "kt", "copper-production", "interval_kt"),
+            ("Copper sold", "kt", "copper-sold", "interval_kt"),
+        ):
+            with self.subTest(metric=metric):
+                fixture = self.fixture(selector)
+                fixture.metric, fixture.unit = metric, unit
+                fixture.write()
+                report = successful(fixture.invoke(fixture.arguments() + ["--metric", selector]))
+                self.assertEqual(bounds(report["payload"]["common"][amount]),
+                                 (Fraction(1999, 2), Fraction(2001, 2)))
+                no_authority(report)
+
+    def test_html_large_exact_decimals_retain_the_printed_rounding_step(self):
+        fixture = self.fixture("beyond-float")
+        fixture.documents[0]["rows"] = [("100%", "9007199254740993"),
+                                         ("attributable (45%)", "4053239664633446.85")]
+        fixture.documents[1]["rows"] = [("attributable (45%)", "4053239664633446.85")]
+        fixture.write()
+        report = successful(fixture.invoke())
+        center = Fraction(9007199254740993)
+        self.assertEqual(bounds(report["payload"]["common"]["interval_koz"]),
+                         (center - Fraction(1, 90), center + Fraction(1, 90)))
+        self.assertEqual(sorted(rat(cell["step"]) for cell in report["payload"]["proof"]["cells"]),
+                         [Fraction(1, 100), Fraction(1, 100), Fraction(1)])
+
+    def test_html_conflicts_are_certified_without_fabricated_reader_agreement(self):
+        fixture = self.fixture("conflict")
+        fixture.documents[1]["rows"] = [("attributable (45%)", "460")]
+        fixture.write()
+        report = successful(fixture.invoke())
+        payload = report["payload"]
+        self.assertEqual(payload["verdict"]["status"], "conflict")
+        self.assertTrue(payload["verdict"]["independently_checked"])
+        self.assertEqual(payload["verdict"]["blame"]["status"], "checked")
+        self.assertIsNone(payload["common"])
+        self.assertTrue(payload["verdict"]["minimal_source_sets"])
+        intervals = [bounds(value["interval_koz"]) for value in payload["normalized"]]
+        for source_set in payload["verdict"]["minimal_source_sets"]:
+            self.assertEqual(len(source_set), 2)
+            self.assertGreater(max(intervals[index][0] for index in source_set),
+                               min(intervals[index][1] for index in source_set))
+        self.assertTrue(all(source["readings"] == [] for source in payload["sources"]))
+        no_authority(report)
+
+    def test_html_refuses_unsupported_or_mismatched_source_semantics(self):
+        for scenario, code in (("share", "104"), ("ownership", "208"), ("nil", "208"),
+                               ("negative", "208"), ("percent", "208"), ("period", "102"),
+                               ("metric", "102"), ("duplicate-basis", "202"),
+                               ("too-many", "102"), ("publication-inferred", "104"),
+                               ("publication-early", "102"), ("publication-future", "108")):
+            with self.subTest(scenario=scenario):
+                fixture = self.fixture(scenario)
+                right = fixture.documents[1]
+                if scenario == "share":
+                    right["rows"] = [("attributable (50%)", "500")]
+                elif scenario == "ownership":
+                    right["rows"] = [("attributable", "450")]
+                elif scenario in ("nil", "negative", "percent"):
+                    right["rows"] = [("attributable (45%)", {"nil": "—", "negative": "-1", "percent": "45%"}[scenario])]
+                elif scenario == "period":
+                    fixture.period = "2024FY"
+                elif scenario == "metric":
+                    fixture.metric = "Gold sold"
+                elif scenario == "duplicate-basis":
+                    right["rows"] = [("attributable (45%)", "450"), ("attributable (50%)", "500")]
+                elif scenario == "too-many":
+                    right["rows"] = [("100%", "1000"), ("attributable (45%)", "450"),
+                                     ("attributable (50%)", "500")]
+                elif scenario == "publication-inferred":
+                    right["published_at_basis"] = "INFERENCE: invented date estimate"
+                elif scenario == "publication-early":
+                    right["published_at"] = "2025-12-01"
+                elif scenario == "publication-future":
+                    right["published_at"] = "2026-03-01"
+                    right["write_bytes"] = False
+                fixture.write()
+                refused(fixture.invoke(), f"FMINE-REF-{code}")
+
+    def test_html_authenticates_selected_bytes_and_all_mapped_labels(self):
+        for scenario in ("source-changed", "ownership-label-changed", "definitions-other-issuer"):
+            with self.subTest(scenario=scenario):
+                fixture = self.fixture(scenario)
+                fixture.write()
+                right = fixture.documents[1]
+                arguments = fixture.arguments()
+                if scenario == "source-changed":
+                    with fixture.source_path(right).open("ab") as stream:
+                        stream.write(b"<!-- altered after registration -->")
+                elif scenario == "ownership-label-changed":
+                    mapping = fixture.definition(right)
+                    text = mapping.read_text(encoding="utf-8")
+                    mapping.write_text(text.replace('ownership_label = "attributable (45%)"',
+                                                    'ownership_label = "attributable (50%)"'), encoding="utf-8")
+                else:
+                    replace_argument(arguments, "--right-html-definitions", str(fixture.definition(fixture.documents[0])))
+                refused(fixture.invoke(arguments), "FMINE-REF-505" if scenario == "source-changed" else "FMINE-REF-208")
+
+    def test_html_requires_registered_single_site_perimeter_and_explicit_source_mode(self):
+        fixture = self.fixture("admission")
+        fixture.write()
+        for asset in ("example-jv", "ngm", "pueblo-viejo"):
+            arguments = fixture.arguments()
+            replace_argument(arguments, "--asset", asset)
+            refused(fixture.invoke(arguments), "FMINE-REF-104")
+        arguments = fixture.arguments()
+        replace_argument(arguments, "--asset", "ngm")
+        replace_argument(arguments, "--right-issuer", "newmont")
+        refused(fixture.invoke(arguments), "FMINE-REF-104")
+        for metric in ("capex", "aisc"):
+            refused(fixture.invoke(fixture.arguments() + ["--metric", metric]), "FMINE-REF-104")
+        arguments = fixture.arguments()
+        flag_index = arguments.index("--right-html-definitions")
+        del arguments[flag_index:flag_index + 2]
+        refused(fixture.invoke(arguments), "FMINE-REF-201")
+        arguments = fixture.arguments()
+        replace_argument(arguments, "--right-document", "Unregistered.htm")
+        refused(fixture.invoke(arguments), "FMINE-REF-201")
+
+
 if __name__ == "__main__":
     if not __debug__:
         raise RuntimeError("Mirror oracle requires enabled assertions; do not run with -O")
@@ -834,4 +1162,5 @@ if __name__ == "__main__":
         parser = argparse.ArgumentParser(description=__doc__)
         parser.add_argument("--binary", type=Path, required=True)
         MirrorIntegration.binary = parser.parse_args().binary.resolve(strict=True)
+        MirrorHtmlIntegration.binary = MirrorIntegration.binary
         unittest.main(argv=[sys.argv[0]], verbosity=2)

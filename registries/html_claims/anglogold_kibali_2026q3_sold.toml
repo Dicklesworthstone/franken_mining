@@ -1,0 +1,27 @@
+# JV-sensitive public filing; no affiliation with either issuer implied.
+# DESIGN (bd-xzvb.1). Source-label mapping only: no amount or independent reading.
+# The capture's exact bytes are pinned in registries/sources/anglogold_ashanti.toml.
+schema = "fmine.html-claims.v1"
+issuer = "anglogold_ashanti"
+
+[[claim]]
+id = "kibali_gold_sold_2026q3"
+file = "agaq3sep2026operatingstati-20261214.htm"
+table = 8
+cell = "C9"
+subject_cell = "A9"
+subject_label = "Kibali - Attributable 45%(1)"
+ownership_cell = "A9"
+ownership_label = "Kibali - Attributable 45%(1)"
+metric_cell = "A2"
+metric_label = "Gold sold (000 ounces)"
+unit_cell = "A2"
+unit_label = "Gold sold (000 ounces)"
+period_cell = "C2"
+period_label = "Quarter"
+period_ending_cell = "C3"
+period_ending_label = "ended"
+period_month_cell = "C4"
+period_month_label = "Sep"
+period_year_cell = "C5"
+period_year_label = "2026"

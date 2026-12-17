@@ -16,6 +16,25 @@ The `fmine` CLI binary and command-execution library (`WP-06`, `BD-111`–`BD-11
 - **Layer:** U
 - **Subsystem:** Adit
 
+- DESIGN (bd-o7rb, plan §13.7, PO-STRATA-7). Run
+  `strata update --before <worksheet.toml> --after <worksheet.toml> [--verify-full]`
+  on complete, explicitly declared active sample inventories in one hard domain. The
+  `fmine.strata-bricks.v1` examples in `tests/strata/update_before.toml` and
+  `update_after.toml` specify metre coordinates, physical g/t grades, the fixed normal-score
+  transform, covariance/search/grid recipe, realization count, source pages and data cutoff.
+  Assays unavailable or unrecorded at their worksheet's cutoff refuse. Unknown fields and
+  tables refuse. The after cutoff cannot precede the before cutoff.
+  - The adapter binds the exact SHA-256 of both worksheets, constructs an immutable before
+    snapshot, and invokes the incremental engine. The report retains old/new anchors, affected
+    sample/page IDs and causes, removed coordinates, rebuilt/reused counts and physical
+    cutoff summaries. Declared code/specification identities are inputs, not authentication
+    of a compiler or a geological interpretation.
+  - `--verify-full` independently invokes fresh generation on the after inventory and refuses
+    any mismatch in the complete snapshot report. Results remain ModelledUncalibrated.
+  - This bounded read-only command reconstructs its baseline in memory. It does not persist a
+    brick cache or establish the 100-million-block, out-of-core or performance gates.
+    Page IDs name declared source dependencies; they are not measured disk reads.
+
 - DESIGN (BD-345). Registered HTML disclosure lint uses the printed attributable company perimeter for
   Total Gold AISC and sales and supported Total Copper AISC, C1 and production equalities. It retains
   source Claim IDs and ownership-label anchors without inventing a scalar ownership fraction. Company
@@ -3539,3 +3558,107 @@ registered thresholds, condition results and included/excluded treatment. The co
 bind the worksheet and registry hashes and retain all four authority flags as false. Missing facts,
 unsupported rules and overlapping direct/driver/project items refuse. These are conditional declared
 classifications, not authenticated accounting decisions or completed WGC reproduction gates.
+
+### Observed schedule compliance and carried stripping debt (bd-uxg1)
+
+DESIGN (plan §15.8): `plan compliance --input <worksheet.json>` reads a bounded 4 MiB,
+SHA-256-bound `fmine.schedule-compliance.v1` declaration and delegates accounting to
+`fmine_plan::stochastic::compliance::evaluate_compliance`. All masses are dry metric tonnes,
+contained metal is grams of one declared element, and ownership is 100% project. Every block
+is a remaining period-start inventory assigned once to current obligations, opening backlog
+or unscheduled inventory. Partial movements preserve exact decimal mass conservation.
+The input's original decimal must survive the quantity interface unchanged, including equivalent
+scientific notation. Mass, metal and debt outputs must likewise retain their exact decimal value;
+otherwise the result refuses with `FMINE-REF-207`. Dimensionless ratios remain approximations.
+
+The approved schedule and its availability must precede the decision cut at or before the
+physical period. The separate review cut covers the complete half-open period and every
+supplied movement's availability. These checks establish temporal admissibility, not approval
+authentication or completeness of the supplied movements. `face_available` is a fixed
+whole-period declaration; extraction from an unavailable face is a reported finding.
+
+JSON separates spatial, total-volume, contained-metal and sequence ratios. It retains
+current/backlog/unscheduled extraction, opening/cleared/new/closing debt and
+closing stripping debt, per-block balances, unfinished predecessors and source anchors.
+Markdown summarizes quantities, ratios, finding counts and source/result digests.
+Equal-time movements cannot establish predecessor completion order. Unknown or duplicate
+records, cycles, impossible inventory, unsupported bases and arithmetic overflow refuse.
+Zero planned metal or zero supplied extraction leaves the relevant ratio undefined (`null`).
+Canonical declarations and exact results bind the digest; the command does not mutate inputs.
+
+The report remains Assumed, uncalibrated and without an estimated uncertainty interval.
+Source hashes do not authenticate mine observations, approval or completeness. Actual metal
+may differ from planned metal; observed aggregates do not establish a surveyed residual metal
+inventory. No hierarchical compliance probability, future forecast, calibrated planning-value
+claim or physical/disclosure authority is inferred. The invented worksheet in
+`tests/planning/schedule_compliance.json` exposes volume substitution, sequence failure,
+unavailable faces and carried stripping debt through the public CLI router.
+
+### Registered HTML mirror inputs (BD-346.S1 / bd-xzvb.1)
+
+`mirror` accepts optional `--left-html-definitions <mapping.toml>` and
+`--right-html-definitions <mapping.toml>` alongside the existing explicit issuer and document
+selectors. Each supplied mapping uses `fmine.html-claims.v1` and the authenticated HTML Claims
+loader. It must select only the requested registered file, site, period and native metric, with
+at most one 100% assertion and one attributable assertion. Gold production/sold use koz; copper
+production/sold use kt. Full HTML and mixed HTML/document comparisons use the same exact mirror
+solver. PDF inputs retain the existing independent transcription agreement requirements.
+
+Admission is limited to registered single-site Kibali or Pueblo Viejo perimeters for the requested
+period. Every ownership basis must be printed in the mapped source labels. An attributable share
+must equal that reporter's exact dated pair-registry share; no complementary interest is inferred.
+Publication dates need a `FACT: ` citation, must be no earlier than the reporting period's end, and cannot exceed the
+explicit as-of cut. The future-document guard executes before opening its source bytes. Group
+membership, unregistered assets, capital/cost definitions, ambiguous bases, missing/flagged values,
+mismatched labels, unsupported units and changed source bytes refuse rather than borrowing other
+evidence. HTML remains bounded to 32 MiB with the existing table, cell and grid limits.
+
+The output retains the original HTML Claims, exact decimals, source and interpretation labels,
+byte ranges, real `TableN!A1` anchors, mapping and registry digests, and derived mirror parent IDs.
+The HTML source block has `readings: []` and `html_evidence.independent_reader_review: "not_recorded"`;
+it does not synthesize PDF pages or transcription readers. The dated single-site perimeter policy,
+pair-registry digest and perimeter evidence are explicit in `html_evidence`. Markdown identifies
+HTML extraction and its unrecorded independent review. Mathematical witness/certificate checking
+continues to be separate from source review. These results remain conditional public assertion
+comparisons with `gate_eligible: false` and no authorization, ledger anchor or issuance certificate.
+
+Validation uses invented local HTML and document fixtures in `xtask/testdata/mirror_oracle.py`.
+The controls cover both source formats together, original provenance, values beyond floating-point
+integer precision, native gold/copper units, conflicts, reporter-order determinism, explicit shares,
+source corruption, label mismatches, publication cuts and admission refusals. They do not establish
+historical partner figures or independent readings of the registered live filings.
+
+### Conditional paired schedule execution (bd-uxg1)
+
+DESIGN (plan §15.8): `plan execution --input <worksheet.json>` reads a bounded 4 MiB
+`fmine.schedule-execution.v1` worksheet and evaluates every declared plan under every named
+execution scenario through `fmine_plan::stochastic::execution::evaluate_execution`. One plan
+is the paired baseline. Inputs explicitly use dry metric tonnes, contained grams, 100% project
+ownership, USD and `period_block_net_contribution`; block values are homogeneous remaining
+inventory contributions, including negative waste costs. No conversion, fixed-cost model,
+discounting or accounting certification is implied.
+Each plan must contain a current obligation as well as any carried backlog; an all-backlog
+plan has no current-period compliance denominator and is refused.
+
+The source-bound input names remaining blocks, opening backlog, ordered target blocks,
+predecessors, face availability, crew roles, and ordered adjacent alternatives. A scenario names
+unavailable faces and roles and a share in [0,1] limiting each original block's attainable mass.
+Every case starts from the same physical inventory. Substitutes use their own finite mass,
+contained metal and value, and do not clear the missed target's sequence debt. Preconditions
+must finish before a block can be extracted. Source labels declare adjacency; the kernel does
+not infer geometry, geotechnical approval or crew competence.
+
+Plan approval, plan availability and scenario availability must be no later than the decision
+cut, which precedes the physical period. Generated movement instants encode ordering only;
+all movement and review timestamps in the nested compliance result are hypothetical. The
+command preserves the original worksheet, plan/scenario source anchors, exact monetary
+deltas, per-block balances, metal, opening/new/closing debt, stripping debt, blockages and
+digests. Values that cannot retain exact decimal arithmetic in the quantity interface refuse.
+
+`brittle` is a strict paired reversal: a candidate beats the baseline in nominal contribution
+and loses to that same baseline under the same declared scenario. Named scenarios have no
+fitted probabilities or weights. No mean winner, expected NPV, VSS, calibrated interval or
+registered forecast is reported. Outputs remain Assumed and uncalibrated; all four authority
+flags are false. The synthetic fixture `tests/planning/schedule_execution.json` and public
+router tests retain a nominal USD 200 advantage reversing to minus USD 600 while 100 dry
+tonnes of deferred target inventory remain debt.

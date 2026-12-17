@@ -60,7 +60,9 @@ pub struct HtmlTable {
 }
 
 /// Resource limits cover the entire document, including empty expanded-grid slots.
-pub const HTML_MAX_BYTES: usize = 8 * 1024 * 1024;
+// DESIGN (BD-346.S1): registered partner annual filings reach 26 MB. Keep a hard byte bound
+// independently of the unchanged table, cell and expanded-grid budgets below.
+pub const HTML_MAX_BYTES: usize = 32 * 1024 * 1024;
 pub const HTML_MAX_CELLS: usize = 100_000;
 pub const HTML_MAX_SLOTS: usize = 1_000_000;
 const HTML_MAX_TABLES: usize = 1024;
@@ -79,7 +81,8 @@ fn html_refusal(reason: impl Into<String>) -> fmine_evidence::Refusal {
 
 /// One source cell, not one expanded slot. Coordinates and spans are one-based and positive.
 /// Raw HTML and its byte range preserve the original spelling. Text decodes entities once and
-/// separates distinct text runs; annotations and split runs never become numeric assertions.
+/// preserves inline words and separates block text; annotations and split runs never become
+/// numeric assertions even when their concatenated text resembles a number.
 #[derive(Debug, Clone, PartialEq)]
 pub struct HtmlSourceCell {
     row: usize,
@@ -323,17 +326,23 @@ struct HtmlOpenCell {
 impl HtmlOpenCell {
     fn text(&mut self, raw: &str) -> HtmlResult<()> {
         let text = html_entities(raw)?;
-        let separator = usize::from(self.runs > 0 && !text.trim().is_empty());
-        if self.text.len() + text.len() + separator > HTML_MAX_CELL_BYTES {
+        if self.text.len() + text.len() > HTML_MAX_CELL_BYTES {
             return Err(html_refusal("decoded cell exceeds the byte limit"));
         }
         if !text.trim().is_empty() {
-            if separator != 0 {
-                self.text.push(' ');
-            }
             self.runs += 1;
         }
         self.text.push_str(&text);
+        Ok(())
+    }
+
+    fn text_boundary(&mut self) -> HtmlResult<()> {
+        if self.text.chars().last().is_some_and(|c| !c.is_whitespace()) {
+            if self.text.len() >= HTML_MAX_CELL_BYTES {
+                return Err(html_refusal("decoded cell exceeds the byte limit"));
+            }
+            self.text.push(' ');
+        }
         Ok(())
     }
 }
@@ -899,6 +908,11 @@ fn html_tables(html: &str, xhtml: bool) -> HtmlResult<Vec<HtmlSourceTable>> {
                 }
             }
             _ => {
+                if let Some(cell) = table.cell.as_mut()
+                    && matches!(tag.name.as_str(), "p" | "div" | "br")
+                {
+                    cell.text_boundary()?;
+                }
                 if let Some(cell) = table.cell.as_mut()
                     && !matches!(
                         tag.name.as_str(),
@@ -1694,6 +1708,40 @@ mod tests {
     }
 
     #[test]
+    fn html_inline_label_runs_preserve_words_without_admitting_split_numbers() {
+        // Invented markup with the inline word splitting used by filed operating statistics.
+        // Text joins reflect inline markup; numeric admission still requires one text run.
+        let html = "<table><tr>\
+            <th><font>G</font><font>old production</font><font> (000 </font><span>ounces</span><font>)</font></th>\
+            <th><div>Quarter</div><div>ended<br>Sep</div><p>2026</p></th>\
+            <td><span>9</span><span>1</span></td><td><font>91</font></td>\
+            <td><p>9</p><p>1</p></td></tr></table>";
+        let document = HtmlDocument::from_bytes("inline.html", html.as_bytes()).expect("table");
+        let table = &document.tables()[0];
+        assert_eq!(
+            table.cell(1, 1).expect("label").text(),
+            "Gold production (000 ounces)"
+        );
+        assert_eq!(
+            table.cell(1, 2).expect("period").text(),
+            "Quarter ended Sep 2026"
+        );
+        for (column, text) in [(3, "91"), (5, "9 1")] {
+            let cell = table.cell(1, column).expect("split number");
+            assert_eq!(cell.text(), text);
+            assert!(cell.number().is_none());
+            assert!(matches!(cell.value(), CellValue::Text(_)));
+        }
+        let amount = table.cell(1, 4).expect("single-run number");
+        assert_eq!(amount.number().expect("exact amount").value.mantissa, 91);
+        for cell in table.cells() {
+            let (start, end) = cell.byte_range();
+            assert_eq!(cell.raw_html(), &html[start..end]);
+        }
+        assert_eq!(document.sha256(), sha256(html.as_bytes()).0);
+    }
+
+    #[test]
     fn html_malformed_spans_groups_and_structure_refuse_without_partial_tables() {
         let valid = "<table><tr><td>1</td></tr></table>";
         for bad in [
@@ -1744,6 +1792,29 @@ mod tests {
         }
         assert!(HtmlDocument::from_bytes("filing.html", &[0xff]).is_err());
         assert!(HtmlDocument::from_bytes("filing.html", &vec![b'x'; HTML_MAX_BYTES + 1]).is_err());
+    }
+
+    #[test]
+    fn html_annual_sized_filings_preserve_exact_cells_and_byte_anchors() {
+        let mut html = String::from("<html><body><!--");
+        html.push_str(&" ".repeat(26 * 1024 * 1024));
+        html.push_str("--><table><tr><td>9007199254740993</td></tr></table></body></html>");
+        let document = HtmlDocument::from_bytes("Annual.htm", html.as_bytes())
+            .expect("a bounded annual-sized filing");
+        let cell = document.tables()[0].cell(1, 1).expect("original cell");
+        assert_eq!(
+            cell.number().expect("exact token").value.mantissa,
+            9_007_199_254_740_993
+        );
+        let (start, end) = cell.byte_range();
+        assert_eq!(&html[start..end], cell.raw_html());
+        let anchor = document.make_anchor(0, 1, 1).expect("original anchor");
+        assert_eq!(anchor.locator, "Table1!A1");
+        assert_eq!(
+            anchor.artifact_sha256,
+            fmine_core::hash::sha256(html.as_bytes()).0
+        );
+        assert_eq!(document.bytes(), html.as_bytes());
     }
 
     #[test]

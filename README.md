@@ -924,6 +924,54 @@ card (§34.5).
 
 ---
 
+## Compare a schedule with actual block movements
+
+DESIGN (`bd-uxg1`, plan §15.8). The period-compliance command separates scheduled mining, old backlog,
+and unscheduled replacement material. It retains the approved schedule cut, observed movement times,
+source hashes, precedence findings and remaining stripping debt:
+
+```bash
+cargo run -p fmine-cli -- plan compliance --input tests/planning/schedule_compliance.json --json
+```
+
+The checked-in worksheet is synthetic. It schedules 120 dry tonnes, then supplies 115 tonnes of
+extraction: 70 from the current schedule, five from backlog and 40 from an unscheduled block.
+Its spatial ratio is therefore 70/120 while its volume ratio is 115/120. Remaining debt is
+55 tonnes, including 15 tonnes of stripping. The command also exposes 60 tonnes mined before
+their declared predecessor finished and 40 tonnes taken from a face declared unavailable.
+
+Inputs explicitly use dry metric tonnes, contained grams of one element and 100% project ownership.
+A block belongs to exactly one current, backlog or unscheduled population. The tool rejects
+over-extraction, duplicate movements, mixed bases, unknown or cyclic predecessors, future-approved
+schedules and observations unavailable at the review cut. A same-instant movement cannot establish
+that a predecessor finished earlier. Zero metal denominators remain unavailable.
+
+This is arithmetic on supplied declarations. It does not establish an independently observed mine
+record, a fitted compliance probability or a calibrated planning recommendation. See
+`fmine robot-docs` under `plan_compliance` for the full worksheet contract.
+
+## Check whether execution reverses a plan's advantage
+
+DESIGN (`bd-uxg1`, plan §15.8). Compare candidate plans with one declared baseline under the same
+named execution scenarios:
+
+```bash
+cargo run -p fmine-cli -- plan execution --input tests/planning/schedule_execution.json --json
+```
+
+The synthetic example gives the higher-grade plan a nominal USD 1,000 contribution against the
+baseline's USD 800. When its rich face is unavailable, the only declared adjacent substitute supplies
+100 dry tonnes and 50 contained grams, contributing USD 200. The plan is flagged brittle for that
+scenario: its paired advantage reverses from USD 200 to minus USD 600, while the missed 100 tonnes
+remain sequence debt. Substitution cannot erase that debt or create additional block inventory.
+
+Every candidate starts from the same remaining inventory. The evaluator honors declared predecessor
+completion, face and crew-role availability, ordered substitutes, and a scenario's per-block attainable
+fraction. It retains hypothetical movements, physical balances, stripping debt, source hashes and exact
+USD deltas for each case. These are conditional stress tests with assumed inputs; the command does not
+fit scenario probabilities, publish an expected-value winner, register a forecast or claim calibration.
+See `fmine robot-docs` under `plan_execution` for the worksheet contract.
+
 ## Explain an AISC change between selected quarters
 
 **FACT (synthetic example, [BD-333](crates/xtask/tests/public_waterfall.rs)).** Two sites show the
@@ -1003,7 +1051,7 @@ receive a compatibility projection; use the fallible API for source evidence and
 
 ## Workspace and budget
 
-The workspace has `60` member crates (`59` `fmine-*` plan crates plus `xtask`; gated `fmine-simbridge` was permanently retired under `KILL-3` in [`docs/delivery/INT-FSIM-001.md`](docs/delivery/INT-FSIM-001.md)) in 7 layers, each `fmine-*` crate tracked in `registries/loc_budget.toml` (telemetry-only per [`docs/delivery/DECISION-2026-12-08-loc-budget-telemetry.md`](docs/delivery/DECISION-2026-12-08-loc-budget-telemetry.md); see `xtask check-loc-includes` for the non-regressing external `include!()` / `#[path]` test ratchet). All `60` crate manifests and contracts exist in `crates/`; `fmine-cli` currently links `48` workspace crates and `3` direct crates.io dependencies (`ed25519-dalek =2.2.0`, `lz4_flex =0.14.2`, `rustix =1.1.6`; `83`-package Cargo closure, zero unlinked domain crates), `registries/verbs.toml` registers `129` verbs (`102` read-only, `27` mutating), and `fuzz/fuzz_targets/` contains `44` compiling libFuzzer targets. Production binaries (`fmine`, `fmine-verify`, `fmine-mcp`, `fmine-tui`, `fmined`) run synchronously on `std` for M0–M2 auditability (`docs/adr/ADR-RUNTIME-POSTURE-01.md`), while `asupersync =0.6.2` verifies protocol determinism in `fmine-lab` / `fmine-verify` and powers `fsqlite =0.5.1` in `fmine-projection`. Key initial M0–M1 slices include:
+The workspace has `60` member crates (`59` `fmine-*` plan crates plus `xtask`; gated `fmine-simbridge` was permanently retired under `KILL-3` in [`docs/delivery/INT-FSIM-001.md`](docs/delivery/INT-FSIM-001.md)) in 7 layers, each `fmine-*` crate tracked in `registries/loc_budget.toml` (telemetry-only per [`docs/delivery/DECISION-2026-12-08-loc-budget-telemetry.md`](docs/delivery/DECISION-2026-12-08-loc-budget-telemetry.md); see `xtask check-loc-includes` for the non-regressing external `include!()` / `#[path]` test ratchet). All `60` crate manifests and contracts exist in `crates/`; `fmine-cli` currently links `48` workspace crates and `3` direct crates.io dependencies (`ed25519-dalek =2.2.0`, `lz4_flex =0.14.2`, `rustix =1.1.6`; `83`-package Cargo closure, zero unlinked domain crates), `registries/verbs.toml` registers `132` verbs (`105` read-only, `27` mutating), and `fuzz/fuzz_targets/` contains `44` compiling libFuzzer targets. Production binaries (`fmine`, `fmine-verify`, `fmine-mcp`, `fmine-tui`, `fmined`) run synchronously on `std` for M0–M2 auditability (`docs/adr/ADR-RUNTIME-POSTURE-01.md`), while `asupersync =0.6.2` verifies protocol determinism in `fmine-lab` / `fmine-verify` and powers `fsqlite =0.5.1` in `fmine-projection`. Key initial M0–M1 slices include:
 - the S0 substrate: `fmine-core`, `-units`, `-time`, `-crs`, `-evidence`, `-claim`, `-registry`, `-array`;
 - `fmine-runtime` (host wall clock, bounded subprocess runner, capability-scoped effects, durable obligation registry);
 - `fmine-numerics` and `fmine-calib` (including empirical and exact rational site-shrunk quarterly ratio forecast candidates);
@@ -1033,7 +1081,7 @@ fmine doctor                            # hash chains, pins, LOC budgets, obliga
 fmine robot-docs                        # machine-readable docs and NDJSON schemas for agents
 ```
 
-Every verb is registered in `registries/verbs.toml` (`129` verbs: `102` read-only, `27` mutating, including domain slices for geotech, tailings, workforce, haul, blast, refractory planning, kriging, estimation, HMC-NUTS exploration portfolio, 3D view export, and accounting readiness). Every command prints human text and, with `--format json` (or `--json`), a stable
+Every verb is registered in `registries/verbs.toml` (`132` verbs: `105` read-only, `27` mutating, including domain slices for geotech, tailings, workforce, haul, blast, refractory planning, kriging, estimation, HMC-NUTS exploration portfolio, 3D view export, and accounting readiness). Every command prints human text and, with `--format json` (or `--json`), a stable
 NDJSON envelope with documented exit codes. Agents get certified numbers or typed refusals, never prose. For 6,400+ lines of worked CLI walkthroughs, see [`docs/cli/WORKED_EXAMPLES.md`](docs/cli/WORKED_EXAMPLES.md).
 
 ---

@@ -4,7 +4,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 use fmine_claim::Claim;
 use fmine_core::anchor::SourceAnchor;
@@ -32,6 +32,7 @@ use crate::guidance_capacity::{interval, rational as rat};
 use crate::{Envelope, NextAction, json_string as j};
 
 mod cost;
+mod html;
 
 pub const NO_CLAIM: &str = "Conditional compatibility of selected public assertions under their stated ownership and common dated perimeter. Agreement does not establish physical truth or select a correct reporter. No cost bridge, valuation, disclosure permission or partner affiliation is implied.";
 const SCHEMA: &str = "fmine.jv_mirror.v1";
@@ -41,6 +42,8 @@ type Result<T> = std::result::Result<T, Refusal>;
 pub struct ReporterSelection {
     pub issuer: String,
     pub document: String,
+    /// Explicit source-checked HTML mapping; absent reporters retain the agreed-document route.
+    pub html_definitions: Option<PathBuf>,
 }
 
 /// One quantity, or all three capital scopes with a separately declared joint footing check.
@@ -291,8 +294,10 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, String> {
                 | "--metric"
                 | "--left-issuer"
                 | "--left-document"
+                | "--left-html-definitions"
                 | "--right-issuer"
                 | "--right-document"
+                | "--right-html-definitions"
         ) {
             return Err(format!(
                 "mirror: unsupported option {flag}; --synthetic is exclusive with source selectors"
@@ -354,10 +359,16 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, String> {
         ReporterSelection {
             issuer: required("--left-issuer")?.into(),
             document: required("--left-document")?.into(),
+            html_definitions: values
+                .get("--left-html-definitions")
+                .map(|path| PathBuf::from(*path)),
         },
         ReporterSelection {
             issuer: required("--right-issuer")?.into(),
             document: required("--right-document")?.into(),
+            html_definitions: values
+                .get("--right-html-definitions")
+                .map(|path| PathBuf::from(*path)),
         },
     ];
     if reporters
@@ -380,11 +391,37 @@ pub fn parse(args: &[String]) -> std::result::Result<Command, String> {
 }
 
 #[derive(Debug, Clone)]
+struct SourceDocument {
+    file: String,
+    kind: String,
+    url: String,
+    bytes: u64,
+    sha256: String,
+    published_at: String,
+    published_at_basis: String,
+}
+
+impl From<DocumentRow> for SourceDocument {
+    fn from(document: DocumentRow) -> Self {
+        Self {
+            file: document.file,
+            kind: document.kind,
+            url: document.url,
+            bytes: document.bytes,
+            sha256: document.sha256,
+            published_at: document.published_at,
+            published_at_basis: document.published_at_basis,
+        }
+    }
+}
+
+#[derive(Debug, Clone)]
 struct Source {
     issuer: String,
-    document: DocumentRow,
+    document: SourceDocument,
     rows: Vec<Accepted>,
     ownership: Option<Claim<Rat>>,
+    html: Option<html::Evidence>,
 }
 
 fn bind_rows(
@@ -423,12 +460,31 @@ fn bind_rows(
     Ok((
         Source {
             issuer: issuer.into(),
-            document,
+            document: document.into(),
             rows,
             ownership,
+            html: None,
         },
         inputs,
     ))
+}
+
+fn load_side(
+    root: &Path,
+    selected: &Selection,
+    reporter: &ReporterSelection,
+) -> Result<(Source, Vec<Claim<MirrorReading>>)> {
+    if let Some(definitions) = &reporter.html_definitions {
+        return html::load(root, selected, reporter, definitions);
+    }
+    let (document, rows) = load_rows(root, selected, reporter)?;
+    bind_rows(
+        selected,
+        &reporter.issuer,
+        document,
+        rows,
+        EvidenceClass::ISSUER,
+    )
 }
 
 fn load_rows(
@@ -436,6 +492,12 @@ fn load_rows(
     selected: &Selection,
     reporter: &ReporterSelection,
 ) -> Result<(DocumentRow, Vec<Accepted>)> {
+    if reporter.html_definitions.is_some() {
+        return Err(fail(
+            RefusalCode::NonIdentifiableAttribution104,
+            "HTML mirror admission currently supports native gold/copper production and sales only",
+        ));
+    }
     let profile = load_issuer_profile(root, &reporter.issuer)?;
     let document = profile
         .documents
@@ -530,14 +592,7 @@ fn public(root: &Path, selection: &Selection) -> Result<Card> {
     let mut sources = Vec::new();
     let mut inputs = Vec::new();
     for reporter in &selection.reporters {
-        let (document, accepted) = load_rows(root, selection, reporter)?;
-        let (source, rows) = bind_rows(
-            selection,
-            &reporter.issuer,
-            document,
-            accepted,
-            EvidenceClass::ISSUER,
-        )?;
+        let (source, rows) = load_side(root, selection, reporter)?;
         sources.push(source);
         inputs.extend(rows);
     }
@@ -583,10 +638,12 @@ fn synthetic(metric: MetricSelection) -> Result<Card> {
             ReporterSelection {
                 issuer: "invented-alpha".into(),
                 document: "Alpha.pdf".into(),
+                html_definitions: None,
             },
             ReporterSelection {
                 issuer: "invented-beta".into(),
                 document: "Beta.pdf".into(),
+                html_definitions: None,
             },
         ],
     };
@@ -1236,7 +1293,8 @@ impl Card {
         let sources = self.sources.iter().map(|s| {
             let d=&s.document;
             let rows=s.rows.iter().map(|r|format!("{{\"quantity\":{},\"token\":{},\"unit\":{},\"basis\":{},\"period\":{},\"locator\":{},\"readers\":[{}]}}", j(&r.quantity),j(&r.token),j(&r.unit),j(&r.basis),j(&r.period),j(&r.locator.to_string()),r.readers.iter().map(|v|j(v)).collect::<Vec<_>>().join(","))).collect::<Vec<_>>().join(",");
-            format!("{{\"issuer\":{},\"document\":{{\"file\":{},\"kind\":{},\"url\":{},\"bytes\":{},\"sha256\":{},\"published_at\":{},\"published_at_basis\":{}}},\"readings\":[{rows}],\"ownership_claim\":{}}}",j(&s.issuer),j(&d.file),j(&d.kind),j(&d.url),d.bytes,j(&d.sha256),j(&d.published_at),j(&d.published_at_basis),s.ownership.as_ref().map_or("null".into(),|c|format!("{{{},\"fraction\":{}}}",claim(c),rat(c.value))))
+            let html = s.html.as_ref().map_or(String::new(), |evidence| format!(",\"html_evidence\":{}", evidence.json));
+            format!("{{\"issuer\":{},\"document\":{{\"file\":{},\"kind\":{},\"url\":{},\"bytes\":{},\"sha256\":{},\"published_at\":{},\"published_at_basis\":{}}},\"readings\":[{rows}],\"ownership_claim\":{}{html}}}",j(&s.issuer),j(&d.file),j(&d.kind),j(&d.url),d.bytes,j(&d.sha256),j(&d.published_at),j(&d.published_at_basis),s.ownership.as_ref().map_or("null".into(),|c|format!("{{{},\"fraction\":{}}}",claim(c),rat(c.value))))
         }).collect::<Vec<_>>().join(",");
         let assessment = match &self.report {
             Report::Single(report) => single_report(report),
@@ -1283,6 +1341,9 @@ impl Card {
             }
         );
         for s in &self.sources {
+            if let Some(evidence) = &s.html {
+                out.push_str(&evidence.markdown_rows);
+            }
             for r in &s.rows {
                 let _ = writeln!(
                     out,

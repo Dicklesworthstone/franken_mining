@@ -253,6 +253,11 @@ Table indices are zero-based in the API; row and column coordinates are one-base
 Defined legacy C1 numeric character references follow the HTML Standard mapping before text
 classification. A bullet or currency sign retains the original HTML bytes and decoded text.
 Undefined controls continue to refuse.
+Inline `font` and `span` runs preserve the source's spelling, including a word split across tags.
+Paragraphs, divisions and line breaks separate text. This text assembly never promotes a number
+split across multiple runs: numeric admission still requires one unannotated run. Original HTML,
+byte ranges and file hashes remain unchanged. The focused synthetic control is
+`html_inline_label_runs_preserve_words_without_admitting_split_numbers`.
 
 A reliance journal's header registers a release role and SHA-256 commitment to a private, raw 32-byte key.
 The key is never written to the journal or exposed by Debug. Possession is a local release capability, not
@@ -283,7 +288,7 @@ for current reuse; an unpinned replay establishes only internal consistency of t
   An explicit split accounting read accepts an unannotated opening amount and a single-cell closing
   parenthesis immediately to its right, both in the same row. Its token span indexes the joined
   decoded text. The original byte ranges, locators and ordinary cell reads remain separate.
-  `HTML_MAX_BYTES` (8 MiB), `HTML_MAX_CELLS` (100,000 origins) and `HTML_MAX_SLOTS` (1,000,000 expanded grid slots)
+  `HTML_MAX_BYTES` (32 MiB), `HTML_MAX_CELLS` (100,000 origins) and `HTML_MAX_SLOTS` (1,000,000 expanded grid slots)
   bound document ingestion. The slot budget is global and includes padding.
 - `zip_inflate::{read_zip_entries, write_stored_zip, ZipError, MAX_ENTRY_BYTES, MAX_ARCHIVE_BYTES}`. The inflater,
   CRC-32, stored-member reader and archive comment are crate-private, for `omf`.

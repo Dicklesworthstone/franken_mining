@@ -1,0 +1,86 @@
+{
+  "schema": "fmine.schedule-execution.v1",
+  "study_id": "synthetic-execution-reversal",
+  "site_id": "synthetic-mine",
+  "pit_id": "synthetic-pit",
+  "element": "Au",
+  "evidence": "synthetic",
+  "mass_basis": "dry_metric_tonne",
+  "metal_basis": "contained_gram",
+  "ownership_basis": "100_percent_project",
+  "currency": "USD",
+  "value_basis": "period_block_net_contribution",
+  "decision_cutoff_ns": 90,
+  "period_start_ns": 100,
+  "period_end_ns": 10000,
+  "blocks": [
+    {
+      "block_id": "steady",
+      "due": "unscheduled",
+      "is_waste": false,
+      "face_available": true,
+      "dry_tonnes": 100,
+      "planned_metal_grams": 100,
+      "predecessors": [],
+      "net_value_usd": 800,
+      "crew_role": "mining",
+      "adjacent_substitutes": []
+    },
+    {
+      "block_id": "rich",
+      "due": "unscheduled",
+      "is_waste": false,
+      "face_available": true,
+      "dry_tonnes": 100,
+      "planned_metal_grams": 200,
+      "predecessors": [],
+      "net_value_usd": 1000,
+      "crew_role": "mining",
+      "adjacent_substitutes": ["substitute"]
+    },
+    {
+      "block_id": "substitute",
+      "due": "unscheduled",
+      "is_waste": false,
+      "face_available": true,
+      "dry_tonnes": 100,
+      "planned_metal_grams": 50,
+      "predecessors": [],
+      "net_value_usd": 200,
+      "crew_role": null,
+      "adjacent_substitutes": []
+    }
+  ],
+  "plans": [
+    {
+      "plan_id": "baseline",
+      "is_baseline": true,
+      "approved_at_ns": 70,
+      "available_at_ns": 80,
+      "block_order": ["steady"]
+    },
+    {
+      "plan_id": "higher-grade",
+      "is_baseline": false,
+      "approved_at_ns": 70,
+      "available_at_ns": 80,
+      "block_order": ["rich"]
+    }
+  ],
+  "scenarios": [
+    {
+      "scenario_id": "clear",
+      "available_at_ns": 85,
+      "attainable_fraction": 1,
+      "unavailable_faces": [],
+      "unavailable_crew_roles": []
+    },
+    {
+      "scenario_id": "rich-face-unavailable",
+      "available_at_ns": 85,
+      "attainable_fraction": 1,
+      "unavailable_faces": ["rich"],
+      "unavailable_crew_roles": []
+    }
+  ]
+}
