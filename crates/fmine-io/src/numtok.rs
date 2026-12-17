@@ -551,17 +551,23 @@ fn scaled(decimal: Dec, power: u32) -> Option<Dec> {
     }
 }
 
+// Only typographic digit separators may join groups across whitespace.
+// Ordinary spaces, tabs and line breaks often separate columns or operands.
+const GROUP_SPACES: [char; 3] = ['\u{a0}', '\u{2009}', '\u{202f}'];
+
 fn exact_decimal(raw: &str, negative: bool) -> Option<(Dec, Dec)> {
     let mut parts = raw.split('.');
     let integer = parts.next()?;
     let fraction = parts.next().unwrap_or("");
-    if parts.next().is_some() || fraction.contains(',') {
+    if parts.next().is_some() {
         return None;
     }
-    if integer.contains(',') {
-        let groups: Vec<_> = integer.split(',').collect();
-        if groups.first().is_none_or(|s| s.is_empty() || s.len() > 3)
-            || groups.iter().skip(1).any(|g| g.len() != 3)
+    if let Some(separator) = integer.chars().find(|c| !c.is_ascii_digit()) {
+        let mut groups = integer.split(separator);
+        let first = groups.next()?;
+        if (separator != ',' && !GROUP_SPACES.contains(&separator))
+            || !(1..=3).contains(&first.len())
+            || groups.any(|g| g.len() != 3 || !g.bytes().all(|b| b.is_ascii_digit()))
         {
             return None;
         }
@@ -574,7 +580,7 @@ fn exact_decimal(raw: &str, negative: bool) -> Option<(Dec, Dec)> {
     let mut n = 0;
     for digit in integer
         .bytes()
-        .filter(|b| *b != b',')
+        .filter(u8::is_ascii_digit)
         .chain(fraction.bytes())
     {
         if !digit.is_ascii_digit() {
@@ -665,6 +671,25 @@ fn amount(text: &str, start: usize, inherited: Option<Currency>) -> Option<Token
                 .is_some_and(|next| next.is_ascii_digit() || *next == b',' || *next == b'.')
         {
             at += 1;
+            continue;
+        }
+        // A four-digit year followed by a space and another quantity is
+        // distinct from a grouped amount (e.g. a year before 100% basis).
+        if !b.is_ascii()
+            && at > number_start
+            && text.as_bytes()[at - 1].is_ascii_digit()
+            && !(at - number_start == 4
+                && text[number_start..at].bytes().all(|b| b.is_ascii_digit()))
+            && let Some(gap) = text[at..]
+                .chars()
+                .next()
+                .filter(|c| GROUP_SPACES.contains(c))
+            && text
+                .as_bytes()
+                .get(at + gap.len_utf8())
+                .is_some_and(u8::is_ascii_digit)
+        {
+            at += gap.len_utf8();
             continue;
         }
         break;
@@ -972,6 +997,67 @@ mod tests {
             assert_eq!((number.value, number.step), (dec(1637, 0), dec(1, 0)));
         }
         assert!(one("190%").percent);
+    }
+
+    #[test]
+    fn spaced_digit_groups_keep_exact_values_and_original_offsets() {
+        for gap in ['\u{a0}', '\u{2009}', '\u{202f}'] {
+            let printed = format!("US$1{gap}637.00/oz");
+            let n = one(&format!("Δ {printed}."));
+            assert_eq!(n.span, ("Δ ".len(), "Δ ".len() + printed.len()));
+            assert_eq!(n.raw, printed);
+            assert_eq!(n.unit, Some(UnitTok::UsdPerOz));
+            assert_eq!((n.value, n.step), (dec(163700, 2), dec(1, 2)));
+            let n = one(&format!("(2{gap}013{gap}009 CAD)"));
+            assert_eq!(
+                (n.value, n.currency),
+                (dec(-2013009, 0), Some(Currency::Cad))
+            );
+            let n = one(&format!("1{gap}200–1{gap}500.0 tonnes"));
+            assert_eq!((n.value, n.range_with), (dec(1200, 0), Some(dec(15000, 1))));
+            assert_eq!(n.range_step, Some(dec(1, 1)));
+            assert_eq!(n.unit, Some(UnitTok::Tonne));
+            for bad in [
+                format!("1{gap}23 koz"),
+                format!("1{gap}234,000"),
+                format!("1.2{gap}345"),
+                format!("1{gap}000{gap}00"),
+                format!("1{gap}200–1{gap}50 tonnes"),
+            ] {
+                assert!(
+                    matches!(tokenize(&bad).as_slice(),
+                    [Token::UnsupportedNumber { raw, .. }] if *raw == bad),
+                    "{bad}"
+                );
+            }
+            assert!(matches!(
+                tokenize(&format!("Q1 2030{gap}100% basis")).as_slice(),
+                [
+                    Token::Period {
+                        kind: PeriodTok::Quarter {
+                            q: 1,
+                            year: Some(2030)
+                        },
+                        ..
+                    },
+                    Token::Basis {
+                        kind: BasisTok::Hundred,
+                        ..
+                    }
+                ]
+            ));
+        }
+        for gap in [" ", "\t", "\n"] {
+            let tokens = tokenize(&format!("1{gap}637"));
+            assert!(
+                matches!(tokens.as_slice(), [Token::Number(a), Token::Number(b)]
+                if a.raw == "1" && b.raw == "637")
+            );
+        }
+        assert!(matches!(
+            tokenize("1\u{a0}234\u{202f}567").as_slice(),
+            [Token::UnsupportedNumber { .. }]
+        ));
     }
 
     #[test]

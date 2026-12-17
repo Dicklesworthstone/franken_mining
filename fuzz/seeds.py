@@ -813,6 +813,8 @@ def main() -> None:
     # numtok: the tokenizer's own grammar (amounts, signs, scale words, units, ranges, hedges, periods, bases) in
     # invented draft sentences, with and without byte-built citation spans; the i128 edges; malformed grouping.
     drafts = [
+        "Grade is .25 g/t. Recovery is .50%. Change is -.50%. AISC is $.50/oz.",
+        "US$1\u202f637.00/oz, 1\u00a0200–1\u2009500.0 tonnes, (1\u202f000 CAD), 1\u200963/oz, 1\u00a0234,567.",
         "Barrick's FY2025 AISC was US$1,637/oz on an attributable basis, about 1.6 thousand, up 12% from Q2 2026.",
         "C1 cash costs are US$1.25/lb; production was 200–230 koz in the first half of 2026 (100% basis).",
         "Total capex of $9M 2030 budget, sustaining (708) and project −708, close to 1.6 thousand gold ounces.",

@@ -20,7 +20,7 @@ use crate::key::{
 };
 use crate::markdown_lines;
 
-pub const RULES_VERSION: &str = "cited-equality/9";
+pub const RULES_VERSION: &str = "cited-equality/10";
 pub const NO_CLAIM: &str = "Checks supported numeric equalities against cited public Claims in the selected source snapshot. It does not establish the truth of issuer assertions, verify other prose, assess publicness or authorize disclosure.";
 pub const DISCOVERY_NO_CLAIM: &str = "Matches supported numeric equalities to public Claims in the selected source snapshot only when their stated semantic keys identify exactly one candidate. It does not establish the truth of issuer assertions, verify other prose, assess publicness or authorize disclosure. General-prose discovery precision has not been measured.";
 
@@ -475,12 +475,9 @@ pub fn statement_spans(text: &str) -> Vec<Span> {
             if matches!(c, ']' | ')') {
                 depth = (depth - 1).max(0);
             }
-            let decimal = c == '.'
-                && text
-                    .as_bytes()
-                    .get(i.wrapping_sub(1))
-                    .is_some_and(u8::is_ascii_digit)
-                && text.as_bytes().get(i + 1).is_some_and(u8::is_ascii_digit);
+            // The amount grammar accepts leading decimals, including -.50
+            // and $.50. Splitting here would silently turn .50% into 50%.
+            let decimal = c == '.' && text.as_bytes().get(i + 1).is_some_and(u8::is_ascii_digit);
             if depth == 0 && matches!(c, '.' | ';' | '?' | '!') && !decimal {
                 result.push((start, i + c.len_utf8()));
                 start = i + c.len_utf8();

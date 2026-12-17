@@ -1,5 +1,8 @@
 //! Known-answer and mutation checks for the bounded cited-equality contract, not general prose validation.
 
+#[path = "public_lint/synthetic.rs"]
+mod synthetic;
+
 use fmine_core::hash::{Digest32, sha256};
 use fmine_io::xlsx::{
     MinimalCell, MinimalSheet, MinimalStyles, Workbook, build_minimal_xlsx_styled,
@@ -184,6 +187,68 @@ fn a_wrapped_qualifier_stays_in_the_statement_wherever_the_paragraph_continues()
         format!("1. {claim}\n\n{qualifier}"),
     ] {
         assert_eq!(claim_verdict(&draft), Ok(Verdict::Verified), "{draft}");
+    }
+}
+
+#[test]
+fn leading_decimals_and_grouped_prices_keep_the_same_cited_and_discovered_target() {
+    for (source_value, amount) in [
+        ("0.50", "$.50/oz"),
+        ("-0.50", "-$.50/oz"),
+        ("1637", "US$1\u{202f}637/oz"),
+        ("1637", "$1\u{a0}637/oz"),
+        ("1637", "1\u{2009}637 USD/oz"),
+    ] {
+        let source = observation(source_value, |_| {});
+        let claims = std::slice::from_ref(&source);
+        let cited = format!("Écart. {} Next.", sentence(&source, amount));
+        let plain = cited.replace(
+            &format!("[{amount}](fmine:{})", source.claim.claim_id),
+            amount,
+        );
+        let mut targets = Vec::new();
+        for (draft, report) in [
+            (&cited, lint_cited(&cited, claims)),
+            (&plain, lint_discover(&plain, claims)),
+        ] {
+            assert_eq!(statement_spans(draft).len(), 3);
+            let [f] = report.findings.as_slice() else {
+                panic!("expected a single finding: {}", report.to_json());
+            };
+            assert_eq!(f.verdict, Verdict::Verified, "{}", report.to_json());
+            assert_eq!(&draft[f.span.0..f.span.1], amount);
+            targets.push(equality_target(draft, f.span, &source).unwrap());
+        }
+        assert_eq!(targets[0], targets[1]);
+    }
+    let claims = physical_claims(
+        ("Average grade (grams per tonne)", "0.25", "0.00"),
+        ("0.50", "0.00"),
+        "2030Q1",
+    );
+    for (metric, amount) in [("processed grade", ".25 g/t"), ("recovery", ".50%")] {
+        let draft = format!("Site A Q1 2030 ownership basis unprinted {metric} is {amount}.");
+        let report = lint_discover(&draft, &claims);
+        assert_eq!(report.findings.len(), 1);
+        assert_eq!(report.findings[0].raw, amount);
+        assert_eq!(
+            report.findings[0].verdict,
+            Verdict::Verified,
+            "{}",
+            report.to_json()
+        );
+        let changed = draft.replace(amount, &amount[1..]);
+        assert_eq!(
+            lint_discover(&changed, &claims).findings[0].verdict,
+            Verdict::ValueMismatch
+        );
+    }
+    let c = observation("1637", |_| {});
+    for amount in ["$1\u{202f}63/oz", "$1\u{2009}637,000/oz", "$1\u{a0}637/lb"] {
+        assert_ne!(
+            verdict(&sentence(&c, amount), std::slice::from_ref(&c)),
+            Verdict::Verified
+        );
     }
 }
 
