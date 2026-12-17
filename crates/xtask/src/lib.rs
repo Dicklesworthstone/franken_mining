@@ -2124,7 +2124,7 @@ mod tests {
         );
         assert_eq!(lines.len(), 4 + usize::from(local), "{lines:?}");
         for (index, issuer, html) in [
-            (0, "anglogold_ashanti", 10),
+            (0, "anglogold_ashanti", 11),
             (2 + usize::from(local), "newmont", 9),
         ] {
             assert!(lines[index].contains(&format!("\"issuer\":\"{issuer}\"")));
