@@ -1688,11 +1688,16 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
     `CompetentPersonAct` coverage (`FMINE-REF-304`), exact zero-plug `ExactRatio` conservation (`FMINE-REF-101`),
     optional `1..=4`-factor order-independent Shapley attribution (`PO-HALL-2`), and net/gross reserve-replacement
     ratios with `reserve_disclosure_claim = false` (`INV-002`, `BD-222`);
-  - `reserves render --worksheet <path>`: renders a declarative strict-TOML Hallmark resource/reserve table draft
+  - `reserves render --worksheet <path> [--price-as-of YYYY-MM-DD]` renders a strict-TOML resource/reserve table draft
     (`fmine.reserves-render.v1`) via `fmine-reserves` (`PO-HALL-1`), summing unrounded multi-metal rows first before
     display rounding, enforcing `G-HALL-1`..`G-HALL-5` (`DRAFT_STANDARD_BANNER`, `FMINE-REF-304`, `FMINE-REF-109`
     S-K 1300 cut-off, `FMINE-REF-301` public-lane MNPI/sensitivity wall) and `reserve_disclosure_claim = false`
-    (`INV-002`, `BD-293`);
+    (`INV-002`, `BD-293`).
+    DESIGN (bd-m23m). For the [internal example](../../tests/decisions/reserve_price_change.toml), compare
+    `--price-as-of 2026-03-09` with the declared 2026-03-10 review. The revised gold price holds four
+    gold-silver inputs for review. The copper inputs, worksheet SHA-256 and table digest stay fixed.
+    The option selects only the price review. It cannot change the statement, extend the review window,
+    authorize a reserve or set the cut for `reserves rollforward`.
   - `guidance completion --issuer <issuer> --site <site> --through YYYYQn --as-of YYYY-MM-DD`
     with optional `--capacity-document <registered file>`, or `--synthetic`:
     cited remaining-production and AISC requirements plus joint historical-window comparisons under an explicit

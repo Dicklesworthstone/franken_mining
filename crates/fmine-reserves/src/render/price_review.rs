@@ -209,12 +209,23 @@ pub(super) fn evaluate(
     statement: &EstimateStatement,
     acts: &BTreeMap<String, CompetentPersonAct>,
     basis: &str,
+    price_as_of: Option<&str>,
 ) -> Result<(Inputs, String, String), Error> {
     if statement.kind != StatementKind::Reserve {
         return Err(mismatch("price review requires a reserve statement"));
     }
     let date = |key| parse_date_ymd(key, req_str(&doc.top, "render.top", key)?);
-    let cut = date("price_as_of")?;
+    let horizon = date("price_as_of")?;
+    let cut = price_as_of
+        .map(|day| parse_date_ymd("price_as_of", day))
+        .transpose()?
+        .unwrap_or(horizon);
+    if cut > horizon {
+        return Err(Error::Dependency(Refusal::new(
+            RefusalCode::TemporalConeViolation110,
+            format!("price replay cannot extend past the worksheet review date {horizon}"),
+        )));
+    }
     let received = date("statement_available")?;
     if received > cut
         || received < statement.effective_date
@@ -419,12 +430,29 @@ pub(super) fn evaluate(
 
 #[cfg(test)]
 mod tests {
-    use super::super::{RenderWorksheetReport, evaluate_render_worksheet};
+    use super::super::{
+        RenderWorksheetReport, evaluate_render_worksheet, evaluate_render_worksheet_at,
+    };
 
     const CASE: &str = include_str!("../../../../tests/decisions/reserve_price_change.toml");
 
     fn run(text: &str) -> RenderWorksheetReport {
         evaluate_render_worksheet(text).expect("synthetic price review")
+    }
+
+    #[test]
+    fn replay_can_narrow_the_declared_review_window_only() {
+        let replay = |day| evaluate_render_worksheet_at(CASE, Some(day));
+        let received = replay("2026-02-05").expect("statement available");
+        assert_eq!(received.json.matches(r#""refusal":null"#).count(), 8);
+        assert!(!received.markdown.contains("1550"));
+        assert_eq!(replay("2026-03-10").expect("declared cut"), run(CASE));
+        for day in ["2026-02-04", "2026-03-11"] {
+            assert_eq!(
+                replay(day).expect_err("outside review").to_refusal().code,
+                "FMINE-REF-110"
+            );
+        }
     }
 
     #[test]
@@ -531,6 +559,13 @@ mod tests {
         let unreviewed = run(&original);
         assert_eq!(unreviewed.table, new.table);
         assert!(!unreviewed.json.contains("price_review"));
+        assert_eq!(
+            evaluate_render_worksheet_at(&original, Some("2026-03-09"))
+                .expect_err("missing review")
+                .to_refusal()
+                .code,
+            "FMINE-REF-105"
+        );
         assert_eq!(
             unreviewed
                 .price_dependency("copper", "reserve_inputs")

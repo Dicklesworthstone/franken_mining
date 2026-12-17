@@ -782,6 +782,15 @@ fn subtotal_json(sub: &RenderedSubtotal) -> String {
 /// `INV-002`), summing unrounded internal rows FIRST before applying display rounding and returning
 /// deterministic JSON + Markdown tables bound to the canonical `RDTB` BLAKE3 digest.
 pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetReport, ReservesError> {
+    evaluate_render_worksheet_at(toml_text, None)
+}
+
+/// Replay the price dependencies at a cut no later than the declared review.
+/// The statement, its availability and the worksheet bytes stay fixed.
+pub fn evaluate_render_worksheet_at(
+    toml_text: &str,
+    price_as_of: Option<&str>,
+) -> Result<RenderWorksheetReport, ReservesError> {
     use std::fmt::Write as _;
 
     use fmine_registry::toml_subset::parse_subset;
@@ -1266,11 +1275,15 @@ pub fn evaluate_render_worksheet(toml_text: &str) -> Result<RenderWorksheetRepor
     let _ = writeln!(md, "{tot}");
     let price_inputs = if review {
         let (inputs, impact, explanation) =
-            price_review::evaluate(&doc, &statement, &cp_acts, basis_str)?;
+            price_review::evaluate(&doc, &statement, &cp_acts, basis_str, price_as_of)?;
         json.pop();
         let _ = write!(json, ",\"price_review\":{impact}}}");
         md.push_str(&explanation);
         inputs
+    } else if price_as_of.is_some() {
+        return Err(ReservesError::BasisMismatch {
+            detail: "price replay requires a worksheet with a price review".into(),
+        });
     } else {
         BTreeMap::new()
     };

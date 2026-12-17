@@ -31,6 +31,10 @@ Hallmark resource and reserve register, signed human `CompetentPersonAct` author
   effective at the cut wins. Prices are assumed USD per `toz`, `lb` or `t` with at most four decimal places.
   Optional `fx_date` must equal the effective date. Each domain must have consistent FX dates within each
   of the original and revised price sets. There is no currency conversion.
+- DESIGN (bd-m23m). `render::evaluate_render_worksheet_at` accepts an optional price review date.
+  It must lie from `statement_available` through `price_as_of`, inclusive (`FMINE-REF-110` outside).
+  A date without a price review returns `FMINE-REF-105`. Omitting the date uses the declared cut.
+  Only revisions available and effective by the selected date can affect the price dependencies.
 
 ## 3. Outputs
 - Canonical `FMNE` v1 frames (`CPAC` for `CompetentPersonAct`, `ESTM` for `EstimateStatement`, `RSLG` for ledger versions, `RSRF` for roll-forward reconciliations) and BLAKE3 content digests.

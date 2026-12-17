@@ -399,6 +399,7 @@ pub enum CliCommand {
     /// Hallmark deterministic statement table draft renderer with `G-HALL-1..5` guards (`PO-HALL-1`).
     ReservesRender {
         worksheet: PathBuf,
+        price_as_of: Option<String>,
     },
     /// `fmine doctor` (`BD-115`).
     Doctor,
@@ -1635,7 +1636,7 @@ pub fn parse_args(
             }
             "reserves rollforward" | "reserves render" => {
                 let expected = verb.strip_prefix("reserves ").unwrap_or("");
-                let [reserves, sub, flag, path] = words.as_slice() else {
+                let [reserves, sub, flag, path, rest @ ..] = words.as_slice() else {
                     return Err(format!("expected 'fmine {verb} --worksheet <path>'"));
                 };
                 if reserves != "reserves"
@@ -1648,9 +1649,25 @@ pub fn parse_args(
                 }
                 let worksheet = PathBuf::from(path);
                 if sub == "rollforward" {
+                    if !rest.is_empty() {
+                        return Err(format!("expected 'fmine {verb} --worksheet <path>'"));
+                    }
                     CliCommand::ReservesRollforward { worksheet }
                 } else {
-                    CliCommand::ReservesRender { worksheet }
+                    let price_as_of = match rest {
+                        [] => None,
+                        [option, day]
+                            if option == "--price-as-of"
+                                && fmine_registry::sources::is_date(day) =>
+                        {
+                            Some(day.clone())
+                        }
+                        _ => return Err("expected optional --price-as-of YYYY-MM-DD".into()),
+                    };
+                    CliCommand::ReservesRender {
+                        worksheet,
+                        price_as_of,
+                    }
                 }
             }
             "compare" => CliCommand::Compare(compare::parse(&words)?),
@@ -3445,12 +3462,11 @@ fn execute_command_with_counts(
             }
         }
         CliCommand::ReservesRollforward { worksheet }
-        | CliCommand::ReservesRender { worksheet } => {
-            let is_rollforward = matches!(cmd, CliCommand::ReservesRollforward { .. });
-            let verb = if is_rollforward {
-                "reserves rollforward"
-            } else {
+        | CliCommand::ReservesRender { worksheet, .. } => {
+            let verb = if matches!(cmd, CliCommand::ReservesRender { .. }) {
                 "reserves render"
+            } else {
+                "reserves rollforward"
             };
             let path = if worksheet.is_absolute() {
                 worksheet.clone()
@@ -3461,12 +3477,12 @@ fn execute_command_with_counts(
                 Ok(ok) => ok,
                 Err(refusal) => return Envelope::refused(verb, refusal, to_doctor()),
             };
-            let res = if is_rollforward {
-                fmine_reserves::rollforward::evaluate_rollforward_worksheet(&text)
+            let res = if let CliCommand::ReservesRender { price_as_of, .. } = cmd {
+                fmine_reserves::render::evaluate_render_worksheet_at(&text, price_as_of.as_deref())
                     .map(|r| (r.json, r.markdown))
                     .map_err(|e| e.to_refusal())
             } else {
-                fmine_reserves::render::evaluate_render_worksheet(&text)
+                fmine_reserves::rollforward::evaluate_rollforward_worksheet(&text)
                     .map(|r| (r.json, r.markdown))
                     .map_err(|e| e.to_refusal())
             };
@@ -3792,7 +3808,7 @@ fn execute_command_with_counts(
                 "report public --issuer <issuer> [--through YYYYQn]",
                 "report public --synthetic",
                 "reserves rollforward --worksheet <path>",
-                "reserves render --worksheet <path>",
+                "reserves render --worksheet <path> [--price-as-of YYYY-MM-DD]",
                 "check tables --issuer <issuer> [--through YYYYQn]",
                 "check tables --issuer <issuer> --definitions <path> [--as-of YYYY-MM-DD]",
                 "check tables --issuer <issuer> --definitions <path> --cost-bridge <before_id,after_id> [--as-of YYYY-MM-DD]",
