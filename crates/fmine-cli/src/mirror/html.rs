@@ -10,7 +10,6 @@ use fmine_metrics::roll_forward::quarter::Printed;
 use fmine_public::html::HtmlClaim;
 use fmine_public::key::{OwnershipBasis, PublicValue, Scope, canonical_value_tag};
 use fmine_public::mirror::PAIR_REGISTRY_GOLDEN_SHA256;
-use std::fmt::Write as _;
 
 #[derive(Debug, Clone)]
 pub(super) struct Evidence {
