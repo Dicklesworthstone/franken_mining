@@ -3,7 +3,8 @@
 # Fetch and verify the registered Barrick workbooks, run the ignored real-file tests, print the Q2 and Q3 roots,
 # and check that no workbook is in git.
 #
-# Output: {"stage","ok","elapsed_s"} per stage, plus fetch.sh's lines, {"stage":"root",...} and
+# Output: {"stage","ok","elapsed_s"} per executed stage, an explicit unavailable record for missing
+# local MD&A sentences, plus fetch.sh's lines, {"stage":"root",...} and
 # {"stage":"offline_root",...}. It stops at the first failed stage with exit 1.
 # BD-338.S3's live-dependency proof runs in two places:
 # - its file checks and the real M1, inside test_public_integration;
@@ -71,15 +72,31 @@ oracle() (
 )
 
 # A stale --exact selector exits successfully with zero tests.
+require_one_pass() {
+  awk -v name="$1" '{ print } $0 == "test " name " ... ok" { ran++ } END { exit ran != 1 }'
+}
+
 ignored_case() {
-  cargo test --locked -p "$1" --lib -- --ignored --exact "$2" --format pretty |
-    awk -v name="$2" '{ print } $0 == "test " name " ... ok" { ran++ } END { exit ran != 1 }'
+  cargo test --locked -p "$1" --lib -- --ignored --exact "$2" --format pretty | require_one_pass "$2"
+}
+
+numtok_mda() {
+  local name=first_reading_50_disclosure_sentences
+  cargo test --locked -p fmine-io --test numtok_mda -- --ignored --exact "$name" --format pretty --show-output |
+    require_one_pass "$name"
 }
 
 stage fetch repro/barrick/fetch.sh
 stage test_oracle oracle
 stage test_forecast_baseline ignored_case xtask forecast::tests::test_fy2026_persistence_baselines_on_registered_files
 stage test_timestamp ignored_case fmine-io forecast::timestamp::tests::timestamp_public_receipt_binds_digest_and_explicit_roots
+# bd-vnik.1. The workbook fetcher does not supply the local sentence capture.
+sentences=corpus_of_input_docs/labelled/lint_sentences.tsv
+if [[ -e "$sentences" || -L "$sentences" ]]; then
+  stage test_numtok_mda numtok_mda
+else
+  printf '{"stage":"test_numtok_mda","status":"unavailable","missing":"%s"}\n' "$sentences"
+fi
 stage test_public cargo test -p fmine-public -- --ignored --skip barrick_live_leaves_one_per_instance
 # Recovery and PDF-conflict checks need local two-reader transcriptions, which are never in git. This workbook
 # lane excludes public_recovery and the CLI recovery/PDF-conflict checks; they run with the supplied local inputs.

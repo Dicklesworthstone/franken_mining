@@ -273,7 +273,16 @@ fn following_year(text: &str, at: usize) -> (usize, Option<u16>) {
     if let Some(end) = phrase(text, next, "of") {
         next = spaces(text, end);
     }
-    match four_year(text, next).filter(|(end, _)| !after_word(text, *end)) {
+    // A period label can precede a quantity directly. Only consume a bare
+    // year, never the first four digits of an amount or a numeric range.
+    match four_year(text, next).filter(|&(end, _)| {
+        if after_word(text, end) || !amount(text, next, None).is_some_and(|n| n.span().1 == end) {
+            return false;
+        }
+        !range_operand(text, end)
+            .and_then(|right| text.as_bytes().get(right))
+            .is_some_and(u8::is_ascii_digit)
+    }) {
         Some((end, year)) => (end, Some(year)),
         None => (at, None),
     }
@@ -794,21 +803,26 @@ fn amount(text: &str, start: usize, inherited: Option<Currency>) -> Option<Token
     }))
 }
 
-fn number(text: &str, at: usize) -> Option<Token> {
-    let token = amount(text, at, None)?;
-    let next = spaces(text, token.span().1);
+fn range_operand(text: &str, after_left: usize) -> Option<usize> {
+    let next = spaces(text, after_left);
     let end = if let Some(end) = phrase(text, next, "to") {
         end
-    } else if let Some(c) = text
-        .get(next..)
-        .and_then(|s| s.chars().next())
-        .filter(|c| matches!(c, '-' | '–' | '—'))
-    {
-        next + c.len_utf8()
     } else {
+        let c = text
+            .get(next..)?
+            .chars()
+            .next()
+            .filter(|c| matches!(c, '-' | '–' | '—'))?;
+        next + c.len_utf8()
+    };
+    Some(spaces(text, end))
+}
+
+fn number(text: &str, at: usize) -> Option<Token> {
+    let token = amount(text, at, None)?;
+    let Some(right_start) = range_operand(text, token.span().1) else {
         return Some(token);
     };
-    let right_start = spaces(text, end);
     let inherited = match &token {
         Token::Number(n) => n.currency,
         _ => None,
@@ -1168,6 +1182,43 @@ mod tests {
         }
         assert!(tokenize("first quarterly report").is_empty());
         assert_eq!(one("12 metering stations").unit, None);
+    }
+
+    #[test]
+    fn optional_period_year_cannot_consume_a_quantity() {
+        for label in ["Q1", "first quarter", "H1", "second half", "nine months"] {
+            for printed in [
+                "1234.50",
+                "1200–1500 tonnes",
+                "1200 - 1500 tonnes",
+                "1200 to 1500 tonnes",
+                "1234 CAD",
+                "1200 metres",
+                "1100%",
+            ] {
+                let tokens = tokenize(&format!("{label} {printed}"));
+                let [Token::Period { span, .. }, Token::Number(n)] = tokens.as_slice() else {
+                    panic!("expected a period and {printed}: {tokens:?}");
+                };
+                assert_eq!(*span, (0, label.len()));
+                assert_eq!(n.raw, printed);
+            }
+        }
+        for printed in ["Q1 2026 — $15m", "Q1 2026 CAD 15", "Q1 2026, 15 tonnes"] {
+            assert!(
+                matches!(
+                    tokenize(printed).first(),
+                    Some(Token::Period {
+                        span: (0, 7),
+                        kind: PeriodTok::Quarter {
+                            q: 1,
+                            year: Some(2026)
+                        }
+                    })
+                ),
+                "{printed}"
+            );
+        }
     }
 
     #[test]

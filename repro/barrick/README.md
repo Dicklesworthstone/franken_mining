@@ -815,6 +815,13 @@ not. `repro/barrick/ci_real_files.sh` runs the local workbook checks, including 
 timestamp tests. It uses one release executable for both cutoffs, repeat runs, citation verification and
 the two missing or altered source controls. Each cutoff must match the latest pin for its own registry epoch.
 
+The same script runs `test_numtok_mda` when `corpus_of_input_docs/labelled/lint_sentences.tsv` is present.
+The workbook fetcher does not supply it. To reconstruct it from the ten registered 2024Q1–2026Q2
+MD&A PDFs, follow the Poppler instructions in `crates/fmine-io/tests/numtok_mda.rs`. Run the test
+on the machine holding the local capture. The script reports an absent capture as `unavailable`
+and fails on a changed capture or an empty test selection. The counts measure agreement with one
+reader. Independent labelling and adjudication remain open under bd-vnik.1.
+
 ## If something does not match
 
 | Symptom | Meaning |
