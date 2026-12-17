@@ -146,6 +146,12 @@ fn domain(what: impl Into<String>) -> Refusal {
 }
 
 fn prepare(input: &BrickSnapshotInput) -> Result<Prepared, Refusal> {
+    if input.data_vintage == Digest32([0; 32]) {
+        return Err(Refusal::new(
+            RefusalCode::StaleAnchor502,
+            "incremental bricks require a data vintage",
+        ));
+    }
     if input.code_revision.trim().is_empty()
         || input.support_id.trim().is_empty()
         || input.crs.trim().is_empty()
@@ -493,6 +499,15 @@ pub fn update_brick_snapshot(
         ));
     }
     let next = prepare(next_input)?;
+    // Both inventories are in canonical ID order, so input order alone never refuses.
+    if previous.input.data_vintage == next.input.data_vintage
+        && previous.input.conditioning != next.input.conditioning
+    {
+        return Err(Refusal::new(
+            RefusalCode::StaleAnchor502,
+            "incremental observations changed under the same data vintage",
+        ));
+    }
     let mut broad_reasons = broad_reasons(&previous.input, &next.input);
     if old_recipe_digest != next.recipe_digest && broad_reasons.is_empty() {
         broad_reasons.push("recipe_changed".into());
@@ -590,6 +605,11 @@ fn broad_reasons(old: &BrickSnapshotInput, next: &BrickSnapshotInput) -> Vec<Str
         (
             !old.dependency_complete || !next.dependency_complete,
             "dependencies_incomplete",
+        ),
+        // One domain's inventory cannot show which neighbours a soft contact admits.
+        (
+            old.summary_meta.soft_contact || next.summary_meta.soft_contact,
+            "soft_contact",
         ),
         (
             old.code_revision != next.code_revision,

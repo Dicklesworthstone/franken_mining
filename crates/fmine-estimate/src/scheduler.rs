@@ -11,19 +11,16 @@
 //! tonnage-grade summaries, per-brick BLAKE3 digests, and realization Merkle roots regardless of
 //! `tile_bricks` partition size.
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeSet;
 
 use fmine_core::codec::Encoder;
 use fmine_core::hash::{Digest32, blake3_hash};
 use fmine_evidence::{EvidenceClass, Refusal, RefusalCode};
-use fmine_geostat::model::{Ranges, Rotation};
-use fmine_geostat::samples::SampleSet;
+use fmine_geostat::DryBulkDensity;
 use fmine_geostat::sim::{
-    BRICK_NODES, BrickCoord, BrickCutoffAccumulation, BrickRegenSpec, ConditioningPoint,
-    NormalScoreTransform, OriginalValue, SmuSummaryMeta, SparseBrickSummaryGrid, brick_merkle_root,
+    BRICK_NODES, BrickCoord, BrickRegenSpec, ConditioningPoint, NormalScoreTransform,
+    SmuSummaryMeta, SparseBrickSummaryGrid,
 };
-use fmine_geostat::spatial_index::{AnisotropicSpatialIndex, SearchConstraints};
-use fmine_geostat::{DryBulkDensity, Length};
 use fmine_runtime::budget::{Budget, Meter, OnExhaust};
 use fmine_units::{Contained, Dry, Grade, Mass, Qty};
 
@@ -80,13 +77,13 @@ pub struct ScheduledBrickRecord {
 /// `schedule_digest` are **bit-identical** across any choice of `tile_bricks`.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TiledBrickScheduleReport {
-    /// Unique bricks reduced, including reused contributions during a refresh.
+    /// Unique `8×8×8` bricks processed in canonical `BrickCoord` order.
     pub bricks_processed: usize,
     /// Number of tiles dispatched (`ceil(bricks_processed / tile_bricks)`).
     pub tiles_processed: usize,
     /// Realizations generated per brick.
     pub realizations: u32,
-    /// Active SMU summary voxels materialized in this run's sparse `VdbGrid`.
+    /// Active SMU summary voxels stored in the sparse `VdbGrid`.
     pub active_smu_voxels: u64,
     /// Estimated resident bytes per active SMU summary block (`<= 64 B/block` target, `G-STRATA-5`).
     pub resident_bytes_per_block: u64,
@@ -148,24 +145,6 @@ pub fn execute_tiled_brick_schedule(
     transform: &NormalScoreTransform,
     base_meta: &SmuSummaryMeta,
     cfg: &BrickTileScheduleConfig,
-) -> Result<TiledBrickScheduleReport, Refusal> {
-    schedule(spec, coords, conditioning, transform, base_meta, cfg, None)
-}
-
-#[derive(Clone)]
-struct CachedBrick {
-    totals: BrickCutoffAccumulation,
-    digests: Vec<Digest32>,
-}
-
-fn schedule(
-    spec: &BrickRegenSpec,
-    coords: &[BrickCoord],
-    conditioning: &[ConditioningPoint],
-    transform: &NormalScoreTransform,
-    base_meta: &SmuSummaryMeta,
-    cfg: &BrickTileScheduleConfig,
-    mut cache: Option<&mut BTreeMap<BrickCoord, CachedBrick>>,
 ) -> Result<TiledBrickScheduleReport, Refusal> {
     if cfg.tile_bricks == 0 {
         return Err(Refusal::new(
@@ -262,15 +241,7 @@ fn schedule(
                     ),
                 )
             })?;
-            let rebuild = tile_coords
-                .iter()
-                .filter(|coord| {
-                    cache
-                        .as_ref()
-                        .is_none_or(|stored| !stored.contains_key(*coord))
-                })
-                .count();
-            let tile_cost = (rebuild as u64)
+            let tile_cost = (tile_coords.len() as u64)
                 .saturating_mul(BRICK_NODES as u64)
                 .saturating_mul(u64::from(cfg.realizations));
             m.charge(tile_cost, 0).map_err(|stop| {
@@ -285,34 +256,16 @@ fn schedule(
 
         tiles_processed += 1;
         for &coord in tile_coords {
-            let acc = if let Some(old) = cache.as_ref().and_then(|stored| stored.get(&coord)) {
-                old.totals
-            } else {
-                let totals = sparse
-                    .populate_brick_with_cutoffs(
-                        spec,
-                        coord,
-                        cfg.realizations,
-                        conditioning,
-                        transform,
-                        &meta,
-                    )
-                    .map_err(|e| e.to_refusal())?;
-                if let Some(stored) = cache.as_mut() {
-                    let digests = (0..cfg.realizations)
-                        .map(|r| {
-                            sparse.expected_brick_digest(coord, r).ok_or_else(|| {
-                                Refusal::new(
-                                    RefusalCode::DigestMismatch505,
-                                    "missing regenerated brick",
-                                )
-                            })
-                        })
-                        .collect::<Result<_, _>>()?;
-                    stored.insert(coord, CachedBrick { totals, digests });
-                }
-                totals
-            };
+            let acc = sparse
+                .populate_brick_with_cutoffs(
+                    spec,
+                    coord,
+                    cfg.realizations,
+                    conditioning,
+                    transform,
+                    &meta,
+                )
+                .map_err(|e| e.to_refusal())?;
 
             for k in 0..n_cutoffs {
                 per_brick_tonnes[k].push(acc.sum_prob_above[k].value() * smu_dry_tonnes);
@@ -344,15 +297,7 @@ fn schedule(
     }
 
     let realization_merkle_roots: Vec<Digest32> = (0..cfg.realizations)
-        .map(|r| match cache.as_ref() {
-            None => sparse.merkle_root_for_realization(r),
-            Some(stored) => brick_merkle_root(
-                &stored
-                    .iter()
-                    .map(|(&coord, b)| (coord, b.digests[r as usize]))
-                    .collect::<Vec<_>>(),
-            ),
-        })
+        .map(|r| sparse.merkle_root_for_realization(r))
         .collect();
 
     let stats = sparse.memory_stats();
@@ -420,265 +365,4 @@ fn neumaier_sum(values: &[f64]) -> f64 {
         sum = t;
     }
     sum + comp
-}
-
-/// One complete, already as-of-filtered domain in the grid's projected CRS.
-/// Samples are in original units, in the tie-breaking order used by Simple Kriging.
-#[derive(Clone, Copy)]
-pub struct DomainCut<'a> {
-    pub vintage: Digest32,
-    pub samples: &'a SampleSet,
-    pub spec: &'a BrickRegenSpec,
-    pub transform: &'a NormalScoreTransform,
-    pub meta: &'a SmuSummaryMeta,
-    pub config: &'a BrickTileScheduleConfig,
-    /// False when the adapter cannot certify local dependencies (e.g. changing contacts).
-    pub local_dependencies_known: bool,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum RebuildCause {
-    Initial,
-    UnknownDependencies,
-    SupportOrCrs,
-    ModelOrSpec,
-    Transform,
-    SummarySettings,
-    Neighbourhood,
-    NearestDistance,
-}
-
-/// Immutable reader anchor. Only compact contributions and digests survive a run.
-/// The adapter owns page placement, reads and atomic publication.
-pub struct DomainSnapshot<'a> {
-    cut: DomainCut<'a>,
-    pages: &'a BTreeMap<BrickCoord, u64>,
-    cache: BTreeMap<BrickCoord, CachedBrick>,
-    report: TiledBrickScheduleReport,
-    affected: BTreeMap<BrickCoord, RebuildCause>,
-}
-
-impl<'a> DomainSnapshot<'a> {
-    pub fn build(
-        cut: DomainCut<'a>,
-        pages: &'a BTreeMap<BrickCoord, u64>,
-    ) -> Result<Self, Refusal> {
-        let affected = pages.keys().map(|&c| (c, RebuildCause::Initial)).collect();
-        Self::run(cut, pages, BTreeMap::new(), affected)
-    }
-
-    pub fn report(&self) -> &TiledBrickScheduleReport {
-        &self.report
-    }
-
-    pub fn vintage(&self) -> Digest32 {
-        self.cut.vintage
-    }
-
-    pub fn affected(&self) -> &BTreeMap<BrickCoord, RebuildCause> {
-        &self.affected
-    }
-
-    pub fn touched_pages(&self) -> BTreeSet<u64> {
-        self.affected.keys().map(|c| self.pages[c]).collect()
-    }
-
-    /// Rebuild against the same page layout. `observed` contains the folded digests
-    /// read back by the adapter. Omission, extra pages and mismatches refuse before reuse.
-    pub fn refresh<'b>(
-        &self,
-        next: DomainCut<'b>,
-        observed: &BTreeMap<BrickCoord, Digest32>,
-    ) -> Result<DomainSnapshot<'b>, Refusal>
-    where
-        'a: 'b,
-    {
-        if observed.len() != self.cache.len()
-            || self
-                .cache
-                .iter()
-                .any(|(coord, old)| observed.get(coord) != Some(&old.totals.folded_brick_digest))
-        {
-            return Err(Refusal::new(
-                RefusalCode::DigestMismatch505,
-                "prior brick set differs from the reader anchor",
-            ));
-        }
-        let old = self.cut;
-        if old.vintage == next.vintage && old.samples != next.samples {
-            return Err(Refusal::new(
-                RefusalCode::StaleAnchor502,
-                "changed samples under the same data vintage",
-            ));
-        }
-        let broad = if !old.local_dependencies_known
-            || !next.local_dependencies_known
-            || old.meta.soft_contact
-            || next.meta.soft_contact
-        {
-            Some(RebuildCause::UnknownDependencies)
-        } else if old.samples.crs() != next.samples.crs()
-            || old.samples.support() != next.samples.support()
-        {
-            Some(RebuildCause::SupportOrCrs)
-        } else if old.spec != next.spec {
-            Some(RebuildCause::ModelOrSpec)
-        } else if old.transform != next.transform {
-            Some(RebuildCause::Transform)
-        } else if old.meta != next.meta
-            || old.config.realizations != next.config.realizations
-            || old.config.cutoffs_gpt != next.config.cutoffs_gpt
-            || old.config.dry_bulk_density != next.config.dry_bulk_density
-        {
-            Some(RebuildCause::SummarySettings)
-        } else {
-            None
-        };
-        let mut affected = BTreeMap::new();
-        if let Some(reason) = broad {
-            affected.extend(self.pages.keys().map(|&c| (c, reason)));
-        } else if old.samples != next.samples {
-            let before = Neighbours::new(old)?;
-            let after = Neighbours::new(next)?;
-            'bricks: for &coord in self.pages.keys() {
-                for node in next.spec.grid.brick_node_coords(coord) {
-                    if let Some(reason) = before.change(&after, node)? {
-                        if reason == RebuildCause::UnknownDependencies {
-                            affected.extend(self.pages.keys().map(|&c| (c, reason)));
-                            break 'bricks;
-                        }
-                        affected.insert(coord, reason);
-                        break;
-                    }
-                }
-            }
-        }
-        let retained = self
-            .cache
-            .iter()
-            .filter(|(c, _)| !affected.contains_key(*c))
-            .map(|(&c, old)| (c, old.clone()))
-            .collect();
-        DomainSnapshot::run(next, self.pages, retained, affected)
-    }
-
-    fn run(
-        cut: DomainCut<'a>,
-        pages: &'a BTreeMap<BrickCoord, u64>,
-        mut cache: BTreeMap<BrickCoord, CachedBrick>,
-        affected: BTreeMap<BrickCoord, RebuildCause>,
-    ) -> Result<Self, Refusal> {
-        if cut.vintage == Digest32([0; 32]) {
-            return Err(Refusal::new(
-                RefusalCode::StaleAnchor502,
-                "missing domain data vintage",
-            ));
-        }
-        let points = cut
-            .samples
-            .samples()
-            .iter()
-            .map(|s| {
-                let score = cut
-                    .transform
-                    .forward(OriginalValue(s.value))
-                    .map_err(|e| e.to_refusal())?;
-                Ok(ConditioningPoint {
-                    pos_m: [s.east_m, s.north_m, s.up_m],
-                    value: score.0,
-                })
-            })
-            .collect::<Result<Vec<_>, Refusal>>()?;
-        let coords = pages.keys().copied().collect::<Vec<_>>();
-        let report = schedule(
-            cut.spec,
-            &coords,
-            &points,
-            cut.transform,
-            cut.meta,
-            cut.config,
-            Some(&mut cache),
-        )?;
-        Ok(Self {
-            cut,
-            pages,
-            cache,
-            report,
-            affected,
-        })
-    }
-}
-
-struct Neighbours<'a> {
-    cut: DomainCut<'a>,
-    kriging: AnisotropicSpatialIndex,
-    physical: AnisotropicSpatialIndex,
-}
-
-impl<'a> Neighbours<'a> {
-    fn new(cut: DomainCut<'a>) -> Result<Self, Refusal> {
-        let search = cut.spec.search;
-        let metre = Ranges {
-            major_m: Qty::new(1.0),
-            semi_m: Qty::new(1.0),
-            minor_m: Qty::new(1.0),
-        };
-        let build = |radii, rotation| {
-            AnisotropicSpatialIndex::build(cut.samples, radii, rotation, None)
-                .map_err(|e| e.to_refusal())
-        };
-        Ok(Self {
-            cut,
-            kriging: build(search.radii, search.rotation)?,
-            // East, north, up in exactly the order used by the SMU distance sum.
-            // Azimuth zero would rotate by 90 degrees before the reduction.
-            physical: build(
-                metre,
-                Rotation {
-                    azimuth_deg: Qty::new(90.0),
-                    ..Rotation::NONE
-                },
-            )?,
-        })
-    }
-
-    fn change(&self, new: &Self, node: [Qty<Length>; 3]) -> Result<Option<RebuildCause>, Refusal> {
-        let search = self.cut.spec.search;
-        let constraints = SearchConstraints::unconstrained(search.min_samples, search.max_samples);
-        let selected = |index: &AnisotropicSpatialIndex| {
-            index
-                .query(node, &constraints)
-                .map(|(hits, _)| hits)
-                .map_err(|e| e.to_refusal())
-        };
-        let before = selected(&self.kriging)?;
-        let after = selected(&new.kriging)?;
-        // Compare the actual ordered neighbours, not transient sample ordinals.
-        if before.len() != after.len()
-            || before.iter().zip(&after).any(|(l, r)| {
-                let a = self.cut.samples.samples()[l.sample_index];
-                let b = new.cut.samples.samples()[r.sample_index];
-                a != b
-                    || self.cut.samples.holes()[a.hole as usize]
-                        != new.cut.samples.holes()[b.hole as usize]
-            })
-        {
-            return Ok(Some(RebuildCause::Neighbourhood));
-        }
-        // SMU distance-to-data is Euclidean and has no kriging radius cap.
-        let nearest = |set: &Self| -> Result<Option<u64>, Refusal> {
-            let mut one = SearchConstraints::unconstrained(0, 1);
-            // Keep the squared search radius finite. If even this misses a
-            // nonempty population, the entire domain must be regenerated.
-            one.search_radius_scale = Qty::new(1e150);
-            let (hits, _) = set.physical.query(node, &one).map_err(|e| e.to_refusal())?;
-            Ok(hits.first().map(|h| h.whitened_distance.value().to_bits()))
-        };
-        let a = nearest(self)?;
-        let b = nearest(new)?;
-        if (a.is_none() && !self.physical.is_empty()) || (b.is_none() && !new.physical.is_empty()) {
-            return Ok(Some(RebuildCause::UnknownDependencies));
-        }
-        Ok((a != b).then_some(RebuildCause::NearestDistance))
-    }
 }

@@ -170,6 +170,7 @@ fn removing_last_observation_restores_the_unconditional_field() {
     before.conditioning.truncate(1);
     let old = build_brick_snapshot(&before).unwrap();
     let mut after = before.clone();
+    after.data_vintage = blake3_hash(b"withdrawn");
     after.conditioning.clear();
     let changed = update_brick_snapshot(&old, old.report().anchor_digest, &after).unwrap();
     assert_eq!((changed.rebuilt_bricks, changed.reused_bricks), (1, 0));
@@ -192,6 +193,7 @@ fn distant_sample_changes_nearest_metadata_even_without_kriging_influence() {
     before.conditioning = vec![record("distant", 40.0, 0.0)];
     let old = build_brick_snapshot(&before).unwrap();
     let mut after = before.clone();
+    after.data_vintage = blake3_hash(b"resurveyed");
     after.conditioning[0].point.pos_m[0] = Qty::new(30.0);
     let changed = update_brick_snapshot(&old, old.report().anchor_digest, &after).unwrap();
     assert_eq!(
@@ -228,6 +230,7 @@ fn boundary_and_equal_distance_ties_use_the_same_selection_as_regeneration() {
     before.conditioning = vec![edge];
     let old = build_brick_snapshot(&before).unwrap();
     let mut after = before.clone();
+    after.data_vintage = blake3_hash(b"past-the-boundary");
     after.conditioning[0].point.pos_m[2] = Qty::new(-0.500_000_000_000_000_2);
     let changed = update_brick_snapshot(&old, old.report().anchor_digest, &after).unwrap();
     assert!(
@@ -277,6 +280,55 @@ fn changed_global_recipes_and_uncertain_dependencies_force_full_rebuilds() {
         );
         assert!(!changed.broad_reasons.is_empty());
         compare_full(&after, &changed.snapshot);
+    }
+}
+
+#[test]
+fn soft_contacts_rebuild_the_domain_even_when_nothing_changed() {
+    let hard = fixture();
+    let mut soft = hard.clone();
+    soft.summary_meta.soft_contact = true;
+    for (before, after) in [(&soft, &soft), (&soft, &hard), (&hard, &soft)] {
+        let old = build_brick_snapshot(before).unwrap();
+        let changed = update_brick_snapshot(&old, old.report().anchor_digest, after).unwrap();
+        assert_eq!((changed.rebuilt_bricks, changed.reused_bricks), (2, 0));
+        assert!(changed.broad_reasons.contains(&"soft_contact".into()));
+        compare_full(after, &changed.snapshot);
+    }
+}
+
+#[test]
+fn changed_observations_need_a_new_data_vintage() {
+    let before = fixture();
+    let old = build_brick_snapshot(&before).unwrap();
+    for variant in 0..4 {
+        let mut after = before.clone();
+        match variant {
+            0 => after.conditioning[0].point.value = Qty::new(2.0),
+            1 => after.conditioning.push(record("entering", 4.5, 1.5)),
+            2 => {
+                after.conditioning.pop();
+            }
+            _ => after.conditioning[0].page_id = "page-corrected-custody".into(),
+        }
+        let refused = update_brick_snapshot(&old, old.report().anchor_digest, &after).unwrap_err();
+        assert_eq!(
+            refused.code,
+            RefusalCode::StaleAnchor502.as_str(),
+            "variant {variant}"
+        );
+        // The same observations are admitted once the adapter declares a new cut.
+        after.data_vintage = blake3_hash(b"declared-correction");
+        let changed = update_brick_snapshot(&old, old.report().anchor_digest, &after).unwrap();
+        compare_full(&after, &changed.snapshot);
+    }
+    let mut undated = before.clone();
+    undated.data_vintage = Digest32([0; 32]);
+    for refused in [
+        build_brick_snapshot(&undated).unwrap_err(),
+        update_brick_snapshot(&old, old.report().anchor_digest, &undated).unwrap_err(),
+    ] {
+        assert_eq!(refused.code, RefusalCode::StaleAnchor502.as_str());
     }
 }
 
@@ -352,6 +404,7 @@ fn interrupted_update_preserves_old_snapshot_and_retry_matches_full_rebuild() {
     let old = build_brick_snapshot(&before).unwrap();
     let original = old.report().clone();
     let mut after = before.clone();
+    after.data_vintage = blake3_hash(b"corrected-values");
     for record in &mut after.conditioning {
         record.point.value = Qty::new(1.5);
     }
