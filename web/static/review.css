@@ -90,7 +90,17 @@
 .review th { font-family: var(--sans); color: var(--text) }
 .review th:first-child { text-align: left }
 .review tbody td:nth-child(2) { color: var(--life-2) }
-#north-mara { scroll-margin-top: 4rem }
+#north-mara, #cost-evidence, #cost-sources { scroll-margin-top: 4rem }
+#cost-evidence h3 { font-size: clamp(1.45rem, 3vw, 2.2rem); line-height: 1.15; margin-top: 2em }
+#cost-evidence .subtotal { background: var(--panel); font-weight: 650 }
+#cost-evidence td { color: var(--text) }
+#cost-evidence td span { color: var(--muted); font-size: .85em }
+#cost-evidence summary { color: var(--sky) }
+#cost-evidence .exception summary { color: var(--life-2); font-weight: 750 }
+#cost-evidence details div { max-width: 38ch; margin-left: auto; padding: .75rem; text-align: left; background: var(--panel); font-family: var(--sans) }
+#cost-evidence .volume-checks { table-layout: fixed }
+#cost-evidence .volume-checks thead th:first-child { width: 26% }
+#cost-evidence .volume-checks td { vertical-align: top }
 .cost-rates b { font-size: clamp(1.05rem, 1.7vw, 1.4rem) }
 .cost-rates > div:last-child b { color: var(--sky) }
 #north-mara .cost-bar { position: relative; width: 30%; background: linear-gradient(to right, transparent calc(50% - .5px), var(--muted) 50%, transparent calc(50% + .5px)) }
@@ -177,6 +187,20 @@
   .variances small span { font-size: 0 }
   .variances small span::before { content: "0"; font-size: .63rem }
 }
+@media screen and (max-width: 760px) {
+  #cost-evidence table, #cost-evidence tbody { display: block }
+  #cost-evidence thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden }
+  #cost-evidence tbody tr { display: grid; grid-template-columns: 1fr 1fr .8fr; border-top: 1px solid var(--line-2); padding: .6rem .25rem }
+  #cost-evidence .volume-checks tbody tr { grid-template-columns: 1fr }
+  #cost-evidence tbody th { grid-column: 1 / -1; width: auto }
+  #cost-evidence :is(th, td) { border: none; text-align: left; padding: .3rem 0; font-size: .92rem }
+  #cost-evidence td::before { display: block; font: .8rem var(--sans); color: var(--muted); margin-bottom: .2rem }
+  #cost-evidence td:nth-child(2)::before { content: "Q2 2025" }
+  #cost-evidence td:nth-child(3)::before { content: "Q2 2026" }
+  #cost-evidence td:nth-child(4)::before { content: "Change" }
+  #cost-evidence details div { margin-left: 0 }
+  #cost-evidence summary { padding-block: .15rem }
+}
 @media screen and (max-width: 470px) {
   .review table, .review tbody { display: block }
   .review thead { position: absolute; width: 1px; height: 1px; clip-path: inset(50%); overflow: hidden }
@@ -225,7 +249,15 @@
   .review:has(#gold-only:checked) > :not(#gold) { display: none }
   .review:has(#gold-only:checked) > #gold { break-before: auto; border: none }
   .review:has(#cost-only:checked) > :not(#north-mara) { display: none }
-  .review:has(#cost-only:checked) > #north-mara { break-before: auto; border: none }
+  .review:has(#cost-both:checked) > :not(#north-mara, #cost-evidence) { display: none }
+  .review:has(#cost-only:checked, #cost-both:checked) > #north-mara { break-before: auto; border: none }
+  #cost-evidence { font-size: 9.5pt; padding: 0; border: none; line-height: 1.32 }
+  #cost-evidence h3 { font-size: 15pt; margin-top: .9rem }
+  #cost-evidence > * + * { margin-top: .4rem }
+  #cost-evidence th, #cost-evidence td { font-size: 8.5pt; padding-block: .17rem }
+  #cost-evidence summary { display: block; padding: 0; font-size: 8.2pt; text-decoration: none }
+  #cost-evidence summary::marker { content: "" }
+  #cost-status { font-size: 9pt }
   #north-mara { font-size: 10pt; line-height: 1.36; padding-block: .35rem }
   #north-mara > * + * { margin-top: .46rem }
   #north-mara th, #north-mara td { padding-block: .27rem }

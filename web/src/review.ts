@@ -2,7 +2,8 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { escape, repo } from "./layout";
-import { costBridge, gradeTest, mara, salesTest, usd } from "./cost";
+import { cashCosts, costBridge, costColumn, costLines, gradeTest, mara, salesRange, salesRows, salesTest,
+  sustaining, totalCosts, usd } from "./cost";
 import { assessGold, goldFinding, type GoldQuarter } from "./gold";
 import { goldTemplates, sampleWindow } from "./gold-exports";
 import { decision, holdbacks, micro, pocketResult } from "./reconciliation";
@@ -23,8 +24,10 @@ function registry(issuer: string) {
 export function costSources() {
   const books = registry("barrick") as { url_prefix: string; source: (Pin & { quarter: string; kind: string; path: string })[];
     share: { subject: string; num: number; den: number }[] };
-  const [share, ...other] = books.share.filter(s => s.subject === "North Mara");
-  if (other.length || share?.num !== 21 || share.den !== 25) throw Error("Recheck North Mara ownership.");
+  for (const site of salesRows) {
+    const [share, ...other] = books.share.filter(s => s.subject === site.name);
+    if (other.length || share?.num !== site.num || share.den !== site.den) throw Error(`Recheck ${site.name} ownership.`);
+  }
   return mara.flatMap(({ year, column, totalRow, rateRow, costHash, mineHash, footnote }) => {
     const pin = (kind: string, hash: string, locator: string) => {
       const [book, ...others] = books.source.filter(b => b.quarter === year + "Q2" && b.kind === kind);
@@ -153,7 +156,8 @@ function costReview(offline: boolean) {
       ${usd(mara[1].grossRate, 0)}/oz imply ${oz(volume.impliedLow)}–${oz(volume.impliedHigh)} oz after rounding.
       Reported sales of ${b.sold},000 oz allow ${oz(volume.low)}–${oz(volume.high)} oz.
       The ranges ${volume.overlaps ? "overlap" : "do not overlap"}. The same test ${salesTest(mara[0]).overlaps ? "passes" : "fails"} in Q2 2025.
-      Request unrounded sales and the basis of each rate before inferring an error.</p>
+      Request unrounded sales and the basis of each rate before inferring an error.
+      <a class="screen" href="#cost-evidence">Compare the mines and trace the cost lines ↓</a></p>
     <table><thead><tr><th scope="col">Effect</th><th aria-hidden="true"></th><th scope="col">USD/oz sold</th><th scope="col">Rounding range</th></tr></thead>
       <tbody>${rows}</tbody></table>
     <p class="note">Processed tonnes fell from ${a.tonnesKt},000 to ${b.tonnesKt},000, grade from ${a.grade.toFixed(2)} to ${b.grade.toFixed(2)} g/t,
@@ -173,7 +177,7 @@ function costReview(offline: boolean) {
     <p class="note">Public calculation · The log-mean method splits the recomputed change without ordering the effects.
       Ranges allow half a displayed unit per input. The AISC breakdown allows US$0.5m per component (12 then 11).
       Only the separate cost-of-sales check applies the share to a gross amount.</p>
-    <div class="cost-sources">${sources}</div>
+    <div class="cost-sources" id="cost-sources">${sources}</div>
     ${offline ? `<div class="screen" data-interactive hidden><label for="cost-books">Recheck all four original workbooks locally</label>
       <input id="cost-books" type="file" accept=".xlsx" multiple autocomplete="off"></div>
       <output id="cost-status" aria-live="polite">Reference calculation. Local workbooks have not been checked.</output>` :
@@ -181,6 +185,74 @@ function costReview(offline: boolean) {
     <div data-interactive hidden class="actions screen">
       <label><input id="cost-only" type="checkbox" autocomplete="off"> Print only North Mara</label>
       <button class="btn" id="cost-print" type="button">Print or save PDF</button>
+    </div>
+  </section>`;
+}
+
+function costEvidence() {
+  const mines = { fits: 0, total: 0 }, groups = { fits: 0, total: 0 };
+  const volume = (oz: number) => (oz / 1000).toFixed(3);
+  const rows = salesRows.map(site => {
+    const count = site.aggregate ? groups : mines;
+    const share = 100 * site.num / site.den;
+    const values = site.periods.map((point, i) => {
+      if (!point) return `<td>${i === 0 ? "No sales" : "No column"}</td>`;
+      const { column, labelRow, gross, sold, rate } = point;
+      const { year, totalRow, footnote } = mara[i]!;
+      const { impliedLow, impliedHigh, overlaps, low, high } = salesRange(point, site);
+      count.total++;
+      if (overlaps) count.fits++;
+      return `<td${overlaps ? "" : ' class="exception"'}><details>
+        <summary>${overlaps ? "" : "Check · "}${sold} / ${volume(impliedLow)}–${volume(impliedHigh)}
+          <span>${column} · A${labelRow}</span></summary>
+        <div class="screen">${overlaps ? "Ranges overlap" : "Ranges do not overlap"}. Reported sales allow
+          ${low.toLocaleString("en-US")}–${high.toLocaleString("en-US")} oz.
+          Gross cost of sales ${usd(gross, 0)}m × ${share}% ÷ ${usd(rate, 0)}/oz gives the implied volume before rounding.
+          <code>Q2 ${year}!${column}5, ${column}${totalRow - 8}, ${column}${totalRow + 1}, ${column}${totalRow + 2}, ${footnote} · QTD!A${labelRow}</code>
+        </div></details></td>`;
+    }).join("");
+    return `<tr${site.aggregate ? ' class="subtotal"' : ""}><th scope="row">${site.name} · ${share}%</th>${values}</tr>`;
+  }).join("");
+  const columns = [costColumn(0), costColumn(1)];
+  const lines = costLines.map(l => {
+    const [a, b] = l.amounts;
+    const cells = columns.map((entries, i) => {
+      const entry = entries.find(e => e.line === l);
+      return entry ? `<td>${entry.amount} <span>${mara[i]!.column}${entry.row}</span></td>` : "<td>—</td>";
+    }).join("");
+    const change = a === null || b === null ? "—" :
+      (b > a ? "+" : "") + (b - a) + (Math.abs(b - a) <= 1 ? "†" : "");
+    return `<tr${l.total ? ' class="subtotal"' : ""}><th scope="row">${l.name}</th>${cells}<td>${change}</td></tr>`;
+  }).join("");
+  const increase = ({ amounts: [a, b] }: typeof cashCosts) => {
+    if (a === null || b === null) throw Error("Both cost lines are required.");
+    return b - a;
+  };
+  const cash = increase(cashCosts), total = increase(totalCosts);
+  const gap = salesTest(mara[1]);
+  return `<section class="review-page" id="cost-evidence">
+    <p class="micro">Barrick · Original Q2 releases · Gold cost of sales</p>
+    <h2>Was North Mara the only exception?</h2>
+    <p><b>${mines.fits} of ${mines.total} mine checks fit.</b> At North Mara in Q2 2026, the implied volume falls at least
+      ${gap.low - gap.impliedHigh} oz short of reported sales after allowing for rounding.
+      We checked Nevada Gold Mines separately (${groups.fits}/${groups.total} fit) because its total includes four of these mines.</p>
+    <p class="note">Reported sales (±0.5 thousand oz) / range implied by gross cost and rate, in thousands of attributable ounces.
+      Each pair gives the AISC column and Mine Stats QTD ownership cell. <span class="screen">Select a result to see the calculation.</span></p>
+    <table class="volume-checks"><thead><tr><th scope="col">Mine · share</th><th scope="col">Q2 2025 · sold / implied</th>
+      <th scope="col">Q2 2026 · sold / implied</th></tr></thead><tbody>${rows}</tbody></table>
+    <p class="note">We checked columns with a nonzero operating adjustment for other owners. Three 2025 regions need separate weights.
+      AISC rows for gross cost, interest, sales and rate are 5/10/19/20 in 2025 and 5/9/18/19 in 2026. See footnotes A35 and A32 respectively.</p>
+    <h3>Where did North Mara’s ${usd(total, 0)}m increase come from?</h3>
+    <p>Cash costs rose ${usd(cash, 0)}m. The remaining ${usd(total - cash, 0)}m came from items below that subtotal.
+      Sustaining capital rose by ${usd(increase(sustaining), 0)}m. The displayed adjustment for other owners offsets part of that rise.</p>
+    <table class="signed-costs"><thead><tr><th scope="col">Signed amounts · USD millions</th><th scope="col">Q2 2025</th>
+      <th scope="col">Q2 2026</th><th scope="col">Change</th></tr></thead><tbody>${lines}</tbody></table>
+    <p class="note">† Sign not determined. Each displayed amount allows ±$0.5m and each difference ±$1m.
+      A dash means the row was absent or the label changed. Subtotals include the preceding adjustments.
+      <a href="#cost-sources">See the four original workbooks and hashes in the brief.</a></p>
+    <div data-interactive hidden class="actions screen">
+      <label><input id="cost-both" type="checkbox" autocomplete="off"> Print only the brief and supporting page</label>
+      <button class="btn" id="evidence-print" type="button">Print both pages</button>
     </div>
   </section>`;
 }
@@ -465,6 +537,7 @@ export function review(offline = false) {
     <p class="note">Independent analysis of public reports. No issuer affiliation or endorsement. No confidential data required.</p></header>
     ${publicCases()}
     ${costReview(offline)}
+    ${costEvidence()}
     <div class="review-page">${partnerCheck()}${exercise()}</div>
     ${goldReview(offline)}
     <div class="review-page">${forecasts()}${pilot()}</div>

@@ -88,6 +88,12 @@ try {
   assert.match(await page.locator("#cost-trial").innerText(), /published grade/);
   await page.locator("#cost-higher").click();
   assert.match(await page.locator("#cost-trial").innerText(), /174\.22.*1,233\.51/);
+  await page.locator('#north-mara a[href="#cost-evidence"]').click();
+  assert.equal(await page.locator("#cost-evidence details").count(), 18);
+  await page.locator("#cost-evidence .exception summary").click();
+  assert.match(await page.locator("#cost-evidence .exception").innerText(), /117m.*84%.*2,736.*QTD!A19/s);
+  await page.goBack();
+  assert.equal(new URL(page.url()).hash, "#north-mara");
   await page.goBack();
 
   // The two digests are the actual worksheets replayed by recon run.
@@ -310,6 +316,7 @@ try {
   assert(await text.locator('img[src*="/media/lineup"]').first().isVisible());
   await text.goto("/review/");
   assert.match(await text.locator("#north-mara").innerText(), /1,285.*1,233\.51.*51\.49/s);
+  assert.match(await text.locator("#cost-evidence").innerText(), /15 of 16 mine checks fit.*418 oz.*29m.*24m.*5m/s);
   assert.match(await text.locator("#shift").innerText(), /FMINE-REF-101.*US\$1,500/s);
   assert.equal(await text.locator("#forecast tbody tr").count(), 3);
   assert.equal(await text.locator("[data-interactive]:visible").count(), 0);

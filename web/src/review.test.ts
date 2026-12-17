@@ -4,7 +4,7 @@ import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { costSources, frozen, goldExample, pairs, review } from "./review";
-import { costBridge, mara, salesTest } from "./cost";
+import { costBridge, costColumn, mara, reconcileCosts, salesRange, salesRows, salesTest } from "./cost";
 import { assessGold, goldFinding, nextGoldQuarter, type GoldQuarter } from "./gold";
 import { carryGold, compareExports, goldRevision, goldTemplates, sampleWindow } from "./gold-exports";
 import { goldHandoff, reopenGold } from "./gold-handoff";
@@ -394,6 +394,47 @@ test("the North Mara gross cost check fits in 2025 and misses even allowing for 
     expect(html).toContain("36,500–37,500 oz");
     expect(html).toContain("Q2 2026!M5:M19, M21, A32");
     for (const file of costSources()) expect(html).toContain(file.sha256);
+  }
+});
+
+test("Q2 stated-share results separate the four Nevada mines from their group", () => {
+  // FACT. scripts/oracle/share_census.py, original Q2 sheets only, excluding regions (E826).
+  const outcomes = salesRows.flatMap(site => site.periods.flatMap((point, i) => {
+    if (!point) return [];
+    return [{ site: site.name, group: site.aggregate, year: mara[i]!.year, ...salesRange(point, site) }];
+  }));
+  expect(outcomes.filter(x => x.group).map(x => x.site)).toEqual(["Nevada Gold Mines", "Nevada Gold Mines"]);
+  for (const year of [2025, 2026]) expect(outcomes.filter(x => x.year === year && !x.group)).toHaveLength(8);
+  expect(outcomes.filter(x => !x.overlaps).map(x => [x.site, x.year, x.low - x.impliedHigh]))
+    .toEqual([["North Mara", 2026, 418]]);
+  const carlin = { gross: 429, sold: 166, rate: 1589 };
+  expect(salesRange(carlin, { num: 123, den: 200 })).toEqual({
+    low: 165500, high: 166500, impliedLow: 165792, impliedHigh: 166285, overlaps: true,
+  });
+  // The exact lower endpoint is 29,500 + 500/541 oz. Outward display
+  // rounding would turn this miss into a spurious one-point overlap.
+  const edge = salesRange({ gross: 10, sold: 29, rate: 270 }, { num: 21, den: 25 });
+  expect(edge.impliedLow).toBe(edge.high);
+  expect(edge.overlaps).toBeFalse();
+  expect(salesRange(carlin, { num: 1, den: 1 }).overlaps).toBeFalse();
+  for (const rate of [0, -1, 1589.5, Number.MAX_SAFE_INTEGER])
+    expect(() => salesRange({ ...carlin, rate }, { num: 123, den: 200 })).toThrow();
+});
+
+test("North Mara checks each cost entry even when a line swap or offset keeps both totals intact", () => {
+  // FACT. Original AISC sheets Q2 2025!P5:P18 and Q2 2026!M5:M17.
+  const amounts = [[84, -19, -2, 0, 0, -9, 54, 0, 0, 11, 0, 1, -2, 64],
+    [117, -23, -1, 0, -15, 78, 0, 0, 17, 0, 1, -3, 93]];
+  for (const i of [0, 1] as const) {
+    const entries = costColumn(i).map(({ line, row }) => ({ label: line.label, amount: amounts[i]![row - 5]! }));
+    expect(reconcileCosts(i, entries)).toEqual(i ? { sum: 93, lines: 11 } : { sum: 64, lines: 12 });
+    expect(entries.filter(e => e.label === "Non-controlling interests").map(e => e.amount))
+      .toEqual(i ? [-15, -3] : [-9, -2]);
+    expect(() => reconcileCosts(i, entries.slice(1))).toThrow();
+    const offsets = entries.map((e, j) => ({ ...e, amount: e.amount + (j === 1 ? -1 : j === 2 ? 1 : 0) }));
+    expect(() => reconcileCosts(i, offsets)).toThrow(/cost line [PM]6/);
+    entries[2]!.label = i ? "By-product credits" : "Costs allocated to by-products";
+    expect(() => reconcileCosts(i, entries)).toThrow(/cost line [PM]7/);
   }
 });
 

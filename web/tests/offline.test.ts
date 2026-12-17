@@ -52,11 +52,11 @@ test("North Mara checks four originals offline and keeps hypothetical grade sepa
       await picker.setInputFiles(files);
       await status.filter({ hasText: expected }).waitFor();
     };
-    const print = async (format: "A4" | "Letter" = "A4") => {
+    const print = async (format: "A4" | "Letter" = "A4", count = 1) => {
       const result = Bun.spawnSync(["pdftotext", "-layout", "-", "-"], { stdin: await page.pdf({ format }) });
       expect(result.exitCode).toBe(0);
       const text = result.stdout.toString();
-      expect(text.split("\f").filter(s => s.trim())).toHaveLength(1);
+      expect(text.split("\f").filter(s => s.trim())).toHaveLength(count);
       return text.replace(/\s/g, "");
     };
     await page.locator('a[href="#north-mara"]').click();
@@ -75,26 +75,50 @@ test("North Mara checks four originals offline and keeps hypothetical grade sepa
     await page.locator("#cost-only").check();
     expect(await page.locator("#gold-only").isChecked()).toBeFalse();
     await check([...books].reverse(), "4/4 originals verified");
+    expect(await status.innerText()).toContain("17/18 sales checks fit");
+    expect(await status.innerText()).toContain("23 signed cost entries verified");
     const paper = await print();
     expect(await print("Letter")).toBe(paper);
     for (const s of ["4/4originalsverified", "$1,233.51", "$51.49", "35,761–36,082", "36,500–37,500",
       "Illustration", "Holdproduction,salesandcostsfixed", "1.98g/t", "$174.22", "Q22026!M5:M19,M21,A32", ...sources.map(p => p.sha256)])
       expect(paper).toContain(s);
+    expect(paper).not.toContain("15of16minechecks");
+    const evidence = page.locator("#cost-evidence");
+    await section.locator('a[href="#cost-evidence"]').click();
+    expect(await evidence.locator("details").count()).toBe(18);
+    expect(await evidence.locator(".exception").count()).toBe(1);
+    await evidence.locator(".exception summary").click();
+    expect(await evidence.locator(".exception").innerText()).toContain("Q2 2026!M5, M9, M18, M19, A32 · QTD!A19");
+    await page.locator("#cost-both").check();
+    expect(await page.locator("#cost-only").isChecked()).toBeFalse();
+    const both = await print("A4", 2);
+    expect(await print("Letter", 2)).toBe(both);
+    for (const s of ["15of16minechecksfit", "418oz", "35.761–36.082", "NevadaGoldMines", "Totalcashcosts54P1178M10+24",
+      "Sustainingcapital11P1417M13+6", "TotalAISC64P1893M17+29", "Signnotdetermined", ...sources.map(p => p.sha256)])
+      expect(both).toContain(s);
+    expect(both).not.toContain("Q22026!M5,M9,M18,M19");
+    await evidence.locator('a[href="#cost-sources"]').click();
+    await page.locator("#cost-only").check();
+    expect(await page.locator("#cost-both").isChecked()).toBeFalse();
     for (const file of books) {
       const buffer = Buffer.from(file.buffer);
       buffer[0] = buffer[0]! ^ 1;
       await check(books.map(b => b === file ? { ...file, buffer } : b), "SHA-256 differs");
     }
-    expect(await print()).not.toContain("4/4originalsverified");
+    const failed = await print();
+    expect(failed).not.toContain("4/4originalsverified");
+    expect(failed).not.toContain("23signedcostentriesverified");
     await check(books.slice(1), "Choose all four");
     await check([...books.slice(1), books[1]!], "Duplicate workbook");
     await check(books, "4/4 originals verified");
     for (const width of [320, 375, 480, 768, 900]) {
       await page.setViewportSize({ width, height: 780 });
       expect(await section.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
+      expect(await evidence.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
     }
     await page.locator("#gold-only").check();
     expect(await page.locator("#cost-only").isChecked()).toBeFalse();
+    expect(await page.locator("#cost-both").isChecked()).toBeFalse();
   });
 }, 30000);
 

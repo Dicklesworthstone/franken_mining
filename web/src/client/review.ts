@@ -398,7 +398,8 @@ if (books) {
     try {
       const { checkMara } = await import("./partner");
       const checked = await checkMara(files);
-      if (current === version) status.textContent = `4/4 originals verified locally. Recomputed increase ${usd(checked.change)}/oz. Change in gap ${usd(checked.gap)}/oz.`;
+      if (current === version) status.textContent = `4/4 originals verified locally. Recomputed increase ${usd(checked.change)}/oz. Change in gap ${usd(checked.gap)}/oz. ` +
+        `${checked.matches}/${checked.checks} sales checks fit including the joint venture. ${checked.lines} signed cost entries verified.`;
     } catch (error) {
       if (current === version) status.textContent = "Local verification failed. " +
         (error instanceof Error && !(error instanceof DOMException) ? error.message : "Check the original files.");
@@ -407,12 +408,16 @@ if (books) {
 }
 const costOnly = document.querySelector<HTMLInputElement>("#cost-only")!;
 const goldOnly = document.querySelector<HTMLInputElement>("#gold-only")!;
-costOnly.addEventListener("change", () => { if (costOnly.checked) goldOnly.checked = false; });
-goldOnly.addEventListener("change", () => { if (goldOnly.checked) costOnly.checked = false; });
+const costBoth = document.querySelector<HTMLInputElement>("#cost-both")!;
+const scopes = [costBoth, costOnly, goldOnly];
+function selectScope(selected: HTMLInputElement | undefined) {
+  for (const scope of scopes) scope.checked = scope === selected;
+}
+for (const scope of scopes) scope.addEventListener("change", () => selectScope(scope.checked ? scope : undefined));
 
 // History traversal can restore form values after the module and pageshow run.
 function refresh() {
-  if (costOnly.checked) goldOnly.checked = false;
+  selectScope(scopes.find(scope => scope.checked));
   updateGrade();
   showPeriod();
   showGold();
@@ -453,10 +458,11 @@ for (const pair of document.querySelectorAll<HTMLElement>("[data-row]")) {
 }
 document.querySelectorAll<HTMLElement>("[data-interactive]").forEach((el) => el.hidden = false);
 document.querySelector(".review")!.classList.add("interactive");
-for (const button of document.querySelectorAll("#print, #gold-print, #cost-print")) {
+for (const button of document.querySelectorAll("#print, #gold-print, #cost-print, #evidence-print")) {
   button.addEventListener("click", () => {
-    if (button.id === "cost-print") goldOnly.checked = false;
-    if (button.id === "gold-print") costOnly.checked = false;
+    if (button.id === "evidence-print") selectScope(costBoth);
+    if (button.id === "cost-print" && goldOnly.checked) selectScope(undefined);
+    if (button.id === "gold-print" && !goldOnly.checked) selectScope(undefined);
     window.print();
   });
 }
