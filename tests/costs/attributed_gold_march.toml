@@ -1,0 +1,24 @@
+# DESIGN (bd-m23m). Synthetic West. All amounts already attributable.
+# Retrospective exercise under the two Q2 2026 gold reconciliation definitions.
+schema = "fmine.cost-worksheet.v1"
+issuer = "synthetic"
+subject = "West"
+period = "2026-03"
+ownership = "attributable"
+ownership_share = "1/2"
+basis = "USD accrual"
+currency = "USD"
+complete = "true"
+ounces_sold = "100"
+
+[[cost]]
+item = "cost_of_sales"
+usd = "1350.01"
+
+[[cost]]
+item = "depreciation_amortization_removed"
+usd = "100.00"
+
+[[cost]]
+item = "sustaining_leases"
+usd = "50.00"

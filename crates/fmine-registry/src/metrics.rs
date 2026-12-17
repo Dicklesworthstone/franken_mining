@@ -1299,6 +1299,35 @@ mod tests {
     }
 
     #[test]
+    fn gold_reconciliation_keeps_the_two_non_controlling_interests_separate() {
+        let reg = registry();
+        let tcc = "tcc.gold@barrick-q2-2026";
+        let aisc = "aisc.gold@barrick-q2-2026";
+        assert_eq!(reg.definition(tcc).unwrap().family, MetricFamily::CashCost);
+        assert_eq!(reg.definition(aisc).unwrap().unit, "USD/oz");
+        let cash = reg.lines_of(tcc);
+        let all = reg.lines_of(aisc);
+        assert_eq!((cash.len(), all.len()), (5, 11));
+        assert_eq!(
+            cash["costs_allocated_to_by_products"].kind,
+            LineKind::Credit
+        );
+        assert_eq!(
+            cash["other_gold_cash_cost_adjustments"].kind,
+            LineKind::Cost
+        );
+        let operating = "operating_non_controlling_interests";
+        let sustaining = "sustaining_non_controlling_interests";
+        assert_eq!(cash[operating].kind, LineKind::Deduction);
+        assert_eq!(all[operating].kind, LineKind::Deduction);
+        assert_eq!(all[sustaining].kind, LineKind::Deduction);
+        assert!(reg.excluded_of(tcc).contains(sustaining));
+        assert_eq!(reg.excluded_of(tcc).len(), 6);
+        assert!(reg.excluded_of(aisc).is_empty());
+        assert!(!cash.contains_key("royalties_removed_from_cost_of_sales"));
+    }
+
+    #[test]
     fn copper_rules_keep_deductions_credits_sold_units_and_additions_distinct() {
         let reg = registry();
         let c1 = "c1.copper@barrick-q2-2026";

@@ -212,7 +212,7 @@ const DRAFT: &str = "internal-aisc-calendar-draft-v1";
 // nor the magnitude of the rate chooses the metal, unit or definition.
 struct Metric {
     definition: &'static str,
-    full: &'static str,
+    full: Option<&'static str>,
     attributed: &'static str,
     unit: &'static str,
     quantity_path: &'static str,
@@ -220,7 +220,7 @@ struct Metric {
 
 const GOLD_AISC: Metric = Metric {
     definition: "aisc@wgc-2018",
-    full: "internal-aisc-full-gold-sold-v1",
+    full: Some("internal-aisc-full-gold-sold-v1"),
     attributed: "internal-aisc-attributable-gold-sold-v1",
     unit: "oz",
     quantity_path: "sold.oz",
@@ -229,21 +229,35 @@ const METRICS: &[Metric] = &[
     GOLD_AISC,
     Metric {
         definition: "aic@wgc-2018",
-        full: "internal-aic-full-gold-sold-v1",
+        full: Some("internal-aic-full-gold-sold-v1"),
         attributed: "internal-aic-attributable-gold-sold-v1",
         unit: "oz",
         quantity_path: "sold.oz",
     },
     Metric {
+        definition: "tcc.gold@barrick-q2-2026",
+        full: None,
+        attributed: "internal-tcc-attributable-gold-sold-v1",
+        unit: "oz",
+        quantity_path: "sold.oz",
+    },
+    Metric {
+        definition: "aisc.gold@barrick-q2-2026",
+        full: None,
+        attributed: "internal-aisc-barrick-attributable-gold-sold-v1",
+        unit: "oz",
+        quantity_path: "sold.oz",
+    },
+    Metric {
         definition: "c1.copper@barrick-q2-2026",
-        full: "internal-c1-full-copper-sold-v1",
+        full: Some("internal-c1-full-copper-sold-v1"),
         attributed: "internal-c1-attributable-copper-sold-v1",
         unit: "lb",
         quantity_path: "sold.lb",
     },
     Metric {
         definition: "aisc.copper@barrick-q2-2026",
-        full: "internal-aisc-full-copper-sold-v1",
+        full: Some("internal-aisc-full-copper-sold-v1"),
         attributed: "internal-aisc-attributable-copper-sold-v1",
         unit: "lb",
         quantity_path: "sold.lb",
@@ -252,7 +266,7 @@ const METRICS: &[Metric] = &[
 
 impl Metric {
     fn admits(&self, subject: &str) -> bool {
-        subject == self.full
+        self.full == Some(subject)
             || subject == self.attributed
             || (subject == DRAFT && self.definition == GOLD_AISC.definition)
     }

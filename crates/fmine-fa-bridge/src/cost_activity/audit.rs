@@ -172,6 +172,10 @@ impl AiscReview<'_> {
         let (metric, metal, sold_file) = match (definition, result.unit) {
             ("aisc@wgc-2018", CostUnit::GoldOunceSold) => ("aisc", "gold", "sold.oz"),
             ("aic@wgc-2018", CostUnit::GoldOunceSold) => ("aic", "gold", "sold.oz"),
+            ("tcc.gold@barrick-q2-2026", CostUnit::GoldOunceSold) => ("tcc", "gold", "sold.oz"),
+            ("aisc.gold@barrick-q2-2026", CostUnit::GoldOunceSold) => {
+                ("aisc-barrick", "gold", "sold.oz")
+            }
             ("c1.copper@barrick-q2-2026", CostUnit::CopperPoundSold) => ("c1", "copper", "sold.lb"),
             ("aisc.copper@barrick-q2-2026", CostUnit::CopperPoundSold) => {
                 ("aisc", "copper", "sold.lb")

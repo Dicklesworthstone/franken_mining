@@ -745,7 +745,13 @@ impl CostReceipt {
     pub fn cost_expectation(&self) -> Option<String> {
         let s = self.summary();
         match (s.definition.as_str(), s.unit) {
-            ("aisc@wgc-2018" | "aic@wgc-2018", CostUnit::GoldOunceSold)
+            (
+                "aisc@wgc-2018"
+                | "aic@wgc-2018"
+                | "tcc.gold@barrick-q2-2026"
+                | "aisc.gold@barrick-q2-2026",
+                CostUnit::GoldOunceSold,
+            )
             | (
                 "c1.copper@barrick-q2-2026" | "aisc.copper@barrick-q2-2026",
                 CostUnit::CopperPoundSold,

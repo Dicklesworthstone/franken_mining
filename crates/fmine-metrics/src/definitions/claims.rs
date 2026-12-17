@@ -596,6 +596,18 @@ pub fn evaluate(registry: &MetricRegistry, inputs: &[Claim<CostInput>]) -> Resul
             "registered definition differs from the bound rule Claim",
         ));
     }
+    // FACT (E831). AISC_Q2_2026.xlsx 'Q2 2026'!A18 specifies attributable sales.
+    // NCI comes from the submitted lines. Never apply the interest a second time.
+    if matches!(
+        definition.as_str(),
+        "tcc.gold@barrick-q2-2026" | "aisc.gold@barrick-q2-2026"
+    ) && scope.ownership == Ownership::Full
+    {
+        return Err(bad(
+            RefusalCode::BasisMismatch105,
+            "the Q2 2026 gold reconciliation requires attributable ounces sold",
+        ));
+    }
     let (unit, quantity) = inputs
         .iter()
         .find_map(|c| match c.value.value {

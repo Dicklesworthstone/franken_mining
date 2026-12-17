@@ -137,7 +137,7 @@ fn unchanged_cost_cannot_mask_an_ownership_substitution() {
     }
 }
 
-fn worksheet(input: &str, definition: &str) -> String {
+fn worksheet_json(input: &str, definition: &str) -> String {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
     let (out, status) = fmine_cli::run(
         &[
@@ -152,6 +152,11 @@ fn worksheet(input: &str, definition: &str) -> String {
         &root,
     );
     assert_eq!(status, 0, "{out}");
+    out
+}
+
+fn worksheet(input: &str, definition: &str) -> String {
+    let out = worksheet_json(input, definition);
     let value = out
         .split_once(r#""cost_expectation":""#)
         .unwrap()
@@ -210,9 +215,38 @@ fn declared_month_challenges_independently_pinned_activity() {
 
 const C1: &str = "c1.copper@barrick-q2-2026";
 const CU_AISC: &str = "aisc.copper@barrick-q2-2026";
+const TCC: &str = "tcc.gold@barrick-q2-2026";
+const AU_AISC: &str = "aisc.gold@barrick-q2-2026";
+
+#[test]
+fn carlin_gold_reconciliation_recovers_both_printed_numerators() {
+    // FACT. AISC_Q2_2026.xlsx 'Q2 2026'!C10,C17,C18,C20,C21 and A33.
+    // The 11 input rows exclude the printed subtotals and rates.
+    for (definition, usd, rate, printed) in [
+        (TCC, "243000000", "243000/173", "1405"),
+        (AU_AISC, "341000000", "341000/173", "1971"),
+    ] {
+        let out = worksheet_json("tests/costs/carlin_q2_2026.toml", definition);
+        assert!(out.contains(&format!(
+            r#""numerator_usd":"{usd}","ounces_sold":"173000""#
+        )));
+        assert!(out.contains(&format!(r#""usd_per_oz":"{rate}""#)));
+        assert!(!out.contains(&format!(r#""usd_per_oz":"{printed}""#)));
+        assert!(!out.contains("cost_expectation"));
+        println!(
+            "Carlin 2026Q2 {definition} USD {usd} on 173000 oz, implied {rate}, printed {printed}"
+        );
+    }
+}
 
 fn march_cost(definition: &str, east: bool) -> AiscPacket {
-    let (book, qty, share) = if east {
+    let (book, qty, share) = if matches!(definition, TCC | AU_AISC) {
+        if east {
+            (("EAST", "East", 8), 200, ExactQty::new(9, 20))
+        } else {
+            (("WEST", "West", 7), 100, ExactQty::new(1, 2))
+        }
+    } else if east {
         (("EAST", "East", 6), 800, ExactQty::new(9, 20))
     } else if definition == "aic@wgc-2018" {
         (("WEST", "West", 3), 100, ExactQty::new(1, 2))
@@ -316,6 +350,57 @@ fn bridge(from: &str, left: &AiscPacket, to: &str, right: &AiscPacket, expected:
     assert!(json.contains(r#""execution_authorized":false"#));
     println!("{json}");
     json
+}
+
+#[test]
+fn issuer_gold_bridge_preserves_the_scope_and_explains_only_sustaining_costs() {
+    let west = "tests/costs/attributed_gold_march.toml";
+    let first = worksheet(west, TCC);
+    let second = worksheet(west, AU_AISC);
+    assert!(first.ends_with(":125001:100") && second.ends_with(":130001:100"));
+    let cash = march_cost(TCC, false);
+    let all = march_cost(AU_AISC, false);
+    let base = check_cost(&cash, TCC, &first, 0);
+    assert!(base.contains(r#""usd_per_oz_sold":"125001/10000""#));
+    assert!(base.contains(r#""included_cents":"-10000""#));
+    assert!(!base.contains("sold_lb"));
+    let total = check_cost(&all, AU_AISC, &second, 0);
+    assert!(total.contains(r#""usd_per_oz_sold":"130001/10000""#));
+    assert!(check_cost(&cash, TCC, &second, 3).contains("worksheet Rule differs"));
+    for def in [TCC, "aisc@wgc-2018", CU_AISC] {
+        assert!(check_cost(&all, def, &second, 3).contains("different cost definition"));
+    }
+    let delta = bridge(TCC, &cash, AU_AISC, &all, 0);
+    assert!(delta.contains(r#""changes":[{"account":"6300","item":"sustaining_leases","from":"excluded","to":"cost","delta_usd_cents":"5000"}]"#));
+    assert!(delta.contains(r#""delta_usd_per_oz_sold":"1/2""#));
+    assert!(bridge(AU_AISC, &all, TCC, &cash, 0).contains(r#""delta_usd_per_oz_sold":"-1/2""#));
+    for ownership in [
+        Ownership::Full,
+        Ownership::Attributable {
+            share: ExactQty::new(3, 5).unwrap(),
+        },
+    ] {
+        demo::march(
+            ("WEST", "West", 7),
+            100,
+            ownership,
+            TCC,
+            |_| {},
+            |review| {
+                let packet = review.export_cost("test-revision", TCC);
+                if ownership == Ownership::Full {
+                    assert!(packet.is_err_and(|error| error.what.contains("attributable")));
+                } else {
+                    let changed = packet.unwrap();
+                    assert!(
+                        check_cost(&changed, TCC, &first, 3).contains("worksheet Rule differs")
+                    );
+                    bridge(TCC, &changed, AU_AISC, &all, 3);
+                }
+            },
+        );
+    }
+    assert_eq!(base, check_cost(&cash, TCC, &first, 0));
 }
 
 #[test]
@@ -539,6 +624,37 @@ fn group_close_checks_both_totals_and_preserves_the_prior_statement() {
         assert!(!failure.contains("computed_usd_cents"), "{failure}");
     }
     assert_eq!(result, close(def, &statement, pin, &east, &west, 0));
+}
+
+#[test]
+fn issuer_gold_group_keeps_ga_out_of_tcc_and_checks_sales_separately() {
+    for (def, cents, rate) in [(TCC, 240000, 8), (AU_AISC, 270000, 9)] {
+        let west = march_cost(def, false);
+        let east = march_cost(def, true);
+        let w = worksheet("tests/costs/attributed_gold_march.toml", def);
+        let e = worksheet("tests/costs/attributed_east_gold_march.toml", def);
+        let hq = "corporate\tHQ\tcorporate_general_and_administrative\t20000\n";
+        let adjustment = if def == TCC { "" } else { hq };
+        let rows = format!(
+            "fmine.cost-close.v1\t{def}\toz\nsite\tWest\tWEST\t{w}\nsite\tEast\tEAST\t{e}\n{adjustment}eliminate\tIC\tEast\tWest\t6100\t10002\t0\n"
+        );
+        let statement = format!("{rows}reported\tGL\t{cents}\t300\n");
+        let pin = sha256(statement.as_bytes());
+        let result = close(def, &statement, pin, &west, &east, 0);
+        assert!(result.contains(&format!(r#""usd_per_oz_sold":"{rate}/1""#)));
+        assert!(result.contains(r#""residual_usd_cents":"0","residual_oz":"0""#));
+        let doubled = format!("{rows}reported\tGL\t{}\t600\n", 2 * cents);
+        close(def, &doubled, pin, &west, &east, 8);
+        let refused = |s: &str| close(def, s, sha256(s.as_bytes()), &west, &east, 3);
+        let wrong = refused(&doubled);
+        assert!(wrong.contains(&format!(
+            r#""residual_usd_cents":"{cents}","residual_oz":"300""#
+        )));
+        if def == TCC {
+            assert!(refused(&format!("{statement}{hq}")).contains("eligible definition"));
+        }
+        assert_eq!(result, close(def, &statement, pin, &east, &west, 0));
+    }
 }
 
 #[test]

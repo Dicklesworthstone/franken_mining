@@ -1091,11 +1091,14 @@ The `fmine` binary and library surface (`WP-06`, `BD-111`–`BD-117`, `BD-071`).
   Negative production is unusable. A degenerate printed range is interpreted as a point target.
 - **Envelope:** `FMT-ENV-1` (`schema_version: "fmine.env.v1"`).
 - DESIGN (bd-m23m). `metrics cost` accepts one month (`YYYY-MM`). Complete unallocated gold
-  AISC/AIC and copper C1/AISC worksheets expose `payload.cost_expectation` when the numerator
+  TCC/AISC/AIC and copper C1/AISC worksheets expose `payload.cost_expectation` when the numerator
   is exact in cents and the sold amount in whole ounces or pounds. Pass this
   `rule-tag:usd-cents:whole-sold-units` value to `fmine-verify cost DEFINITION DIR PIN --expect-cost VALUE`.
-  Gold AISC retains `payload.aisc_expectation` and the `aisc` shorthand. Obtain the pin independently.
+  Only `aisc@wgc-2018` uses `payload.aisc_expectation` and the `aisc` shorthand. Obtain the pin independently.
   This compares the declared cost basis and amounts. It cannot authenticate a book or a site.
+- DESIGN (bd-m23m). Use `tcc.gold@barrick-q2-2026` or `aisc.gold@barrick-q2-2026` on
+  `tests/costs/carlin_q2_2026.toml` for a declared quarterly reconciliation. These require
+  attributable ounces sold. The printed rates are held out and the quarter produces no monthly pin.
 - DESIGN (BD-061): `metrics cost` also accepts `pounds_sold` for copper and explicitly selected
   `c1.copper@barrick-q2-2026` / `aisc.copper@barrick-q2-2026` definitions. Exactly one sold
   denominator is required; `gold_share` and `copper_share` must match that metal and require a

@@ -34,7 +34,7 @@ fn main() -> Result<(), String> {
                 _ => return Err("expected --definition ID after site".into()),
             };
             let copper = match definition {
-                "aisc@wgc-2018" | "aic@wgc-2018" => false,
+                "aisc@wgc-2018" | "aic@wgc-2018" | "tcc.gold@barrick-q2-2026" | "aisc.gold@barrick-q2-2026" => false,
                 "c1.copper@barrick-q2-2026" | "aisc.copper@barrick-q2-2026" => true,
                 _ => return Err("unsupported cost definition".into()),
             };
@@ -45,7 +45,13 @@ fn main() -> Result<(), String> {
                 _ => return Err("expected west, west-restated or east".into()),
             };
             let share = ExactQty::new(share.0, share.1).map_err(|_| "invalid example share")?;
-            let (native, quantity) = if copper { (native + 2, ounces * 4) } else { (native, ounces) };
+            let (native, quantity) = if copper {
+                (native + 2, ounces * 4)
+            } else if definition.contains(".gold@") {
+                (native + 4, ounces)
+            } else {
+                (native, ounces)
+            };
             march((book, name, native), quantity, Ownership::Attributable { share }, definition,
                 |_| {}, |review| review.export_cost_to(revision, definition, std::path::Path::new(directory)))
         }
@@ -95,6 +101,7 @@ pub fn march<T>(
 ) -> T {
     let claims = january::cost_assumptions(site, 2026, 3, quantity, ownership, definition);
     let copper = definition.contains(".copper@");
+    let reconciliation = copper || definition.contains(".gold@");
     let book = BookRow {
         book_id: book_id.into(),
         site: site.into(),
@@ -131,7 +138,7 @@ pub fn march<T>(
                 amount_minor: if i == 0 { 86_001 } else { 1_000 },
                 dimensions: vec![],
             };
-            let account = match (copper, i) {
+            let account = match (reconciliation, i) {
                 (true, 1..=10) => "6200",
                 (true, 11..=15) => "6300",
                 _ => "6100",
@@ -163,7 +170,7 @@ pub fn march<T>(
         positive_side: PostingSide::Debit,
     };
     let mut rules = vec![("2100", AccountCostTreatment::Exclude)];
-    let expenses = if copper {
+    let expenses = if reconciliation {
         rules.extend([
             ("6100", debit("cost_of_sales")),
             ("6200", debit("depreciation_amortization_removed")),

@@ -27,7 +27,9 @@ Std-only offline auditor verifier (`BD-140`, `GOAL-024`, plan §33.6). Verifies 
   - DESIGN (bd-m23m). `cost DEFINITION DIR PIN` supports `aisc@wgc-2018` and `aic@wgc-2018`
     with `sold.oz`, plus `c1.copper@barrick-q2-2026` and `aisc.copper@barrick-q2-2026` with
     `sold.lb`. The subject, profile, Rule, input list and output digest must agree with the
-    selected definition and unit. `aisc` selects gold AISC. Only that definition permits drafts.
+    selected definition and unit. `aisc` selects `aisc@wgc-2018`. Only that definition permits drafts.
+    `tcc.gold@barrick-q2-2026` and `aisc.gold@barrick-q2-2026` require an attributable
+    subject with `sold.oz`. Their two certificate subjects are distinct from the WGC subjects.
     The attributed subject requires an ASCP v2 interest in (0, 1] in lowest
     terms. Full-project activity and drafts require ASCP v1. Every interest is checked against
     the approved account map's Rule tag. `--expect-cost VALUE` additionally compares the Rule,
@@ -49,7 +51,7 @@ Std-only offline auditor verifier (`BD-140`, `GOAL-024`, plan §33.6). Verifies 
     - `site NAME BOOK EXPECTATION` once per supplied member. Use the exact local site and
       book identifiers and `payload.cost_expectation` from its independent worksheet.
     - `corporate REF corporate_general_and_administrative CENTS` optionally adds positive
-      corporate G&A under gold AISC/AIC or copper AISC. Refuse for C1 or when any member
+      corporate G&A under gold AISC/AIC or copper AISC. Refuse for TCC, C1 or when any member
       already carries this item as cost, since disjointness cannot be established.
     - `eliminate REF SELLER BUYER ACCOUNT CENTS UNITS` optionally removes a positive cost
       from the buyer and nonnegative internal sales from the seller. Use distinct site names.

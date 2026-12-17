@@ -1,0 +1,60 @@
+# FACT. Barrick AISC_Q2_2026.xlsx, 'Q2 2026'!C4:C21, A26 and A28.
+# SHA-256 66515a4ae4305de130b72fa1a3a78bf6aa51ac5a10350fc43732bb621c6d0e99.
+# DESIGN. Declared worksheet transcribed from displayed USD millions and thousands
+# of ounces. Use positive deduction and credit amounts. "Other" keeps its sign.
+# C10, C17, C20 and C21 are withheld for comparison. A33 warns that the
+# displayed amounts may not reproduce per-ounce figures due to rounding.
+schema = "fmine.cost-worksheet.v1"
+issuer = "Barrick"
+subject = "Carlin"
+period = "2026Q2"
+ownership = "attributable"
+ownership_share = "123/200" # A26
+basis = "Q2 2026 gold reconciliation, displayed lines including explicit NCI deductions"
+currency = "USD"
+complete = "true"
+ounces_sold = "173000" # C18
+
+[[cost]]
+item = "cost_of_sales"
+usd = "524000000" # C5
+
+[[cost]]
+item = "depreciation_amortization_removed"
+usd = "119000000" # C6
+
+[[cost]]
+item = "costs_allocated_to_by_products"
+usd = "8000000" # C7
+
+[[cost]]
+item = "other_gold_cash_cost_adjustments"
+usd = "-2000000" # C8 and A28
+
+[[cost]]
+item = "operating_non_controlling_interests"
+usd = "152000000" # C9
+
+[[cost]]
+item = "corporate_general_and_administrative"
+usd = "0" # C11
+
+[[cost]]
+item = "exploration_and_evaluation_sustaining"
+usd = "0" # C12
+
+[[cost]]
+item = "minesite_sustaining_capital_expenditures"
+usd = "156000000" # C13
+
+[[cost]]
+item = "sustaining_leases"
+usd = "0" # C14
+
+[[cost]]
+item = "reclamation_accretion_and_amortisation_operating_sites"
+usd = "4000000" # C15
+
+[[cost]]
+item = "sustaining_non_controlling_interests"
+usd = "62000000" # C16

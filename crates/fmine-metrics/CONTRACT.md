@@ -747,9 +747,15 @@ rounding corners, reversal, stable line order, missing/duplicate lines, basis mi
   established equivalence, and bridges are never transferred between assets.
 - DESIGN (bd-m23m). A cost worksheet may declare one calendar month as `YYYY-MM`.
   `CostReceipt::cost_expectation` emits the original canonical Rule tag, signed USD cents and
-  whole sold units on that ownership basis for complete unallocated monthly gold AISC/AIC (oz)
+  whole sold units on that ownership basis for complete unallocated monthly gold TCC/AISC/AIC (oz)
   and copper C1/AISC (lb). Sub-cent numerators or fractional sold units remain exact in the
   receipt and yield no comparison value. `aisc_expectation` is restricted to `aisc@wgc-2018`.
+- DESIGN (bd-m23m). The Q2 2026 issuer gold definitions use attributable ounces sold.
+  Enter by-product credits, depreciation and each non-controlling interest (NCI) deduction as
+  positive magnitudes. Keep other cash cost adjustments signed. Operating NCI enters TCC,
+  sustaining NCI enters only AISC. Already attributed accounts need no second deduction.
+  The interest identifies the declared population and never rescales the supplied lines.
+  FACT (E831). See the workbook hash and row references in `tests/costs/carlin_q2_2026.toml`.
 - DESIGN (BD-060/BD-061): the exact cost worksheet also admits copper pounds sold under the
   issuer-specific Q2 2026 C1 and copper AISC table definitions. Reconciliation deductions remain
   separate from by-product credits; co-product allocation removes only by-product credits.

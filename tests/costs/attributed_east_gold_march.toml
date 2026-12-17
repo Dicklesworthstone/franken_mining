@@ -1,0 +1,23 @@
+# DESIGN (bd-m23m). Synthetic East. All amounts already attributable.
+schema = "fmine.cost-worksheet.v1"
+issuer = "synthetic"
+subject = "East"
+period = "2026-03"
+ownership = "attributable"
+ownership_share = "9/20"
+basis = "USD accrual"
+currency = "USD"
+complete = "true"
+ounces_sold = "200"
+
+[[cost]]
+item = "cost_of_sales"
+usd = "1350.01"
+
+[[cost]]
+item = "depreciation_amortization_removed"
+usd = "100.00"
+
+[[cost]]
+item = "sustaining_leases"
+usd = "50.00"

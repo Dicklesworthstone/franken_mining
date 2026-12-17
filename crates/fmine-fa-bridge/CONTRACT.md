@@ -81,10 +81,12 @@ The Bullion accounting bridge (`§21.3`, `ADR-ERP-MIRROR-01`, `bd-l7mc`): enforc
   Unix, and writes the certificate last. Interrupted writes may leave an incomplete directory.
   The separately retained certificate digest binds every file. The result authorizes no posting.
 - DESIGN (bd-m23m). `export_cost` and `export_cost_to` require an explicit definition matching
-  the approved Rule. Gold AISC and AIC use whole ounces in `sold.oz`. Copper C1 and AISC under
+  the approved Rule. Gold TCC, AISC and AIC use whole ounces in `sold.oz`. Copper C1 and AISC under
   the Barrick Q2 2026 definitions use whole pounds in `sold.lb`. The subject binds metric, ownership
   class and metal. The result digest binds definition, input root, sold unit and exact rate.
-  Retained activity may use full-project or already-attributed USD and quantities.
+  The Q2 2026 issuer gold subjects `internal-tcc-attributable-gold-sold-v1` and
+  `internal-aisc-barrick-attributable-gold-sold-v1` require an attributable population.
+  The other retained definitions also accept full-project USD and quantities.
   The approved account map binds the Rule and its exact interest. The supplied book and sales
   population must already reflect that interest. No multiplication or allocation takes place here.
   Full-project ASCP v1 is unchanged. Subject `internal-aisc-attributable-gold-sold-v1` uses

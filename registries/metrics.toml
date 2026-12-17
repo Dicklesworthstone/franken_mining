@@ -456,3 +456,108 @@ item = "minesite_sustaining_capital_expenditures"
 [[excluded]]
 definition = "c1.copper@barrick-q2-2026"
 item = "sustaining_leases"
+
+# FACT (E831). AISC_Q2_2026.xlsx, 'Q2 2026'!A5:A21, A26, A28.
+# SHA-256 66515a4ae4305de130b72fa1a3a78bf6aa51ac5a10350fc43732bb621c6d0e99.
+# DESIGN. Enter deductions and by-product credits as positive magnitudes. "Other" is
+# signed as printed (C8 negative, F8 positive). Keep the two NCI adjustments separate.
+# No inferred royalty adjustment, allocation by interest, or plug to a published rate.
+[[definition]]
+id = "tcc.gold@barrick-q2-2026"
+family = "cash_cost"
+unit = "USD/oz"
+formula = "Gold cost of sales less depreciation and by-products, plus signed other adjustments less operating NCI, per attributable gold ounce sold"
+source = "AISC_Q2_2026.xlsx Q2 2026!A5:A10,A18,A20,A28 sha256 66515a4ae4305de130b72fa1a3a78bf6aa51ac5a10350fc43732bb621c6d0e99"
+evidence = "E831"
+
+[[definition]]
+id = "aisc.gold@barrick-q2-2026"
+family = "all_in_cost"
+unit = "USD/oz"
+formula = "Gold TCC plus G&A, minesite exploration, sustaining capex and leases, operating rehabilitation less sustaining NCI, per attributable gold ounce sold"
+source = "AISC_Q2_2026.xlsx Q2 2026!A10:A18,A21 sha256 66515a4ae4305de130b72fa1a3a78bf6aa51ac5a10350fc43732bb621c6d0e99"
+evidence = "E831"
+extends = "tcc.gold@barrick-q2-2026"
+
+[[line]]
+definition = "tcc.gold@barrick-q2-2026"
+letter = "A5"
+item = "cost_of_sales"
+
+[[line]]
+definition = "tcc.gold@barrick-q2-2026"
+letter = "A6"
+item = "depreciation_amortization_removed"
+kind = "deduction"
+
+[[line]]
+definition = "tcc.gold@barrick-q2-2026"
+letter = "A7"
+item = "costs_allocated_to_by_products"
+kind = "credit"
+
+[[line]]
+definition = "tcc.gold@barrick-q2-2026"
+letter = "A8"
+item = "other_gold_cash_cost_adjustments"
+
+[[line]]
+definition = "tcc.gold@barrick-q2-2026"
+letter = "A9"
+item = "operating_non_controlling_interests"
+kind = "deduction"
+
+[[line]]
+definition = "aisc.gold@barrick-q2-2026"
+letter = "A11"
+item = "corporate_general_and_administrative"
+
+[[line]]
+definition = "aisc.gold@barrick-q2-2026"
+letter = "A12"
+item = "exploration_and_evaluation_sustaining"
+
+[[line]]
+definition = "aisc.gold@barrick-q2-2026"
+letter = "A13"
+item = "minesite_sustaining_capital_expenditures"
+
+[[line]]
+definition = "aisc.gold@barrick-q2-2026"
+letter = "A14"
+item = "sustaining_leases"
+
+[[line]]
+definition = "aisc.gold@barrick-q2-2026"
+letter = "A15"
+item = "reclamation_accretion_and_amortisation_operating_sites"
+
+[[line]]
+definition = "aisc.gold@barrick-q2-2026"
+letter = "A16"
+item = "sustaining_non_controlling_interests"
+kind = "deduction"
+
+[[excluded]]
+definition = "tcc.gold@barrick-q2-2026"
+item = "corporate_general_and_administrative"
+
+[[excluded]]
+definition = "tcc.gold@barrick-q2-2026"
+item = "exploration_and_evaluation_sustaining"
+
+[[excluded]]
+definition = "tcc.gold@barrick-q2-2026"
+item = "minesite_sustaining_capital_expenditures"
+
+[[excluded]]
+definition = "tcc.gold@barrick-q2-2026"
+item = "sustaining_leases"
+
+[[excluded]]
+definition = "tcc.gold@barrick-q2-2026"
+item = "reclamation_accretion_and_amortisation_operating_sites"
+
+[[excluded]]
+definition = "tcc.gold@barrick-q2-2026"
+item = "sustaining_non_controlling_interests"

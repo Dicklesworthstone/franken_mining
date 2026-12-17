@@ -100,12 +100,14 @@ pub(super) fn verify(args: &[String], metric: &Metric, context: &mut String) -> 
             }
             ("corporate", [account, cents]) => {
                 let cents = amount(cents)?;
-                // registries/metrics.toml includes G&A in gold AISC/AIC and
-                // copper AISC. C1 explicitly excludes this line.
+                // registries/metrics.toml excludes G&A from gold TCC and copper C1.
                 if *account != CORPORATE
                     || !matches!(
                         metric.definition,
-                        "aisc@wgc-2018" | "aic@wgc-2018" | "aisc.copper@barrick-q2-2026"
+                        "aisc@wgc-2018"
+                            | "aic@wgc-2018"
+                            | "aisc.gold@barrick-q2-2026"
+                            | "aisc.copper@barrick-q2-2026"
                     )
                     || cents <= 0
                 {

@@ -397,6 +397,57 @@ A different ownership fraction, account assignment or source posting prevents th
 Each review needs its own trusted digest. Use `cost "$rule" --subtotal DIR PIN DIR PIN` for
 distinct sites under one definition. Mixing definitions fails even at identical rates.
 
+### What took Carlin from $243 million of total cash costs to $341 million of AISC?
+
+**FACT (E831, [worksheet with source cells and SHA-256](tests/costs/carlin_q2_2026.toml)).**
+Barrick's Q2 2026 gold reconciliation shows two deductions for non-controlling interests.
+The first removes $152 million from operating costs. The second removes $62 million from
+the sustaining additions. The worksheet leaves the published totals out of the calculation.
+
+| Carlin, Q2 2026 | Calculation from displayed USD millions | Published total | Implied USD/oz | Published USD/oz |
+| --- | --- | ---: | ---: | ---: |
+| Total cash costs | 524 − 119 depreciation − 8 by-products − 2 other − 152 | 243 | 1,404.62 | 1,405 |
+| All-in sustaining costs | 243 + 156 sustaining capital + 4 rehabilitation − 62 | 341 | 1,971.10 | 1,971 |
+
+**INFERENCE.** Both totals match cells C10 and C17. The implied rates divide by the
+173,000 attributable ounces in C18. The 61.5% interest is already reflected in the reconciliation.
+The calculated rates differ from C20 and C21 by −65/173 and +17/173 USD/oz respectively.
+Note h in A33 warns that rounding can cause differences. The worksheet preserves them.
+
+```sh
+for rule in tcc.gold@barrick-q2-2026 aisc.gold@barrick-q2-2026; do
+  cargo run --quiet -p fmine-cli --bin fmine -- metrics cost \
+    --input tests/costs/carlin_q2_2026.toml --definition "$rule" --json |
+    jq -e '.payload.receipt.summary | {definition, numerator_usd, ounces_sold, usd_per_oz}'
+done
+```
+
+**DESIGN.** The quarterly worksheet checks arithmetic on transcribed inputs. To inspect
+an account-level difference, use this separate retrospective example with synthetic March
+postings and the [West gold worksheet](tests/costs/attributed_gold_march.toml).
+
+```sh
+review="$(mktemp -d)"
+revision="$(git rev-parse HEAD)"
+tcc=tcc.gold@barrick-q2-2026
+aisc=aisc.gold@barrick-q2-2026
+for rule in "$tcc" "$aisc"; do
+  pin=$(cargo run --quiet -p fmine-verify --example aisc_review -- \
+    "$review/$rule" "$revision" --site west --definition "$rule") || exit 1
+  expected=$(cargo run --quiet -p fmine-cli --bin fmine -- metrics cost \
+    --input tests/costs/attributed_gold_march.toml --definition "$rule" --json |
+    jq -er '.payload.cost_expectation') || exit 1
+  cargo run --quiet -p fmine-verify -- cost "$rule" "$review/$rule" "$pin" --expect-cost "$expected" || exit 1
+  if [ "$rule" = "$tcc" ]; then cash_pin="$pin"; else all_pin="$pin"; fi
+done
+cargo run --quiet -p fmine-verify -- cost "$tcc" "$review/$tcc" "$cash_pin" \
+  --bridge "$aisc" "$review/$aisc" "$all_pin"
+```
+
+**INFERENCE from the synthetic worksheet.** Account 6300 adds $50 of sustaining leases
+on 100 ounces, a $0.50/oz difference. The group close below accepts both definitions.
+Of these two, only AISC admits the corporate G&A addition.
+
 ### Would the group close catch two wrong totals at the right cost per ounce?
 
 **INFERENCE from the synthetic March [West](tests/costs/attributed_march.toml) and
