@@ -264,6 +264,7 @@ fn capex_equalities_keep_scopes_currency_scale_and_rounding_explicit() {
             "US$125 million",
             "USD 125 million",
             "125 million USD",
+            "125m USD",
             "USD125m",
         ] {
             let plain = sentence(amount);
@@ -304,6 +305,8 @@ fn capex_equalities_keep_scopes_currency_scale_and_rounding_explicit() {
             ("USD 126 million", Verdict::RoundingBeyondTolerance),
             ("USD 127 million", Verdict::ValueMismatch),
             ("CAD 125 million", Verdict::BasisMismatch),
+            ("125m CAD", Verdict::BasisMismatch),
+            ("125 million EUR", Verdict::BasisMismatch),
             ("C$125 million USD", Verdict::BasisMismatch),
             ("$125 million USD", Verdict::BasisMismatch),
             ("$125 million", Verdict::BasisMismatch),
@@ -324,6 +327,35 @@ fn capex_equalities_keep_scopes_currency_scale_and_rounding_explicit() {
             original,
             "comparison never rescales the source Claim"
         );
+    }
+}
+
+#[test]
+fn incompatible_ranges_have_one_unchecked_finding_at_the_original_span() {
+    let source = observation("1637", |_| {});
+    let claims = std::slice::from_ref(&source);
+    for amount in [
+        "US$1,637–1,700 CAD",
+        "1637 USD/oz–1700/lb",
+        "1,637 koz to 1,700 tonnes",
+    ] {
+        let cited = sentence(&source, amount);
+        let plain = cited.replace(
+            &format!("[{amount}](fmine:{})", source.claim.claim_id),
+            amount,
+        );
+        for (draft, report) in [
+            (&cited, lint_cited(&cited, claims)),
+            (&plain, lint_discover(&plain, claims)),
+        ] {
+            let [f] = report.findings.as_slice() else {
+                panic!("expected one finding: {}", report.to_json());
+            };
+            assert_eq!(f.verdict, Verdict::Unchecked);
+            assert_eq!(&draft[f.span.0..f.span.1], amount);
+            assert_eq!(f.raw, amount);
+            assert!(f.step.is_none() && f.source.is_none());
+        }
     }
 }
 

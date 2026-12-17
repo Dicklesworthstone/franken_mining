@@ -285,6 +285,17 @@ fn period(text: &str, at: usize) -> Option<(usize, PeriodTok)> {
             return Some((end, PeriodTok::ThreeYear));
         }
     }
+    for (p, q) in [
+        ("first quarter", 1),
+        ("second quarter", 2),
+        ("third quarter", 3),
+        ("fourth quarter", 4),
+    ] {
+        if let Some(end) = phrase(text, at, p) {
+            let (end, year) = following_year(text, end);
+            return Some((end, PeriodTok::Quarter { q, year }));
+        }
+    }
     for (p, h) in [("first half", 1), ("second half", 2)] {
         if let Some(end) = phrase(text, at, p) {
             let (end, year) = following_year(text, end);
@@ -375,9 +386,12 @@ fn period(text: &str, at: usize) -> Option<(usize, PeriodTok)> {
         2 => (year / 100) * 100 + text.get(right..end)?.parse::<u16>().ok()?,
         _ => return None,
     };
-    // A printed dimension disambiguates e.g. a 1200–1500 m elevation band.
-    (to >= year && dimension(text, spaces(text, end)).is_none())
-        .then_some((end, PeriodTok::YearRange { from: year, to }))
+    // Both year endpoints must be bare integers. Let the amount grammar own
+    // decimal digits, grouping, scales, currencies and units on the upper end.
+    if to < year || amount(text, right, None)?.span().1 != end {
+        return None;
+    }
+    Some((end, PeriodTok::YearRange { from: year, to }))
 }
 
 fn currency_at(text: &str, at: usize) -> Option<(usize, Currency)> {
@@ -397,6 +411,29 @@ fn currency_at(text: &str, at: usize) -> Option<(usize, Currency)> {
     ]
     .into_iter()
     .find_map(|(p, c)| prefix(text, at, p).map(|end| (end, c)))
+}
+
+/// Only whole currency codes can trail a quantity. A symbol or a code
+/// introducing the next number belongs to that number instead.
+fn currency_suffix(text: &str, at: usize) -> Option<(usize, Currency)> {
+    let (end, currency) = currency_at(text, at)?;
+    if !text[at..end].bytes().all(|b| b.is_ascii_alphabetic()) || after_word(text, end) {
+        return None;
+    }
+    // A hyphen may separate endpoints ("5 CAD-8 AUD"). An explicit plus
+    // or Unicode minus before the next digits unambiguously starts a price.
+    let next = text[end..].trim_start();
+    let next = next.strip_prefix(['+', '−']).unwrap_or(next).trim_start();
+    if next
+        .strip_prefix('.')
+        .unwrap_or(next)
+        .as_bytes()
+        .first()
+        .is_some_and(u8::is_ascii_digit)
+    {
+        return None;
+    }
+    Some((end, currency))
 }
 
 fn unit(text: &str, at: usize) -> Option<(usize, UnitTok)> {
@@ -425,6 +462,10 @@ fn unit(text: &str, at: usize) -> Option<(usize, UnitTok)> {
         ("pounds", U::Lb),
         ("tonnes", U::Tonne),
         ("tonne", U::Tonne),
+        ("meters", U::Metre),
+        ("meter", U::Metre),
+        ("metres", U::Metre),
+        ("metre", U::Metre),
         ("USD", U::Usd),
     ]
     .into_iter()
@@ -459,8 +500,8 @@ fn dimension(text: &str, at: usize) -> Option<(usize, UnitTok)> {
         }
         if kind == UnitTok::Metre {
             let next = spaces(text, end);
-            if unit(text, next).is_some()
-                || currency_at(text, next).is_some_and(|(stop, _)| !after_word(text, stop))
+            if unit(text, next).is_some_and(|(_, u)| u != UnitTok::Usd)
+                || currency_suffix(text, next).is_some()
             {
                 return None;
             }
@@ -586,7 +627,7 @@ fn amount(text: &str, start: usize, inherited: Option<Currency>) -> Option<Token
         explicit_sign = true;
         at = spaces(text, at + c.len_utf8());
     }
-    let mut currency = inherited;
+    let mut currency = None;
     if let Some((end, c)) = currency_at(text, at) {
         currency = Some(c);
         at = spaces(text, end);
@@ -627,10 +668,12 @@ fn amount(text: &str, start: usize, inherited: Option<Currency>) -> Option<Token
     let mut unit_kind = None;
     // Unit names such as `koz` take precedence over the single-letter scaling suffix `k`.
     let amount_unit = |at| {
-        unit(text, at).or_else(|| match currency {
-            None => dimension(text, at),
-            Some(_) => None,
-        })
+        unit(text, at)
+            .filter(|&(_, u)| u != UnitTok::Usd || currency_suffix(text, at).is_some())
+            .or_else(|| {
+                dimension(text, at)
+                    .filter(|&(_, u)| u != UnitTok::Metre || currency.or(inherited).is_none())
+            })
     };
     let suffix_start = spaces(text, at);
     if let Some((end, u)) = amount_unit(suffix_start) {
@@ -644,8 +687,22 @@ fn amount(text: &str, start: usize, inherited: Option<Currency>) -> Option<Token
             at = end;
         }
     }
-    let suffix = spaces(text, at);
+    // Preserve the existing USD unit marker independently of any prefix.
+    // For example, C$125 million USD must retain both facts for basis checks.
+    if unit_kind == Some(UnitTok::Usd) {
+        currency = currency.or(Some(Currency::Usd));
+    } else if unit_kind.is_none()
+        && let Some((end, code)) = currency_suffix(text, spaces(text, at))
+    {
+        if currency.is_some_and(|prefix| prefix != code) {
+            return Some(unsupported(text, start, end, "conflicting currency codes"));
+        }
+        currency = Some(code);
+        at = end;
+    }
+    currency = currency.or(inherited);
     if unit_kind.is_none() {
+        let suffix = spaces(text, at);
         for (p, usd, dollar) in [
             ("/oz", UnitTok::UsdPerOz, Some(UnitTok::DollarPerOz)),
             ("/lb", UnitTok::UsdPerLb, Some(UnitTok::DollarPerLb)),
@@ -657,10 +714,11 @@ fn amount(text: &str, start: usize, inherited: Option<Currency>) -> Option<Token
                     Some(Currency::Dollar) => dollar,
                     _ => None,
                 };
-                if let Some(u) = matched {
-                    unit_kind = Some(u);
-                    at = end;
-                }
+                let Some(u) = matched else {
+                    return Some(unsupported(text, start, end, "unsupported rate currency"));
+                };
+                unit_kind = Some(u);
+                at = end;
                 break;
             }
         }
@@ -738,10 +796,7 @@ fn amount(text: &str, start: usize, inherited: Option<Currency>) -> Option<Token
 
 fn number(text: &str, at: usize) -> Option<Token> {
     let token = amount(text, at, None)?;
-    let Token::Number(mut left) = token else {
-        return Some(token);
-    };
-    let next = spaces(text, left.span.1);
+    let next = spaces(text, token.span().1);
     let end = if let Some(end) = phrase(text, next, "to") {
         end
     } else if let Some(c) = text
@@ -751,33 +806,52 @@ fn number(text: &str, at: usize) -> Option<Token> {
     {
         next + c.len_utf8()
     } else {
-        return Some(Token::Number(left));
+        return Some(token);
     };
     let right_start = spaces(text, end);
-    let Some(Token::Number(right)) = amount(text, right_start, left.currency) else {
-        return Some(Token::Number(left));
+    let inherited = match &token {
+        Token::Number(n) => n.currency,
+        _ => None,
     };
-    // A dimension at the lower endpoint cannot borrow money or a different
-    // unit from the upper endpoint. Keep the whole incompatible range visible.
-    if let Some(unit) = left.unit
-        && DIMENSIONS.iter().any(|&(_, kind)| kind == unit)
-        && (right.currency.is_some() || right.unit.is_some_and(|other| other != unit))
-    {
+    let Some(endpoint) = amount(text, right_start, inherited) else {
+        return Some(token);
+    };
+    let range_end = endpoint.span().1;
+    let (Token::Number(mut left), Token::Number(right)) = (token, endpoint) else {
         return Some(unsupported(
             text,
             at,
-            right.span.1,
-            "incompatible spatial range",
+            range_end,
+            "unsupported range endpoint",
         ));
-    }
+    };
+    let currency = left.currency.or(right.currency);
+    let unit = left.unit.or(right.unit);
+    // Neither endpoint can relabel the other. Explicit rate denominators
+    // retain their printed currency even when a prefix is inherited.
+    let incompatible_currency = match (currency, unit) {
+        (None, _) | (_, None) => false,
+        (
+            Some(c),
+            Some(UnitTok::Usd | UnitTok::UsdPerOz | UnitTok::UsdPerLb | UnitTok::UsdPerTonne),
+        ) => c != Currency::Usd,
+        (Some(c), Some(UnitTok::DollarPerOz | UnitTok::DollarPerLb)) => c != Currency::Dollar,
+        _ => true,
+    };
     if left
         .currency
         .zip(right.currency)
         .is_some_and(|(a, b)| a != b)
         || left.unit.zip(right.unit).is_some_and(|(a, b)| a != b)
+        || incompatible_currency
         || right.hedge.is_some()
     {
-        return Some(Token::Number(left));
+        return Some(unsupported(
+            text,
+            at,
+            right.span.1,
+            "incompatible range endpoints",
+        ));
     }
     // A shared suffix can qualify a bare lower bound, never a printed unit.
     if left.unit.is_none()
@@ -796,8 +870,8 @@ fn number(text: &str, at: usize) -> Option<Token> {
         left.step = d;
         left.scale_word = Some(s);
     }
-    left.currency = left.currency.or(right.currency);
-    left.unit = left.unit.or(right.unit);
+    left.currency = currency;
+    left.unit = unit;
     left.percent = left.unit == Some(UnitTok::Percent);
     left.range_with = Some(right.value);
     left.range_step = Some(right.step);
@@ -1023,6 +1097,169 @@ mod tests {
             (budget.value, budget.range_with),
             (dec(1_500_000, 0), Some(dec(2_000_000, 0)))
         );
+    }
+
+    #[test]
+    fn currency_codes_bind_to_the_printed_amount_without_conversion() {
+        for (code, currency) in [
+            ("CAD", Currency::Cad),
+            ("AUD", Currency::Aud),
+            ("EUR", Currency::Eur),
+            ("GBP", Currency::Gbp),
+            ("USD", Currency::Usd),
+        ] {
+            for printed in [
+                format!("{code} 1.250 million"),
+                format!("1.250m\u{202f}{code}"),
+                format!("1.250 million {code}"),
+            ] {
+                let n = one(&format!("Δ {printed}."));
+                assert_eq!(n.raw, printed);
+                assert_eq!(n.currency, Some(currency));
+                assert_eq!((n.value, n.step), (dec(1_250_000, 0), dec(1_000, 0)));
+            }
+            let n = one(&format!("(1,250.00 {code})"));
+            assert_eq!(n.currency, Some(currency));
+            assert_eq!((n.value, n.step), (dec(-125000, 2), dec(1, 2)));
+            let n = one(&format!("1.50–2.0m {code}"));
+            assert_eq!(n.currency, Some(currency));
+            assert_eq!(
+                (n.value, n.range_with),
+                (dec(1_500_000, 0), Some(dec(2_000_000, 0)))
+            );
+            assert_eq!(
+                (n.step, n.range_step),
+                (dec(10_000, 0), Some(dec(100_000, 0)))
+            );
+        }
+        // Retain both markers so cited lint can still diagnose a conflicting basis.
+        let conflict = one("C$125 million USD");
+        assert_eq!(
+            (conflict.currency, conflict.unit),
+            (Some(Currency::Cad), Some(UnitTok::Usd))
+        );
+        assert_eq!(one("12 CADence").raw, "12");
+        let tokens = tokenize("12 CAD 14");
+        let [Token::Number(a), Token::Number(b)] = tokens.as_slice() else {
+            panic!("expected two amounts: {tokens:?}");
+        };
+        assert_eq!((a.raw.as_str(), b.raw.as_str()), ("12", "CAD 14"));
+    }
+
+    #[test]
+    fn written_quarters_and_metres_keep_their_own_spans() {
+        for (ordinal, q) in [("First", 1), ("second", 2), ("third", 3), ("fourth", 4)] {
+            for (suffix, year) in [("", None), (" of 2025", Some(2025))] {
+                let label = format!("{ordinal}\u{a0}quarter{suffix}");
+                let tokens = tokenize(&format!("{label}, 4.0 metres"));
+                let [Token::Period { span, kind }, Token::Number(n)] = tokens.as_slice() else {
+                    panic!("expected a quarter and a distance: {tokens:?}");
+                };
+                assert_eq!(*span, (0, label.len()));
+                assert_eq!(*kind, PeriodTok::Quarter { q, year });
+                assert_eq!(n.unit, Some(UnitTok::Metre));
+                assert_eq!((n.value, n.step), (dec(40, 1), dec(1, 1)));
+            }
+        }
+        for unit in ["meter", "meters", "metre", "metres"] {
+            let n = one(&format!("1200–1500 {unit}"));
+            assert_eq!(n.unit, Some(UnitTok::Metre));
+            assert_eq!(n.range_with, Some(dec(1500, 0)));
+        }
+        assert!(tokenize("first quarterly report").is_empty());
+        assert_eq!(one("12 metering stations").unit, None);
+    }
+
+    #[test]
+    fn a_following_price_cannot_rescale_a_measurement() {
+        for price in [
+            "CAD 14",
+            "USD 14",
+            "EUR .50",
+            "GBP +14",
+            "AUD −14",
+            "€ 14",
+            "$ 14",
+        ] {
+            let tokens = tokenize(&format!("12m {price}"));
+            let [Token::Number(distance), Token::Number(amount)] = tokens.as_slice() else {
+                panic!("expected a distance and a price: {tokens:?}");
+            };
+            assert_eq!(
+                (distance.value, distance.unit),
+                (dec(12, 0), Some(UnitTok::Metre)),
+                "{price}"
+            );
+            assert_eq!(distance.raw, "12m");
+            assert_eq!(amount.raw, price);
+            assert!(amount.currency.is_some());
+        }
+    }
+
+    #[test]
+    fn explicit_amounts_do_not_disappear_into_year_ranges() {
+        for printed in [
+            "1200–1500 tonnes",
+            "1200–1500.00",
+            "1200–1500%",
+            "1200–1500 thousand",
+            "1200–1500 CAD",
+            "1200–1500 USD/tonne",
+            "1200–1500 km²",
+        ] {
+            let n = one(&format!("Δ {printed}."));
+            assert_eq!(n.raw, printed);
+            assert!(n.range_with.is_some(), "{printed}");
+        }
+        let n = one("1200–1500.00");
+        assert_eq!(
+            (n.range_with, n.range_step),
+            (Some(dec(150000, 2)), Some(dec(1, 2)))
+        );
+        for printed in ["2024–2026.", "2024–26 budget", "2024–2026 CAD 25 million"] {
+            assert!(
+                matches!(
+                    tokenize(printed).first(),
+                    Some(Token::Period {
+                        kind: PeriodTok::YearRange {
+                            from: 2024,
+                            to: 2026
+                        },
+                        ..
+                    })
+                ),
+                "{printed}"
+            );
+        }
+    }
+
+    #[test]
+    fn incompatible_endpoints_stay_visible_as_one_unsupported_range() {
+        for printed in [
+            "CAD 5–AUD 8",
+            "5 CAD to 8 EUR",
+            "5 USD–8 GBP",
+            "US$5–8 CAD",
+            "5 tonnes–8 koz",
+            "5% to 8 CAD",
+            "EUR 5–8 km",
+            "5 m to 8 CAD",
+            "5–8.2.3 tonnes",
+            "5.2.3 tonnes to 8 tonnes",
+            "5 CAD to 8 CAD/oz",
+            "5 USD/oz–8/lb",
+            "1200–1500/oz",
+            "US$5–8 CAD/tonne",
+            "CAD 5 EUR to 8 EUR",
+            "5 CAD-8 AUD",
+        ] {
+            let tokens = tokenize(&format!("Δ {printed}."));
+            let [Token::UnsupportedNumber { span, raw, .. }] = tokens.as_slice() else {
+                panic!("expected one unsupported range for {printed}: {tokens:?}");
+            };
+            assert_eq!(*span, ("Δ ".len(), "Δ ".len() + printed.len()));
+            assert_eq!(raw, printed);
+        }
     }
 
     #[test]
