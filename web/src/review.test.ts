@@ -3,7 +3,8 @@ import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
 import { resolve } from "node:path";
 import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
-import { frozen, goldExample, pairs, review } from "./review";
+import { costSources, frozen, goldExample, pairs, review } from "./review";
+import { costBridge, mara } from "./cost";
 import { assessGold, goldFinding, nextGoldQuarter, type GoldQuarter } from "./gold";
 import { carryGold, compareExports, goldRevision, goldTemplates, sampleWindow } from "./gold-exports";
 import { goldHandoff, reopenGold } from "./gold-handoff";
@@ -344,6 +345,44 @@ test("gold compares the reported ratios separately from the mill balance and off
       return bytes;
     })).toThrow("Recheck the gold worksheet");
   }
+});
+
+test("North Mara reconciles to displayed USD per ounce sold and keeps the printed gap separate", () => {
+  const a = mara[0].values, b = mara[1].values;
+  const bridge = costBridge(a, b);
+  expect(bridge.printed).toBe(1285);
+  expect(bridge.rates).toEqual([1280, 93000 / 37]);
+  expect(bridge.change).toBeCloseTo(45640 / 37, 10);
+  expect(bridge.gap).toBeCloseTo(1905 / 37, 10);
+  // FACT. Independent 80-digit reader, repro/barrick/waterfall_census.py (E877).
+  const known = {
+    C: [683.120262086, 372.988276819, 1052.707763670],
+    T: [26.377236947, 21.708320280, 31.551304310],
+    g: [1028.721443289, 933.421828646, 1127.314722448],
+    R: [63.402106095, 38.649517671, 91.932705452],
+    B: [-73.326389466, -158.553935943, -0.552076130],
+    S: [-494.781145438, -629.254085969, -375.829607490],
+  } as const;
+  expect(bridge.effects).toHaveLength(6);
+  for (const { key, amount, low, high } of bridge.effects) {
+    const [value, lower, upper] = known[key];
+    expect(amount).toBeCloseTo(value, 8);
+    expect(low).toBeCloseTo(lower, 8);
+    expect(high).toBeCloseTo(upper, 8);
+  }
+  const testGrade = costBridge(a, { ...b, grade: 1.98 });
+  expect(testGrade.rates).toEqual(bridge.rates);
+  for (const { key, amount } of testGrade.effects) {
+    const shift = key === "g" ? -174.218507139 : key === "B" ? 174.218507139 : 0;
+    expect(amount - known[key][0]).toBeCloseTo(shift, 8);
+  }
+  expect(costBridge(a, a).effects.every(e => e.amount === 0 && e.low <= 0 && e.high >= 0)).toBeTrue();
+  for (const bad of [{ sold: 0 }, { grade: 0 }, { recovery: NaN }, { produced: 0 }, { cost: 5 }])
+    expect(() => costBridge(a, { ...b, ...bad })).toThrow();
+  expect(costSources().map(p => [p.quarter, p.kind, p.bytes])).toEqual([
+    ["2025Q2", "aisc_reconciliation", 41599], ["2025Q2", "mine_stats", 107135],
+    ["2026Q2", "aisc_reconciliation", 49738], ["2026Q2", "mine_stats", 131296],
+  ]);
 });
 
 test("seven same-period filing pairs exclude the annual report and keep the Q3 row move", () => {

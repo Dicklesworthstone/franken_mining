@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { escape, repo } from "./layout";
+import { mara } from "./cost";
 import { assessGold, goldFinding, type GoldQuarter } from "./gold";
 import { goldTemplates, sampleWindow } from "./gold-exports";
 import { decision, holdbacks, micro, pocketResult } from "./reconciliation";
@@ -17,6 +18,21 @@ const periods = ["2025Q1", "2025Q2", "2025Q3", "2025Q4", "2026Q1", "2026Q2", "20
 type Pin = { file: string; sha256: string; bytes: number; published_at: string; published_at_basis: string };
 function registry(issuer: string) {
   return Bun.TOML.parse(readFileSync(resolve(root, "registries/sources", issuer + ".toml"), "utf8"));
+}
+
+export function costSources() {
+  const books = registry("barrick") as { url_prefix: string; source: (Pin & { quarter: string; kind: string; path: string })[] };
+  return mara.flatMap(({ year, column, totalRow, rateRow, costHash, mineHash }) => {
+    const pin = (kind: string, hash: string, locator: string) => {
+      const [book, ...others] = books.source.filter(b => b.quarter === year + "Q2" && b.kind === kind);
+      if (!book || others.length || book.sha256 !== hash)
+        throw Error(`Recheck North Mara Q2 ${year} ${kind} before changing the source.`);
+      return { ...book, url: books.url_prefix + book.path, locator };
+    };
+    return [pin("aisc_reconciliation", costHash,
+      `Q2 ${year}!${column}5:${column}${totalRow - 1}, ${column}${totalRow}, ${column}${totalRow + 1}, ${column}${rateRow}`),
+      pin("mine_stats", mineHash, "Minestats3!H2:H3, H12, H18:H20")];
+  });
 }
 
 export function pairs() {
