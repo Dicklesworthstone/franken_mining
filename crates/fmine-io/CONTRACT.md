@@ -353,6 +353,11 @@ for current reuse; an unpinned replay establishes only internal consistency of t
   parentheses, signs, percentages, explicit scale words and ranges retain their printed information. An explicit
   scale word scales the number and step; a unit such as `koz` never converts its value. Percent values remain
   percentage points. `g/t` and `grams per tonne` retain grade values and their printed precision unchanged.
+  DESIGN (bd-vnik.1) — After a quantity, `mm`, `cm`, `m`, `km`, `ha`, `m²`, `km²` and `m³` preserve their
+  units and printed steps. ASCII exponents `m2`, `km2` and `m3` have the same meaning. In the numeric grammar,
+  `12m` and `12 m` mean metres. Uppercase `M`, a currency prefix (`US$12m`) or an explicit following unit
+  (`12m USD`, `12m tonnes`) preserves the millions reading. Dated `9M` still denotes nine months.
+  An explicit dimension makes `1200–1500 m` a measured range. Mixed spatial units are unsupported.
   A range keeps both endpoint precisions. The token span includes its prefix and suffix.
   `$` alone remains an unspecified dollar currency; `US$` explicitly names USD.
 - `numtok::equality::{Context, Metric, context}` is the shared bounded one-number equality grammar for

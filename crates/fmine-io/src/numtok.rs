@@ -54,6 +54,14 @@ pub enum UnitTok {
     Moz,
     Kt,
     GramsPerTonne,
+    Millimetre,
+    Centimetre,
+    Metre,
+    Kilometre,
+    Hectare,
+    SquareMetre,
+    SquareKilometre,
+    CubicMetre,
     Percent,
     Usd,
     Mlb,
@@ -367,7 +375,9 @@ fn period(text: &str, at: usize) -> Option<(usize, PeriodTok)> {
         2 => (year / 100) * 100 + text.get(right..end)?.parse::<u16>().ok()?,
         _ => return None,
     };
-    (to >= year).then_some((end, PeriodTok::YearRange { from: year, to }))
+    // A printed dimension disambiguates e.g. a 1200–1500 m elevation band.
+    (to >= year && dimension(text, spaces(text, end)).is_none())
+        .then_some((end, PeriodTok::YearRange { from: year, to }))
 }
 
 fn currency_at(text: &str, at: usize) -> Option<(usize, Currency)> {
@@ -419,6 +429,45 @@ fn unit(text: &str, at: usize) -> Option<(usize, UnitTok)> {
     ]
     .into_iter()
     .find_map(|(p, u)| phrase(text, at, p).map(|end| (end, u)))
+}
+
+const DIMENSIONS: &[(&str, UnitTok)] = &[
+    ("mm", UnitTok::Millimetre),
+    ("cm", UnitTok::Centimetre),
+    ("m", UnitTok::Metre),
+    ("km", UnitTok::Kilometre),
+    ("ha", UnitTok::Hectare),
+    ("m²", UnitTok::SquareMetre),
+    ("m2", UnitTok::SquareMetre),
+    ("km²", UnitTok::SquareKilometre),
+    ("km2", UnitTok::SquareKilometre),
+    ("m³", UnitTok::CubicMetre),
+    ("m3", UnitTok::CubicMetre),
+];
+
+/// SI symbols are case sensitive. A lowercase m before an explicit unit (9m USD,
+/// 3m tonnes) still belongs to the scale grammar. No physical unit rescales digits.
+fn dimension(text: &str, at: usize) -> Option<(usize, UnitTok)> {
+    let rest = text.get(at..)?;
+    for &(symbol, kind) in DIMENSIONS {
+        if !rest.starts_with(symbol) {
+            continue;
+        }
+        let end = at + symbol.len();
+        if after_word(text, end) {
+            continue;
+        }
+        if kind == UnitTok::Metre {
+            let next = spaces(text, end);
+            if unit(text, next).is_some()
+                || currency_at(text, next).is_some_and(|(stop, _)| !after_word(text, stop))
+            {
+                return None;
+            }
+        }
+        return Some((end, kind));
+    }
+    None
 }
 
 fn scale(text: &str, at: usize) -> Option<(usize, ScaleWord)> {
@@ -577,13 +626,20 @@ fn amount(text: &str, start: usize, inherited: Option<Currency>) -> Option<Token
     let mut scale_word = None;
     let mut unit_kind = None;
     // Unit names such as `koz` take precedence over the single-letter scaling suffix `k`.
-    if let Some((end, u)) = unit(text, spaces(text, at)) {
+    let amount_unit = |at| {
+        unit(text, at).or_else(|| match currency {
+            None => dimension(text, at),
+            Some(_) => None,
+        })
+    };
+    let suffix_start = spaces(text, at);
+    if let Some((end, u)) = amount_unit(suffix_start) {
         unit_kind = Some(u);
         at = end;
-    } else if let Some((end, s)) = scale(text, spaces(text, at)) {
+    } else if let Some((end, s)) = scale(text, suffix_start) {
         scale_word = Some(s);
         at = end;
-        if let Some((end, u)) = unit(text, spaces(text, at)) {
+        if let Some((end, u)) = amount_unit(spaces(text, at)) {
             unit_kind = Some(u);
             at = end;
         }
@@ -701,6 +757,19 @@ fn number(text: &str, at: usize) -> Option<Token> {
     let Some(Token::Number(right)) = amount(text, right_start, left.currency) else {
         return Some(Token::Number(left));
     };
+    // A dimension at the lower endpoint cannot borrow money or a different
+    // unit from the upper endpoint. Keep the whole incompatible range visible.
+    if let Some(unit) = left.unit
+        && DIMENSIONS.iter().any(|&(_, kind)| kind == unit)
+        && (right.currency.is_some() || right.unit.is_some_and(|other| other != unit))
+    {
+        return Some(unsupported(
+            text,
+            at,
+            right.span.1,
+            "incompatible spatial range",
+        ));
+    }
     if left
         .currency
         .zip(right.currency)
@@ -710,7 +779,9 @@ fn number(text: &str, at: usize) -> Option<Token> {
     {
         return Some(Token::Number(left));
     }
-    if left.scale_word.is_none()
+    // A shared suffix can qualify a bare lower bound, never a printed unit.
+    if left.unit.is_none()
+        && left.scale_word.is_none()
         && let Some(s) = right.scale_word
     {
         let Some((v, d)) = scaled(left.value, s.power()).zip(scaled(left.step, s.power())) else {
@@ -866,6 +937,92 @@ mod tests {
                 "a grade unit does not rescale its value"
             );
         }
+    }
+
+    #[test]
+    fn spatial_units_preserve_digits_and_source_spans_across_stages() {
+        use UnitTok as U;
+        for (suffix, unit) in [
+            ("mm", U::Millimetre),
+            ("cm", U::Centimetre),
+            ("m", U::Metre),
+            ("km", U::Kilometre),
+            ("ha", U::Hectare),
+            ("m²", U::SquareMetre),
+            ("m2", U::SquareMetre),
+            ("km²", U::SquareKilometre),
+            ("km2", U::SquareKilometre),
+            ("m³", U::CubicMetre),
+            ("m3", U::CubicMetre),
+        ] {
+            for gap in ["", " ", "\u{202f}"] {
+                let printed = format!("12.30{gap}{suffix}");
+                let n = one(&format!("Δ {printed}."));
+                assert_eq!(n.raw, printed);
+                assert_eq!((n.value, n.step), (dec(1230, 2), dec(1, 2)));
+                assert_eq!((n.unit, n.scale_word, n.currency), (Some(unit), None, None));
+            }
+        }
+        let volume = one("1.20 million m³");
+        assert_eq!(volume.unit, Some(U::CubicMetre));
+        assert_eq!(
+            (volume.value, volume.step),
+            (dec(1_200_000, 0), dec(10_000, 0))
+        );
+        assert_eq!(one("12 months").raw, "12");
+        assert!(matches!(
+            tokenize("12mystery").as_slice(),
+            [Token::UnsupportedNumber { .. }]
+        ));
+    }
+
+    #[test]
+    fn metres_are_distinct_from_millions_and_reporting_periods() {
+        for text in ["12 m", "12m"] {
+            let n = one(text);
+            assert_eq!((n.value, n.unit), (dec(12, 0), Some(UnitTok::Metre)));
+        }
+        for text in [
+            "12M",
+            "US$12m",
+            "C$12 m",
+            "12m USD",
+            "12m tonnes",
+            "12 million",
+        ] {
+            let n = one(text);
+            assert_eq!(n.value, dec(12_000_000, 0), "{text}");
+            assert_eq!(n.scale_word, Some(ScaleWord::Million));
+        }
+        let band = one("1200–1500 m");
+        assert_eq!(band.unit, Some(UnitTok::Metre));
+        assert_eq!(
+            (band.value, band.range_with),
+            (dec(1200, 0), Some(dec(1500, 0)))
+        );
+        let distance = one("1.50 to 2.0 km");
+        assert_eq!(distance.unit, Some(UnitTok::Kilometre));
+        assert_eq!(
+            (distance.step, distance.range_step),
+            (dec(1, 2), Some(dec(1, 1)))
+        );
+        let capacity = one("500 m³ to 1 million m³");
+        assert_eq!(capacity.value, dec(500, 0));
+        assert_eq!(capacity.range_with, Some(dec(1_000_000, 0)));
+        for text in ["12 m–15 km", "12 m to US$15", "12 m² to 15 m³"] {
+            let tokens = tokenize(text);
+            assert!(matches!(
+                tokens.as_slice(),
+                [Token::UnsupportedNumber { .. }]
+            ));
+            assert_eq!(tokens[0].span(), (0, text.len()));
+        }
+        let budget = one("US$1.50–2.0m");
+        assert_eq!(budget.currency, Some(Currency::Usd));
+        assert_eq!(
+            (budget.value, budget.range_with),
+            (dec(1_500_000, 0), Some(dec(2_000_000, 0)))
+        );
     }
 
     #[test]
