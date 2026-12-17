@@ -50,6 +50,8 @@ fn router_exposes_source_bound_compliance_and_robot_contract() {
         "compliance",
         "--input",
         "tests/planning/schedule_compliance.json",
+        "--format",
+        "markdown",
     ]);
     assert_eq!(code, 0);
     assert!(markdown.contains("Spatial compliance"));

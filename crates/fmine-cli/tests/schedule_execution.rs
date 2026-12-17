@@ -104,6 +104,8 @@ fn execution_router_exposes_paired_reversal_and_retains_deferred_inventory() {
         "execution",
         "--input",
         "tests/planning/schedule_execution.json",
+        "--format",
+        "markdown",
     ]);
     assert_eq!(code, 0);
     assert!(markdown.contains("Brittle"));

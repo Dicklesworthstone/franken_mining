@@ -804,6 +804,7 @@ fn verb_hint(args: &[String]) -> &'static str {
                         "--json" => next += 1,
                         "schedule" => return "plan schedule",
                         "compliance" => return schedule::compliance::VERB,
+                        "execution" => return schedule::execution::VERB,
                         "cutoff" => return lane_cutoff::VERB,
                         "blend" => return route_blend::VERB,
                         "shells" => return "plan shells",
