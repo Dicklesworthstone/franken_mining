@@ -1,6 +1,6 @@
 import { decision, holdbacks, pocketResult, score } from "../reconciliation";
 import { goldFinding, nextGoldQuarter } from "../gold";
-import { compareExports, fingerprint, goldRevision, sampleWindow, type Submission } from "../gold-exports";
+import { blankGoldTemplates, compareExports, fingerprint, goldRevision, sampleWindow, type CloseWindow, type Submission } from "../gold-exports";
 import { goldHandoff, reopenGold } from "../gold-handoff";
 import { gradeTest, usd } from "../cost";
 
@@ -162,11 +162,27 @@ function setupComparison() {
   const pin = document.getElementById("pair-pin");
   const reference = document.getElementById("pair-reference");
   const originalHint = reference?.textContent ?? "";
+  const gold = document.getElementById("gold")!;
+  const identity = document.getElementById("gold-identity")!;
+  const stream = document.getElementById("gold-stream")!;
+  const sampleIdentity = identity.textContent;
+  const sampleStream = stream.textContent;
+  const localPanel = document.querySelector<HTMLDetailsElement>("#pair-local")!;
+  const localTitle = localPanel.querySelector("summary")!;
+  const sampleTitle = localTitle.textContent;
+  const fields = document.getElementById("stream-fields");
+  const heading = document.getElementById("stream-heading")!;
+  const siteCode = document.querySelector<HTMLInputElement>("#stream-site");
+  const streamCode = document.querySelector<HTMLInputElement>("#stream-id");
+  const templates = document.getElementById("stream-templates");
+  const coded = () => !!fields && !fields.hidden;
+  const windowForFiles = (): CloseWindow => ({ first: start!.value, last: end!.value,
+    codes: coded() ? { site: siteCode!.value, stream: streamCode!.value } : undefined });
   const revision = document.getElementById("pair-revision")!;
   const summary = document.getElementById("pair-summary")!;
   const priorHash = document.getElementById("pair-prior")!;
   let pinned: Submission | undefined;
-  let selectedWindow: { first: string; last: string; zipHash?: string } | undefined;
+  let selectedWindow: (CloseWindow & { zipHash?: string }) | undefined;
   let version = 0;
   function reset(active: boolean, expected?: typeof selectedWindow) {
     version++;
@@ -186,7 +202,21 @@ function setupComparison() {
     if (!active) {
       pinned = undefined;
       if (reference) reference.textContent = originalHint;
+      if (coded()) {
+        fields!.hidden = templates!.hidden = true;
+        heading.hidden = true;
+        gold.removeAttribute("data-coded");
+        siteCode!.value = streamCode!.value = "";
+        start!.value = sampleWindow.first;
+        end!.value = sampleWindow.last;
+        expectedHash!.value = "";
+        localTitle.textContent = sampleTitle;
+        localPanel.open = false;
+        refreshTemplates();
+      }
     }
+    identity.textContent = coded() ? "Declared stream · Assumed inputs · Uncalibrated" : sampleIdentity;
+    stream.textContent = coded() ? "Single stream" : sampleStream;
     for (const id of ["gold-original", "original-cli", "original-hash"])
       document.getElementById(id)!.hidden = active;
     clear.hidden = status.hidden = !active;
@@ -198,7 +228,40 @@ function setupComparison() {
     download.removeAttribute("href");
     return version;
   }
+  function refreshTemplates() {
+    if (!templates) return;
+    templates.hidden = true;
+    const hint = document.getElementById("stream-hint")!;
+    hint.hidden = true;
+    const balance = document.querySelector<HTMLAnchorElement>("#stream-balance")!;
+    const reported = document.querySelector<HTMLAnchorElement>("#stream-reported")!;
+    balance.removeAttribute("href");
+    reported.removeAttribute("href");
+    if (!coded()) return;
+    try {
+      const blank = blankGoldTemplates(windowForFiles());
+      balance.href = "data:text/csv;charset=utf-8," + encodeURIComponent(blank.balance);
+      reported.href = "data:text/csv;charset=utf-8," + encodeURIComponent(blank.reported);
+      templates.hidden = false;
+    } catch (error) {
+      hint.textContent = error instanceof Error ? error.message : "Check both codes and the expected quarters.";
+      hint.hidden = false;
+    }
+  }
   function invalidateWindow() {
+    refreshTemplates();
+    if (coded()) {
+      const scope = selectedWindow?.codes;
+      const changed = (codes: { site: string; stream: string }) =>
+        codes.site !== siteCode!.value || codes.stream !== streamCode!.value;
+      if ((scope && changed(scope)) || (pinned && changed({ site: pinned.scope[0], stream: pinned.scope[1] }))) {
+        pinned = undefined;
+        reset(true);
+        reference!.textContent = "Codes changed. Any kept baseline has been cleared.";
+        status.textContent = "Select both CSV files again or reopen the ZIP for this stream.";
+        return;
+      }
+    }
     if (!selectedWindow) return;
     const hashChanged = selectedWindow.zipHash !== undefined && selectedWindow.zipHash !== readHash();
     if (!hashChanged && selectedWindow.first === start?.value && selectedWindow.last === end?.value) return;
@@ -207,6 +270,8 @@ function setupComparison() {
       "Expected window changed. Select both CSV files again or reopen the ZIP.";
   }
   expectedHash?.addEventListener("input", invalidateWindow);
+  siteCode?.addEventListener("input", invalidateWindow);
+  streamCode?.addEventListener("input", invalidateWindow);
   start?.addEventListener("input", invalidateWindow);
   end?.addEventListener("input", invalidateWindow);
   window.addEventListener("pageshow", () => requestAnimationFrame(invalidateWindow));
@@ -240,7 +305,8 @@ function setupComparison() {
   async function load(files: Blob[], view: keyof typeof captions) {
     const local = view === "local" || view === "zip";
     const zipHashExpected = view === "zip" ? readHash() : undefined;
-    const current = reset(true, local ? { first: start!.value, last: end!.value, zipHash: zipHashExpected } : undefined);
+    if (coded() && !local) return;
+    const current = reset(true, local ? { ...windowForFiles(), zipHash: zipHashExpected } : undefined);
     status.textContent = view === "zip" ? "Rebuilding from packaged CSVs…" : "Matching quarters…";
     let stockSources = "";
     try {
@@ -260,8 +326,8 @@ function setupComparison() {
       } else {
         const [data, prior] = await Promise.all([
           compareExports(files, original, expected),
-          view === "initial" || view === "alone" ? undefined : localBaseline ??
-            compareExports([sample("balance"), sample(baselineReport)], original, sampleWindow),
+          view === "initial" || view === "alone" ? undefined : localBaseline ?? (coded() ? undefined :
+            compareExports([sample("balance"), sample(baselineReport)], original, sampleWindow)),
         ]);
         if (current !== version) return;
         const kind = localBaseline || stockCase ? "prior" : "reference";
@@ -274,6 +340,10 @@ function setupComparison() {
       invalidateWindow();
       if (current !== version) return;
       const { data, carry, reference: included } = result;
+      if (data.evidence === "assumed") {
+        identity.textContent = `${data.scope[0]} · ${data.scope[1]} · Assumed inputs · Uncalibrated`;
+        stream.textContent = "Open pit · F1_metal_au@v1, F2_metal_au@v1, F3_metal_au@v1 · No site attestation or close";
+      }
       const { entries } = data;
       const name = view === "zip" ? "packaged " + (included?.kind === "prior" ? "baseline" : "reference")
         : localBaseline ? "kept files" : baselineReport === "revised" ? "corrected sample" : "original sample";
@@ -350,6 +420,24 @@ function setupComparison() {
     csvFiles?.focus();
   });
   clear.addEventListener("click", () => reset(false));
+  function beginStream() {
+    if (coded()) {
+      localPanel.open = true;
+      return;
+    }
+    pinned = undefined;
+    fields!.hidden = heading.hidden = false;
+    gold.setAttribute("data-coded", "");
+    localTitle.textContent = "Set the stream and quarters, then compare two CSVs or reopen a ZIP";
+    localPanel.open = true;
+    reset(true);
+    reference!.textContent = "The first pair stands alone. Keep it to check the next opening against this close.";
+    expectedHash!.value = siteCode!.value = streamCode!.value = start!.value = end!.value = "";
+    refreshTemplates();
+    siteCode!.focus({ preventScroll: true });
+  }
+  document.getElementById("stream-start")?.addEventListener("click", beginStream);
+  document.getElementById("stream-entry")?.addEventListener("click", beginStream);
   document.getElementById("pair-sample")!.addEventListener("click", () =>
     load([sample("balance"), sample("reported")], "initial"));
   document.getElementById("pair-revised")!.addEventListener("click", () =>

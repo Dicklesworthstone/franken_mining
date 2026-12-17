@@ -79,8 +79,8 @@ window never counts as a cleared flag. The baseline hash identifies the earlier 
 from row 5 to row 6 in the report. Its F2 has reverted to 98%. The review separates this
 reopened mismatch from the new 2026Q1 exception. All 40 earlier balance values stayed the same.
 
-**DESIGN.** Use invented data only. This offline exercise accepts the Example Ridge templates
-with 1–40 consecutive quarters, whole kilograms and decimal ratios, up to 64 KiB per UTF-8 CSV.
+**DESIGN.** Use invented data for the Example Ridge exercise. Its offline templates accept
+1–40 consecutive quarters, whole kilograms and decimal ratios, up to 64 KiB per UTF-8 CSV.
 Set the first and last quarters from the close calendar before selecting the files.
 Omit 2024Q1 from both copies and the default window catches the missing quarter. To include
 the ninth quarter, set the last quarter to `2026Q1`. The browser checks the range you declare.
@@ -90,6 +90,30 @@ Keep the two CSVs alongside the downloaded worksheet. Its comments record their 
 SHA-256 hashes and cell locations. Run `fmine recon run --input gold_matched.toml --json`
 with the matching factor registry. This replays the worksheet arithmetic. Checking the mapping
 also requires the source CSVs. No site data, analyst time savings or operating results are implied.
+
+### Can I check a different mine and mill stream offline?
+
+**DESIGN.** Open the [downloadable reader](#test-the-downloadable-mine-review) and choose
+**Check a coded stream**. Use invented or approved de-identified data only. Keep names and
+confidential information out. Check that the open-pit F1, F2 and F3 definitions match your
+records and that mine and mill cover the same material on a 100% project basis.
+
+Enter the site and stream codes agreed outside the files. Each starts with A–Z and contains
+1–24 uppercase ASCII letters, digits, underscores or hyphens. Set both ends of the expected
+window (1–40 consecutive quarters). Download the two blank CSVs. Fill the balance in whole
+kg of contained gold and the reported ratios from a separate record (`1` means 100%, up to
+six decimal places). Select both UTF-8 files together, each at most 64 KiB.
+
+The first pair has no prior close. Keep it as the baseline to check the next opening.
+Changing either code clears the result and baseline. The review ZIP includes the original
+CSVs, including any baseline. To replay it, enter the same codes and the submitted window,
+then [check the ZIP and run the worksheet](#can-a-second-analyst-repeat-the-review-offline).
+Inputs remain assumed and uncalibrated. The comparison cannot approve a close.
+
+**FACT (invented case in [the offline test](web/tests/offline.test.ts)).** Grade control
+of 900 kg plus 120 kg opening less 100 kg closing gives 920 kg expected. The mill reports
+897 kg. F2 is 97.5%, so check the 100% in G2 of the reported ratios and the balance records
+before drawing any conclusion about the 23 kg difference.
 
 ### Did the next quarter open at the previous close?
 

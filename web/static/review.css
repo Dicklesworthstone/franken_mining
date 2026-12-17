@@ -122,6 +122,17 @@
 #gold select, #gold-import label { max-width: 100% }
 #gold-import { border-inline-start: 3px solid var(--life); padding: 1rem; background: var(--panel); scroll-margin-top: 5rem }
 #gold-import h3 { font-size: 1.3rem; color: var(--text) }
+#gold[data-coded] :is(.sample-only, #stream-start, #pair-sample, #pair-revised, #pair-follow, #stock-exercise) { display: none }
+#gold-identity, #gold-stream { overflow-wrap: anywhere }
+#stream-fields > .gold-inputs, #stream-templates .actions { margin-block: .6rem }
+#stream-fields .gold-inputs, #pair-local .gold-inputs { grid-template-columns: repeat(2, minmax(0, 1fr)) }
+#pair-local label.gold-inputs { display: block }
+.stream-rules { margin-block: 1rem; padding: .85rem 1rem; background: var(--panel-2); border-radius: .65rem }
+#stream-fields .stream-rules p { margin: 0; color: var(--soft) }
+#stream-hint { color: var(--life-2) }
+@media screen and (min-width: 780px) {
+  .stream-rules { display: grid; grid-template-columns: 2fr 3fr; gap: 1.5rem }
+}
 #gold-import details p, #gold-import details label { display: block; margin-top: .6rem }
 #pair-status { font-weight: 650; color: var(--text); overflow-wrap: anywhere }
 #pair-revision { border-inline-start: 3px solid var(--life); background: var(--panel); padding: .7rem 1rem; overflow-wrap: anywhere }
@@ -225,7 +236,7 @@
   size: A4;
   margin: 15mm 16mm;
   background: #fff;
-  @bottom-left { content: "FrankenMining   /   Independent public review"; font: 8pt var(--sans); color: #554e48 }
+  @bottom-left { content: "FrankenMining   /   Independent review"; font: 8pt var(--sans); color: #554e48 }
   @bottom-right { content: counter(page) "   /   " counter(pages); font: 8pt var(--mono); color: #554e48 }
 }
 @media print {

@@ -6,7 +6,7 @@ import { strFromU8, strToU8, unzipSync, zipSync } from "fflate";
 import { costSources, frozen, goldExample, pairs, review } from "./review";
 import { costBridge, costColumn, mara, reconcileCosts, salesRange, salesRows, salesTest } from "./cost";
 import { assessGold, goldFinding, nextGoldQuarter, type GoldQuarter } from "./gold";
-import { carryGold, compareExports, goldRevision, goldTemplates, sampleWindow } from "./gold-exports";
+import { blankGoldTemplates, carryGold, compareExports, goldRevision, goldTemplates, sampleWindow } from "./gold-exports";
 import { goldHandoff, reopenGold } from "./gold-handoff";
 import { decision, holdbacks, micro, pocketResult, quantity, score, shift } from "./reconciliation";
 
@@ -62,6 +62,61 @@ test("two independently ordered exports preserve the discrepancy, source cells a
   const extra = await run(next.balance, next.reported, "2026Q1");
   expect(extra.entries).toHaveLength(9);
   expect(extra.entries[8]!.result).toEqual(revised.entries[0]!.result);
+});
+
+test("a declared gold stream binds both source files, the worksheet and every prior in a review ZIP", async () => {
+  const { text, registry, rows } = goldExample();
+  const codes = { site: "S-07", stream: "PIT-A" };
+  const expected = { first: "2025Q1", last: "2025Q2", codes };
+  const blank = blankGoldTemplates(expected);
+  const base = "S-07,PIT-A,open_pit_standard,project_100_pct";
+  expect(blank.balance.split("\r\n").slice(1)).toEqual([`2025Q1,${base},,,,,`, `2025Q2,${base},,,,,`, ""]);
+  expect(blank.reported.split("\r\n").slice(1)).toEqual([`2025Q1,${base},,,`, `2025Q2,${base},,,`, ""]);
+  const files = (...data: string[]) => data.map(s => new Blob([s]));
+  const balance = blank.balance.split("\r\n")[0] + `\n2025Q1,${base},1000,1000,120,120,1000\n2025Q2,${base},1000,1100,120,120,1000\n`;
+  const reported = blank.reported.split("\r\n")[0] + `\n2025Q2,${base},1.1,0.909091,1\n2025Q1,${base},1,1,1\n`;
+  const prior = await compareExports(files(reported, balance), text, expected);
+  const doc = Bun.TOML.parse(prior.text);
+  expect(doc).toMatchObject({ site: codes.site, mine_stream: codes.stream, mill_stream: codes.stream,
+    ownership_basis: "project_100_pct", site_profile: "open_pit_standard", pack_tolerance_bps: 1 });
+  expect(prior.text).not.toContain("Example Ridge");
+  expect(prior.entries.map(e => e.result.masked)).toEqual([false, true]);
+  const single = { first: "2025Q3", last: "2025Q3", codes };
+  const next = blankGoldTemplates(single);
+  const current = await compareExports(files(next.balance.replace(",,,,,", ",900,900,120,100,897"),
+    next.reported.replace(",,,", ",1,1,0.975")), text, single);
+  expect(current.entries[0]!.result.residual).toBe(-23);
+  const pkg = await goldHandoff(current, registry, { kind: "prior", data: prior });
+  const archive = new Blob([pkg.bytes]);
+  const replay = await reopenGold(archive, text, registry, single, prior);
+  expect(replay.bytes).toEqual(pkg.bytes);
+  expect(replay.carry!.text).toContain('mine_stream = "PIT-A"');
+  expect(replay.carry!.text).not.toContain("Example Ridge");
+  expect(strFromU8(unzipSync(pkg.bytes)["review.csv"]!)).toContain(`assumed,2025Q3,${base},true,new`);
+  const wrong = { ...codes, stream: "PIT-B" };
+  await expect(reopenGold(archive, text, registry, { ...single, codes: wrong })).rejects.toThrow("stream");
+  await expect(reopenGold(archive, text, registry, { first: single.first, last: single.last })).rejects.toThrow("site");
+  const other = await compareExports(files(balance.replaceAll("PIT-A", "PIT-B"), reported.replaceAll("PIT-A", "PIT-B")),
+    text, { ...expected, codes: wrong });
+  expect(() => goldRevision(other, prior)).toThrow("different streams");
+  await expect(carryGold(other, current)).rejects.toThrow("different definitions");
+  await expect(goldHandoff(current, registry, { kind: "prior", data: other })).rejects.toThrow("different definitions");
+  await expect(goldHandoff(current, registry, { kind: "reference", data: prior })).rejects.toThrow("kept baseline");
+  const sample = await compareExports(files(...Object.values(goldTemplates(rows))), text, sampleWindow);
+  expect(() => goldRevision(sample, prior)).toThrow("different streams");
+  for (const [a, b, reason] of [
+    [balance.replaceAll("S-07", "S-08"), reported.replaceAll("S-07", "S-08"), "site"],
+    [balance, reported.replace("PIT-A", "PIT-B"), "stream"],
+    [balance.replace("open_pit_standard", "underground"), reported, "site_profile"],
+    [balance, reported.replace("project_100_pct", "attributable"), "ownership_basis"],
+    [balance.replace("1100,120", "1100,119"), reported, "previous close"],
+    [blank.balance, reported, "resource_au_kg"],
+  ] as const) await expect(compareExports(files(a, b), text, expected)).rejects.toThrow(reason);
+  for (const site of ["", "=10", "A,B", 'S"7', "S\n7", " S", "S".repeat(25)]) {
+    const invalid = { ...expected, codes: { ...codes, site } };
+    expect(() => blankGoldTemplates(invalid)).toThrow("site code");
+    await expect(compareExports(files(balance, reported), text, invalid)).rejects.toThrow("site code");
+  }
 });
 
 test("the handoff keeps the original bytes and every quarter, including clean and reopened figures", async () => {

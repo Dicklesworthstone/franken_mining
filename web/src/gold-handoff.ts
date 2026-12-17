@@ -1,7 +1,7 @@
 // DESIGN. Rebuild a synthetic review from the original bytes. A matching ZIP
 // proves reproducibility against this reader, never approval or authorship.
 import { strToU8, unzipSync, zipSync, type Unzipped } from "fflate";
-import { carryGold, compareExports, fingerprint, goldRevision, scope, type CloseWindow, type Submission } from "./gold-exports";
+import { carryGold, compareExports, fingerprint, goldRevision, type CloseWindow, type Submission } from "./gold-exports";
 
 export type GoldReference = { kind: "prior" | "reference"; data: Submission };
 
@@ -16,7 +16,7 @@ function reviewSheet(data: Submission, reference?: GoldReference) {
     const mismatches = result.factors.flatMap((f, i) => f.matches ? [] : [`F${i + 1} ${reportedCells[i]}`]);
     const outside = result.factors.flatMap((f, i) => f.outside ? [`F${i + 1}`] : []);
     const edits = changes?.get(q.period);
-    return ["synthetic", q.period, ...scope, result.review, prior.get(q.period) ?? (reference ? "new" : "no_reference"),
+    return [data.evidence, q.period, ...data.scope, result.review, prior.get(q.period) ?? (reference ? "new" : "no_reference"),
       result.delivery, q.mill_feed_au_kg, result.residual, result.masked, mismatches.join(" | "), outside.join(" | "),
       `F${balanceRow}:J${balanceRow}`, reportedCells.join(" "), line, edits?.join(" | ") ?? ""];
   });
@@ -34,6 +34,8 @@ function sourceFiles(data: Submission, prefix = "") {
 }
 
 export async function goldHandoff(data: Submission, registry: string, reference?: GoldReference) {
+  if (data.evidence === "assumed" && reference?.kind === "reference")
+    throw Error("A declared stream needs a kept baseline, not a sample reference.");
   const carry = reference?.kind === "prior" ? await carryGold(reference.data, data) : undefined;
   const files: Unzipped = { ...sourceFiles(data), "review.csv": reviewSheet(data, reference),
     "registries/ffactors.toml": strToU8(registry) };
@@ -80,7 +82,7 @@ export async function reopenGold(file: Blob, original: string, registry: string,
     const value = files[dir + name];
     if (!value) throw Error(`Missing ${dir}${name} in the review ZIP.`);
     return new Blob([value]);
-  }), original, window);
+  }), original, { ...window, codes: expected.codes });
   const data = await pair("", expected);
   const match = folder.exec(prefix);
   let reference: GoldReference | undefined;

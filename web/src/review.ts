@@ -355,8 +355,10 @@ function exportExercise(rows: GoldQuarter[], offline: boolean) {
   const carried = goldTemplates([{ ...isolated, opening_au_kg: rows.at(-1)!.closing_au_kg }]);
   return `<div class="screen" id="gold-import" hidden data-interactive>
     <h3>Do the two spreadsheets agree?</h3>
-    <p>The files list quarters in opposite orders. Correct one reported figure. Did the correction survive the next close?</p>
+    <p class="sample-only">The files list quarters in opposite orders. Correct one reported figure. Did the correction survive the next close?</p>
     <div class="actions">
+      ${offline ? '<button class="btn go" type="button" id="stream-start">Check a coded stream</button>' :
+        '<a class="btn" download="FrankenMining-review.html" href="/mine-review.html">Check a coded stream offline ↓</a>'}
       <button class="btn go" type="button" id="pair-sample">Compare sample files</button>
       <button class="btn" type="button" id="pair-revised">Try sample G5 at 100%</button>
       <button class="btn" type="button" id="pair-follow">Check next close</button>
@@ -376,21 +378,45 @@ function exportExercise(rows: GoldQuarter[], offline: boolean) {
         <a download="quarter-reported.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(single.reported)}">Shared report ↓</a>
       </div>
     </details>
-    <details><summary>${offline ? "Edit and recheck the two CSV files or reopen a ZIP" : "Inspect the sample files or repeat offline"}</summary>
-      <div class="actions">
+    <details id="pair-local"><summary>${offline ? "Edit and recheck the two CSV files or reopen a ZIP" : "Inspect the sample files or repeat offline"}</summary>
+      <div class="actions sample-only">
         <a download="balance.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(balance)}">Balance CSV ↓</a>
         <a download="reported.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(reported)}">Reported ratios CSV ↓</a>
         <a download="revised.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(revised.reported)}">Reported with G5 at 100% ↓</a>
         <a download="next-balance.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(next.balance)}">Next balance ↓</a>
         <a download="next-reported.csv" href="data:text/csv;charset=utf-8,${encodeURIComponent(next.reported)}">Next reported ratios ↓</a>
       </div>
-      ${offline ? `<p>Try changing G5 in the reported file from 0.98 to 1. Select both files together. Which quarters still need review?</p>
-      <p>Use invented data only. Keep the headers and Example Ridge identifiers. Use whole kg and decimal ratios (1 = 100%). Each UTF-8 CSV must fit within 64 KiB.</p>
+      ${offline ? `<p class="sample-only">Try changing G5 in the reported file from 0.98 to 1. Select both files together. Which quarters still need review?</p>
+      <p class="sample-only">Use invented data only. Keep the headers and Example Ridge identifiers.</p>
+      <div id="stream-fields" hidden>
+        <p><b>Files stay on this device.</b> Use invented or approved de-identified figures only.
+          Keep names and confidential data out. The ZIP includes both original CSVs.</p>
+        <div class="stream-rules">
+          <p><b>Check the definitions first</b><br>Use the same material at mine and mill on a 100% project basis.
+            Stop if your open-pit definitions differ.</p>
+          <p>F1 = grade control ÷ depleted resource<br>
+            F2 = mill feed ÷ (grade control + opening stock − closing stock)<br>F3 = F1 × F2</p>
+        </div>
+        <p>Enter the agreed codes independently of the files. Start with A–Z and use up to 24 uppercase letters, digits, underscores or hyphens.</p>
+        <div class="gold-inputs">
+          <label>Site code<input id="stream-site" placeholder="S-07" autocomplete="off" spellcheck="false"></label>
+          <label>Stream code<input id="stream-id" placeholder="PIT-A" autocomplete="off" spellcheck="false"></label>
+        </div>
+      </div>
       <p>Set the expected window from your close calendar before choosing files. Both must cover exactly these 1–40 consecutive quarters.</p>
       <div class="gold-inputs">
-        <label>First quarter<input id="pair-first" value="${sampleWindow.first}" autocomplete="off" spellcheck="false"></label>
-        <label>Last quarter<input id="pair-last" value="${sampleWindow.last}" autocomplete="off" spellcheck="false"></label>
+        <label>First quarter<input id="pair-first" value="${sampleWindow.first}" placeholder="YYYYQ1" autocomplete="off" spellcheck="false"></label>
+        <label>Last quarter<input id="pair-last" value="${sampleWindow.last}" placeholder="YYYYQ4" autocomplete="off" spellcheck="false"></label>
       </div>
+      <p id="stream-hint" role="status" hidden></p>
+      <div id="stream-templates" hidden>
+        <p>Fill the empty measurements and ratios from separate records. Preserve the identifiers, headers and units.</p>
+        <div class="actions">
+          <a class="btn" id="stream-balance" download="stream-balance.csv">Blank balance CSV ↓</a>
+          <a class="btn" id="stream-reported" download="stream-reported.csv">Blank reported ratios CSV ↓</a>
+        </div>
+      </div>
+      <p>Use whole kg of contained gold and reported decimal ratios with up to six decimal places (1 = 100%). Each UTF-8 CSV must fit within 64 KiB.</p>
       <p id="pair-reference">Local CSVs are compared with the original sample. Keep a pair as the baseline to check the next opening against its prior close.</p>
       <label>Compare two local CSVs<input type="file" id="pair-files" multiple accept=".csv" autocomplete="off"></label>
       <p>To replay a review, set the expected quarters above and choose the original ZIP below.
@@ -444,8 +470,9 @@ function goldReview(offline: boolean) {
   const entry = (key: string, label: string, value: number | string) =>
     `<label>${label}<input type="text" inputmode="${key.startsWith("f") ? "decimal" : "numeric"}" id="gold-${key}" value="${value}" autocomplete="off"></label>`;
   return `<section class="review-page" id="gold">
-    <p class="micro">Example Ridge · Synthetic gold reconciliation</p>
-    <h2 class="screen">Would you sign off on <em class="g">100%?</em></h2>
+    <p class="micro" id="gold-identity">Example Ridge · Synthetic gold reconciliation</p>
+    <h2 class="screen sample-only">Would you sign off on <em class="g">100%?</em></h2>
+    <h2 class="screen" id="stream-heading" hidden>Check a <em class="g">gold stream</em></h2>
     <h2 class="print">Quarterly gold reconciliation</h2>
     ${exportExercise(rows, offline)}
     <div id="gold-original">
@@ -485,7 +512,7 @@ function goldReview(offline: boolean) {
       <small id="gold-digest"></small>
     </div>
     </div>
-    <p class="note">North pit to mill A · 100% project basis · kg of contained gold. Flag a ratio more than 5 percentage points from 100% or a reported difference above 0.01 percentage points. Checks use exact fractions before rounding. A difference alone cannot establish loss or cause.</p>
+    <p class="note"><span id="gold-stream">North pit to mill A</span> · 100% project basis · kg of contained gold. Flag a ratio more than 5 percentage points from 100% or a reported difference above 0.01 percentage points. Checks use exact fractions before rounding. A difference alone cannot establish loss or cause.</p>
     <div class="actions screen" data-interactive hidden>
       <button class="btn" id="gold-print" type="button">Print review</button>
       <label><input type="checkbox" id="gold-only" autocomplete="off"> Print only the selected quarter</label>
@@ -538,7 +565,7 @@ export function review(offline = false) {
     <header class="opening"><p class="micro">FrankenMining / Mine reconciliation</p>
     <h1>What do <em class="g">ounces leave out?</em></h1>
     <p class="lede">At Kibali and Pueblo Viejo, the gold totals below differ by less than 2% from their respective estimates. FrankenMining helps teams trace the larger differences in tonnes and grade before relying on the next forecast.</p>
-    <div class="actions screen"><a class="btn go" href="#north-mara">Trace North Mara’s cost increase ↓</a><a href="#gold">Synthetic case · Find the 180 kg gap ↓</a><a href="#shift">Try the disputed close</a><button class="btn" id="print" data-interactive hidden>Print or save PDF</button>${offline ? '<a href="#gold-import">Compare two spreadsheets</a>' : '<a class="btn" href="/mine-review.html" download="FrankenMining-review.html">Save offline copy</a>'}<a href="#pilot">Evaluate at a site</a></div>
+    <div class="actions screen"><a class="btn go" href="#north-mara">Trace North Mara’s cost increase ↓</a><a href="#gold">Synthetic case · Find the 180 kg gap ↓</a><a href="#shift">Try the disputed close</a><button class="btn" id="print" data-interactive hidden>Print or save PDF</button>${offline ? '<a href="#gold-import">Compare two spreadsheets</a><a id="stream-entry" href="#gold" data-interactive hidden>Check a coded stream ↓</a>' : '<a class="btn" href="/mine-review.html" download="FrankenMining-review.html">Save offline copy</a>'}<a href="#pilot">Evaluate at a site</a></div>
     <p class="note">Independent analysis of public reports. No issuer affiliation or endorsement. No confidential data required.</p></header>
     ${publicCases()}
     ${costReview(offline)}

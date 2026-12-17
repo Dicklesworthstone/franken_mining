@@ -392,6 +392,106 @@ test("the kept stock check survives a failed submission and replays just the pre
   });
 }, 30000);
 
+test("independent stream codes bind the selected close in two offline browsers and on paper", async () => {
+  const choose = async (page: Page, stream: string) => {
+    await page.setViewportSize({ width: 375, height: 800 });
+    await page.locator(stream === "PIT-A" ? "#stream-entry" : "#stream-start").click();
+    expect(await page.locator("#pair-sample").isVisible()).toBeFalse();
+    expect(await page.locator("#pair-first").inputValue()).toBe("");
+    expect(await page.locator("#pair-last").inputValue()).toBe("");
+    expect(await page.locator("#stream-heading").isVisible()).toBeTrue();
+    await page.locator("#stream-site").fill("S-07");
+    await page.locator("#stream-id").fill(stream);
+    expect(await page.locator("#stream-hint").innerText()).toContain("YYYYQ1");
+    expect(await page.locator("#stream-reported").getAttribute("href")).toBeNull();
+    await page.locator("#pair-first").fill("2025Q3");
+    await page.locator("#pair-last").fill("2025Q3");
+    await page.locator("#gold-only").check();
+  };
+  const download = async (page: Page, id: string) => {
+    const [file] = await Promise.all([page.waitForEvent("download"), page.locator(id).click()]);
+    return Buffer.from(await Bun.file(await file.path()).arrayBuffer());
+  };
+  const paper = async (page: Page) => {
+    const pdf = Bun.spawnSync(["pdftotext", "-layout", "-", "-"], { stdin: await page.pdf({ format: "A4" }) });
+    expect(pdf.exitCode).toBe(0);
+    const text = pdf.stdout.toString();
+    expect(text.split("\f").filter(p => p.trim())).toHaveLength(1);
+    return text.replace(/\s/g, "");
+  };
+  let archive: Buffer<ArrayBuffer>;
+  await offline(async page => {
+    await choose(page, "PIT-A");
+    const status = page.locator("#pair-status");
+    const site = page.locator("#stream-site");
+    const picker = page.locator("#pair-files");
+    const submit = async (kg: string, ratios: string) => {
+      const fill = async (id: string, values: string) => {
+        const file = (await download(page, "#stream-" + id)).toString();
+        expect(file).toContain("S-07,PIT-A,open_pit_standard,project_100_pct");
+        const buffer = Buffer.from(file.replace(/,+\r\n$/, "," + values + "\r\n"));
+        return { name: id + ".csv", mimeType: "text/csv", buffer };
+      };
+      await picker.setInputFiles([await fill("reported", ratios), await fill("balance", kg)]);
+    };
+    await page.locator("#pair-first").fill("2025Q2");
+    await page.locator("#pair-last").fill("2025Q2");
+    await submit("1000,1100,120,120,1000", "1.1,0.909091,1");
+    await status.filter({ hasText: "3/3 ratios agree" }).waitFor();
+    expect(await page.locator("#pair-revision").isVisible()).toBeFalse();
+    expect(await page.locator("#pair-result").innerText()).toContain("Offsetting deviations");
+    await page.locator("#pair-pin").click();
+    await page.locator("#pair-first").fill("2025Q3");
+    await page.locator("#pair-last").fill("2025Q3");
+    await submit("900,900,121,100,897", "1,1,0.975");
+    await status.filter({ hasText: "Stock differs by 1 kg" }).waitFor();
+    expect(await page.locator("#pair-zip").getAttribute("href")).toBeNull();
+    await submit("900,900,120,100,897", "1,1,0.975");
+    await status.filter({ hasText: "2/3 ratios agree" }).waitFor();
+    expect(await page.locator("#pair-summary").innerText()).toContain("Opening stock matches");
+    expect(await page.locator("#pair-action").innerText()).toContain("Check G2");
+    archive = await download(page, "#pair-zip");
+    const print = await paper(page);
+    for (const s of ["S-07", "PIT-A", "UNCALIBRATED", "G2", createHash("sha256").update(archive).digest("hex")])
+      expect(print).toContain(s);
+    expect(print).not.toMatch(/ExampleRidge|NorthpittomillA|SYNTHETIC/i);
+    for (const width of [320, 768, 1220]) {
+      await page.setViewportSize({ width, height: 810 });
+      expect(await page.locator("#gold").evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
+    }
+    await site.fill("S-08");
+    expect(await page.locator("#pair-reference").innerText()).toContain("cleared");
+    for (const id of ["#pair-zip", "#pair-download", "#stock-download"])
+      expect(await page.locator(id).getAttribute("href")).toBeNull();
+    expect(await paper(page)).not.toMatch(/S-07|G2|97\.5%/);
+    await site.fill("");
+    expect(await page.locator("#stream-balance").getAttribute("href")).toBeNull();
+    await page.locator("#pair-clear").click();
+    expect(await page.locator("#stream-site").inputValue()).toBe("");
+    expect(await page.locator("#pair-first").inputValue()).toBe("2024Q1");
+    await page.locator("#pair-sample").click();
+    await status.filter({ hasText: "23/24" }).waitFor();
+    expect(await page.locator("#gold-identity").innerText()).toMatch(/Example Ridge/i);
+  });
+  await offline(async page => {
+    await choose(page, "PIT-B");
+    const file = { name: "review.zip", mimeType: "application/zip", buffer: archive };
+    const status = page.locator("#pair-status"), open = page.locator("#pair-open");
+    await open.setInputFiles(file);
+    await status.filter({ hasText: "different stream" }).waitFor();
+    expect(await page.locator("#paired").isVisible()).toBeFalse();
+    await page.locator("#stream-id").fill("PIT-A");
+    await page.locator("#pair-expected").fill(createHash("sha256").update(archive).digest("hex"));
+    await open.setInputFiles(file);
+    await status.filter({ hasText: "ZIP matches" }).waitFor();
+    expect(await download(page, "#pair-zip")).toEqual(archive);
+    expect(await paper(page)).toContain("PIT-A");
+    await page.locator("#stream-id").evaluate((el: HTMLInputElement) => { el.value = "PIT-C"; });
+    expect(await paper(page)).not.toContain("PIT-A");
+    expect(await page.locator("#pair-zip").getAttribute("href")).toBeNull();
+  });
+}, 30000);
+
 test("a second offline browser can reproduce the stock review and detect a changed exception sheet", async () => {
   async function download(page: Page) {
     const [file] = await Promise.all([page.waitForEvent("download"), page.locator("#pair-zip").click()]);

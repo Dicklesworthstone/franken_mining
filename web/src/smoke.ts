@@ -101,6 +101,8 @@ try {
   await page.locator(".review.interactive").waitFor();
   assert.equal(new URL(page.url()).hash, "#gold");
   assert.equal(await page.locator("#gold input[type=file]").count(), 0);
+  assert.equal(await page.locator("#stream-site, #stream-id, #stream-start").count(), 0);
+  assert.equal(await page.getByRole("link", { name: "Check a coded stream offline" }).getAttribute("href"), "/mine-review.html");
   await page.getByRole("button", { name: "Compare sample files" }).click();
   const status = page.locator("#pair-status");
   await status.filter({ hasText: "23/24" }).waitFor();
