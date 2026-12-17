@@ -406,6 +406,163 @@ fn gold_bridge_distinguishes_non_sustaining_leases_from_a_remapped_account() {
     assert!(bridge(from, &left, to, &changed, 3).contains("account order, item or positive side"));
 }
 
+fn close(
+    definition: &str,
+    statement: &str,
+    expected_hash: Digest32,
+    left: &AiscPacket,
+    right: &AiscPacket,
+    exit: i32,
+) -> String {
+    let a = written(left, &format!("close-left-{definition}"));
+    let b = written(right, &format!("close-right-{definition}"));
+    let sheet = a.path().join("controller.tsv");
+    std::fs::write(&sheet, statement).unwrap();
+    let (rc, json) = run_bin(&[
+        "cost",
+        definition,
+        "--close",
+        sheet.to_str().unwrap(),
+        &expected_hash.to_hex(),
+        a.path().to_str().unwrap(),
+        &left.certificate.certificate_digest.to_hex(),
+        b.path().to_str().unwrap(),
+        &right.certificate.certificate_digest.to_hex(),
+    ]);
+    assert_eq!(rc, exit, "{json}");
+    assert!(json.contains(r#""stage":"close""#));
+    assert!(json.contains(r#""execution_authorized":false"#));
+    assert_eq!(json.contains("usd_per_"), exit == 0, "{json}");
+    println!("{json}");
+    json
+}
+
+#[test]
+fn group_close_checks_both_totals_and_preserves_the_prior_statement() {
+    let def = "aisc@wgc-2018";
+    let west = attributed("WEST", "West", 3, 100, 1, 2);
+    let east = attributed("EAST", "East", 4, 200, 9, 20);
+    let w = worksheet("tests/costs/attributed_march.toml", def);
+    let e = worksheet("tests/costs/attributed_east_march.toml", def);
+    let members =
+        format!("fmine.cost-close.v1\t{def}\toz\nsite\tWest\tWEST\t{w}\nsite\tEast\tEAST\t{e}\n");
+    let statement = format!(
+        "{members}corporate\tHQ-1\tcorporate_general_and_administrative\t14998\neliminate\tIC-1\tWest\tEast\t6100\t25000\t10\nreported\tGL-1\t290000\t290\n"
+    );
+    let pin = sha256(statement.as_bytes());
+    let result = close(def, &statement, pin, &west, &east, 0);
+    assert!(result.contains(r#""site_usd_cents":"300002","site_oz":"300""#));
+    assert!(result.contains(r#""residual_usd_cents":"0","residual_oz":"0""#));
+    assert!(result.contains(r#""sold_oz":"290","usd_per_oz_sold":"10/1""#));
+    assert!(result.contains(&pin.to_hex()));
+
+    let changed = statement.replace("290000\t290", "580000\t580");
+    assert!(close(def, &changed, pin, &west, &east, 8).contains("statement digest"));
+    let refused = |s: &str| close(def, s, sha256(s.as_bytes()), &west, &east, 3);
+    let doubled = refused(&changed);
+    assert!(doubled.contains(r#""residual_usd_cents":"290000","residual_oz":"290""#));
+    for packet in [&west, &east] {
+        assert!(doubled.contains(&packet.certificate.certificate_digest.to_hex()));
+    }
+    assert!(
+        refused(&statement.replace("290000", "289999")).contains(r#""residual_usd_cents":"-1""#)
+    );
+    assert!(
+        refused(&statement.replace("290000\t290", "290000\t291")).contains(r#""residual_oz":"1""#)
+    );
+    let changed_share = attributed("WEST", "West", 3, 100, 3, 5);
+    assert!(
+        close(def, &statement, pin, &changed_share, &east, 3).contains("worksheet Rule differs")
+    );
+    // Same worksheet and same totals, but West has already counted G&A.
+    let allocated = demo::scoped_review(
+        "WEST",
+        "West",
+        3,
+        100,
+        Ownership::Attributable {
+            share: ExactQty::new(1, 2).unwrap(),
+        },
+        |_| {},
+        |r| {
+            use fmine_fa_bridge::cost_activity::{AccountCostMap, AccountCostTreatment};
+            let ga = AccountCostTreatment::Map {
+                item: "corporate_general_and_administrative",
+                positive_side: fmine_fa_bridge::PostingSide::Debit,
+            };
+            let map = AccountCostMap::new(
+                r.expected.native_book,
+                r.expected.period,
+                [("6100", ga), ("2100", AccountCostTreatment::Exclude)],
+            )
+            .unwrap();
+            AiscReview {
+                map: &map,
+                approved_map_sha256: sha256(&map.binding_bytes(&r.claims[0].value)),
+                ..r
+            }
+            .export("test-revision")
+            .unwrap()
+        },
+    );
+    assert!(close(def, &statement, pin, &allocated, &east, 3).contains("already includes"));
+    for (old, new, detail) in [
+        ("IC-1", "HQ-1", "repeated close source"),
+        ("West\tEast", "West\tWest", "distinct counterparties"),
+        ("\t6100\t", "\t2100\t", "included debit"),
+        ("\t14998\n", "\t014998\n", "canonical integer"),
+        (
+            "corporate_general_and_administrative",
+            "other",
+            "eligible definition",
+        ),
+        ("site\tEast", "site\tNorth", "unknown site"),
+        ("EAST", "WEST", "local book"),
+        ("\toz\n", "\tlb\n", "sold unit"),
+        ("corporate", "other", "unknown close row"),
+    ] {
+        let altered = statement.replacen(old, new, 1);
+        assert!(refused(&altered).contains(detail), "{detail}");
+    }
+    assert!(
+        refused(&statement.replace(&format!("site\tEast\tEAST\t{e}\n"), ""))
+            .contains("lacks a controller")
+    );
+    for extra in [
+        "site\tEast\tEAST\tignored",
+        "reported\tGL-2\t290000\t290",
+        "eliminate\tIC-2\tWest\tEast\t6100\t125002\t1",
+        "eliminate\tIC-2\tWest\tEast\t6100\t1\t91",
+        "corporate\tHQ-2\tcorporate_general_and_administrative\t170141183460469231731687303715884105727",
+    ] {
+        let failure = refused(&format!("{statement}{extra}\n"));
+        assert!(!failure.contains("computed_usd_cents"), "{failure}");
+    }
+    assert_eq!(result, close(def, &statement, pin, &east, &west, 0));
+}
+
+#[test]
+fn copper_close_excludes_service_cost_without_inventing_sold_pounds() {
+    let west = march_cost(C1, false);
+    let east = march_cost(C1, true);
+    let w = worksheet("tests/costs/attributed_copper_march.toml", C1);
+    let e = worksheet("tests/costs/attributed_east_copper_march.toml", C1);
+    let statement = format!(
+        "fmine.cost-close.v1\t{C1}\tlb\nsite\tWest\tWEST\t{w}\nsite\tEast\tEAST\t{e}\neliminate\tIC-2\tEast\tWest\t6100\t10002\t0\nreported\tGL-2\t240000\t1200\n"
+    );
+    let run = |s: &str, exit| close(C1, s, sha256(s.as_bytes()), &west, &east, exit);
+    let result = run(&statement, 0);
+    assert!(result.contains(r#""sold_lb":"1200","usd_per_lb_sold":"2/1""#));
+    assert!(!result.contains("sold_oz"));
+    let with_ga =
+        format!("{statement}corporate\tHQ-2\tcorporate_general_and_administrative\t100\n");
+    assert!(run(&with_ga, 3).contains("eligible definition"));
+    for account in ["6200", "6300"] {
+        let unsupported = statement.replace("\t6100\t", &format!("\t{account}\t"));
+        assert!(run(&unsupported, 3).contains("included debit"));
+    }
+}
+
 #[test]
 fn copper_subtotal_weights_pounds_and_refuses_mixed_definitions() {
     let subtotal = |left: &AiscPacket, right: &AiscPacket, expected| {

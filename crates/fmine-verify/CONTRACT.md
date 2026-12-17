@@ -40,6 +40,29 @@ Std-only offline auditor verifier (`BD-140`, `GOAL-024`, plan §33.6). Verifies 
     Sum exact USD cents and sold units in site order before division. All amounts are already
     on the stated basis. Corporate adjustments, eliminations and group completeness are outside
     this subtotal. An incompatible or failed input yields no total.
+  - DESIGN (bd-m23m). `cost DEFINITION --close STATEMENT SHA256 DIR PIN DIR PIN ...`
+    applies the same 2–16 member, scope and overlap checks. Supply an independently pinned
+    controller statement, a regular UTF-8 TSV file up to 64 KiB. The first row is
+    `fmine.cost-close.v1 DEFINITION UNIT` with tabs between fields. UNIT is `oz` or `lb` sold.
+    All amount fields use canonical base-ten integers. Costs are USD cents on the same basis
+    as the retained site amounts. No automatic rescaling of interests occurs.
+    - `site NAME BOOK EXPECTATION` once per supplied member. Use the exact local site and
+      book identifiers and `payload.cost_expectation` from its independent worksheet.
+    - `corporate REF corporate_general_and_administrative CENTS` optionally adds positive
+      corporate G&A under gold AISC/AIC or copper AISC. Refuse for C1 or when any member
+      already carries this item as cost, since disjointness cannot be established.
+    - `eliminate REF SELLER BUYER ACCOUNT CENTS UNITS` optionally removes a positive cost
+      from the buyer and nonnegative internal sales from the seller. Use distinct site names.
+      Cumulative removals cannot exceed the buyer's net positive debit-normal cost on that
+      account or the seller's sold volume. A service charge may remove zero units.
+    - `reported REF CENTS UNITS` exactly once with signed group cost and positive sales.
+      Each REF names one distinct controller source, up to 128 ASCII letters, digits or
+      `._:/-`. No additional row types, column labels, empty rows or comments are admitted.
+    - Residuals are reported minus computed. A discrepancy in either amount returns exit 3,
+      the two residuals, named adjustments and member pins with no rate. A statement digest
+      mismatch returns exit 8. The controller attests to classification and counterparties
+      outside the verifier. This check neither authenticates invoices nor infers missing
+      members, JV adjustments or balancing entries.
   - DESIGN (bd-m23m). `cost FROM DIR PIN --bridge TO DIR PIN` replays both packets under
     distinct definitions with one sold unit. It requires identical retained activity, postings,
     sold inputs and sources, revision, scope, interest, native coordinate and account assignments.
@@ -82,7 +105,7 @@ Std-only offline auditor verifier (`BD-140`, `GOAL-024`, plan §33.6). Verifies 
   - `test_fmine_verify_segment_and_tamper_exits_8`.
 
 ## 5. Refusals
-- `VerifyError::Incompatible` → `FMINE-REF-105` (exit `3`) for definition, worksheet, bridge or subtotal mismatch.
+- `VerifyError::Incompatible` → `FMINE-REF-105` (exit `3`) for definition, worksheet, bridge, subtotal or close mismatch.
 - `VerifyError::Tamper` → `FMINE-REF-505` (exit `8`): CRC32C mismatch, digest mismatch, non-canonical input order, Merkle root mismatch, missing chunk under published root, torn segment tail, or invalid RFC 6962 proof.
 - `VerifyError::MissingOrUnreadable` → `FMINE-REF-506` (exit `5`): requested file or CAS directory does not exist or cannot be read.
 - `VerifyError::Usage` → exit `2`: malformed CLI arguments or malformed 64-character hex digest.

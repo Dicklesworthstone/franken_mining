@@ -1,0 +1,16 @@
+# DESIGN (bd-m23m). Synthetic East worksheet for the independent March close.
+# Both amounts are already attributable. No allocation is required.
+schema = "fmine.cost-worksheet.v1"
+issuer = "synthetic"
+subject = "East"
+period = "2026-03"
+ownership = "attributable"
+ownership_share = "9/20"
+basis = "USD accrual"
+currency = "USD"
+complete = "true"
+ounces_sold = "200"
+
+[[cost]]
+item = "on_site_mining_costs"
+usd = "1500.01"

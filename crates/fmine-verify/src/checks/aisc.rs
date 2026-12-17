@@ -13,6 +13,8 @@ use fmine_object::merkle::fanout16_root;
 use super::{VerifyError, parse_digest32_hex, verify_certificate_bytes};
 use crate::{escape_json, format_error};
 
+mod close;
+
 struct Invalid(&'static str);
 impl From<CodecError> for Invalid {
     fn from(_: CodecError) -> Self {
@@ -26,13 +28,14 @@ fn require(ok: bool, reason: &'static str) -> Check<()> {
 
 fn ident<'a>(d: &mut Decoder<'a>, max: usize) -> Check<&'a str> {
     let s = d.get_str(max)?;
-    require(
-        !s.is_empty()
-            && s.bytes()
-                .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b)),
-        "invalid identifier",
-    )?;
+    require(identifier(s), "invalid identifier")?;
     Ok(s)
+}
+
+fn identifier(s: &str) -> bool {
+    !s.is_empty()
+        && s.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || b"._:/-".contains(&b))
 }
 
 // The currency and scale are fixed by this profile. Keep dimensions in the
@@ -299,7 +302,13 @@ fn invalid(detail: &str) -> VerifyError {
 }
 
 fn reader(dir: &Path) -> impl FnMut(&str) -> Result<Vec<u8>, VerifyError> + '_ {
-    let mut remaining = 64 * 1024 * 1024;
+    limited_reader(dir, 64 * 1024 * 1024)
+}
+
+fn limited_reader(
+    dir: &Path,
+    mut remaining: u64,
+) -> impl FnMut(&str) -> Result<Vec<u8>, VerifyError> + '_ {
     move |name: &str| {
         use std::io::Read;
         let path = dir.join(name);
@@ -310,7 +319,7 @@ fn reader(dir: &Path) -> impl FnMut(&str) -> Result<Vec<u8>, VerifyError> + '_ {
         let meta = std::fs::symlink_metadata(&path).map_err(missing)?;
         if !meta.is_file() || meta.len() > remaining {
             return Err(invalid(
-                "expected regular files within the 64 MiB bundle limit",
+                "expected a regular file within the input size limit",
             ));
         }
         let mut bytes = Vec::new();
@@ -374,6 +383,7 @@ fn check_inputs(
 enum Output {
     Detail,
     Subtotal,
+    Close,
     Bridge,
 }
 
@@ -431,6 +441,8 @@ struct Site {
     batches: BTreeSet<Digest32>,
     cents: i128,
     quantity: i128,
+    included_debits: BTreeMap<String, i128>,
+    includes_corporate: bool,
     summary: String,
 }
 
@@ -438,7 +450,7 @@ fn replay<'a>(
     cert: &Certificate,
     files: &'a Files,
     selected: &Metric,
-    output: Output,
+    mode: Output,
 ) -> Check<Replay<'a>> {
     let (mut d, interest) = profile(&files["profile.fmne"])?;
     require(
@@ -559,7 +571,7 @@ fn replay<'a>(
             &key,
             feed,
             date,
-            output == Output::Detail,
+            mode == Output::Detail,
         )?;
     }
     let draft = cert.subject_kind == DRAFT;
@@ -576,6 +588,7 @@ fn replay<'a>(
     };
     let mut items = BTreeMap::new();
     let mut rows = Vec::new();
+    let mut included_debits = BTreeMap::new();
     for row in 0..d.get_u64()? {
         let account = ident(&mut d, 64)?;
         let [debit, credit] = fold.totals.remove(account).unwrap_or_default();
@@ -611,7 +624,11 @@ fn replay<'a>(
             _ => return Err(Invalid("account treatment differs from map")),
         };
         cents = cents.checked_add(signed).ok_or(OVERFLOW)?;
-        if output == Output::Bridge {
+        // Only net positive, debit-normal costs can support a purchase elimination.
+        if mode == Output::Close && side == 1 && treatment == "cost" && signed > 0 {
+            included_debits.insert(account.into(), signed);
+        }
+        if mode == Output::Bridge {
             rows.push(Contribution {
                 account,
                 item,
@@ -620,7 +637,7 @@ fn replay<'a>(
                 signed,
             });
         }
-        if output != Output::Detail {
+        if mode != Output::Detail {
             continue;
         }
         if row != 0 {
@@ -668,8 +685,15 @@ fn replay<'a>(
     let details = format!(
         r#""integrity":"verified","arithmetic":"verified","confidentiality":"internal","issuer":"{issuer}","code_revision":"{revision}","certificate_digest":"{certificate}","book":"{book}","site":"{site}","month":"{month}",{ownership},"basis":"{basis}","definition":"{definition}","definition_tag":"{tag}","fa_certificate":"{fa_cert}","{hash_field}":"{activity_hash}","map_sha256":"{mapping_hash}","known_at":{known_at},"metric_receipt":"{metric}","cas_root":"{root}","parts":{parts},"numerator_usd_cents":"{cents}","sold_{unit}":"{quantity}","sold_claim":"{sold_claim}","sold_source":"{source}","sold_locator":"{locator}","sold_sha256":"{sold_hash}","usd_per_{unit}_sold":"{rate}","output_digest":"{output}","accounts":[{accounts}],"lines":[{lines}],"no_claim":"Arithmetic under the supplied account treatments. No FA authentication, ledger completeness, posting or review authority.""#
     );
+    // A failed close retains the exact member amounts and pins, without
+    // exposing a rate that could be mistaken for the group result.
+    let site_rate = if mode == Output::Close {
+        String::new()
+    } else {
+        format!(r#","usd_per_{unit}_sold":"{rate}""#)
+    };
     let summary = format!(
-        r#"{{"site":"{site}","book":"{book}",{ownership},"certificate_digest":"{certificate}","fa_certificate":"{fa_cert}","known_at":{known_at},"activity_sha256":"{activity_hash}","numerator_usd_cents":"{cents}","sold_{unit}":"{quantity}","usd_per_{unit}_sold":"{rate}"}}"#
+        r#"{{"site":"{site}","book":"{book}",{ownership},"certificate_digest":"{certificate}","fa_certificate":"{fa_cert}","known_at":{known_at},"activity_sha256":"{activity_hash}","numerator_usd_cents":"{cents}","sold_{unit}":"{quantity}"{site_rate}}}"#
     );
     Ok(Replay {
         basis: review_basis,
@@ -691,6 +715,8 @@ fn replay<'a>(
             batches: fold.batches,
             cents,
             quantity,
+            included_debits,
+            includes_corporate: items.get(close::CORPORATE) == Some(&"cost"),
             summary,
         },
         details,
@@ -815,14 +841,20 @@ fn compare(
 
 const FLAGS: &str = r#""flags":{"reserve_disclosure_claim":false,"execution_authorized":false,"geotechnical_signoff":false,"regulatory_compliance_claim":false},"live_metal_posting":false"#;
 
-// DESIGN (bd-m23m). Sum independently pinned contributions, never site rates.
-// This subtotal has no corporate adjustments, eliminations or completeness claim.
-fn subtotal(args: &[String], metric: &Metric) -> Result<String, VerifyError> {
+struct Group {
+    sites: Vec<Site>,
+    cents: i128,
+    quantity: i128,
+}
+
+// DESIGN (bd-m23m). The close and the unadjusted subtotal have the same
+// membership and independence requirements. Never sum site rates.
+fn group(args: &[String], metric: &Metric, output: Output) -> Result<Group, VerifyError> {
     use VerifyError::Incompatible;
     let (pairs, extra) = args.as_chunks::<2>();
     if !(2..=16).contains(&pairs.len()) || !extra.is_empty() {
         return Err(VerifyError::Usage(
-            "--subtotal requires 2 to 16 pairs of <directory> <trusted-certificate-digest>".into(),
+            "expected 2 to 16 pairs of <directory> <trusted-certificate-digest>".into(),
         ));
     }
     let mut sites = Vec::new();
@@ -834,7 +866,7 @@ fn subtotal(args: &[String], metric: &Metric) -> Result<String, VerifyError> {
                 "an unposted draft cannot enter a retained activity subtotal",
             ));
         }
-        let mut site = replay(&cert, &files, metric, Output::Subtotal)
+        let mut site = replay(&cert, &files, metric, output)
             .map_err(|e| invalid(e.0))?
             .site;
         if sites.iter().any(|prior: &Site| prior.scope != site.scope) {
@@ -857,7 +889,6 @@ fn subtotal(args: &[String], metric: &Metric) -> Result<String, VerifyError> {
         sites.push(site);
     }
     sites.sort_by(|a, b| a.name.cmp(&b.name));
-    let scope = &sites[0].scope;
     let mut cents = 0i128;
     let mut quantity = 0i128;
     for site in &sites {
@@ -868,7 +899,21 @@ fn subtotal(args: &[String], metric: &Metric) -> Result<String, VerifyError> {
             .checked_add(site.quantity)
             .ok_or(Incompatible("subtotal sold quantity overflow"))?;
     }
-    let ratio = rate(cents, quantity).map_err(|e| Incompatible(e.0))?;
+    Ok(Group {
+        sites,
+        cents,
+        quantity,
+    })
+}
+
+fn subtotal(args: &[String], metric: &Metric) -> Result<String, VerifyError> {
+    let Group {
+        sites,
+        cents,
+        quantity,
+    } = group(args, metric, Output::Subtotal)?;
+    let scope = &sites[0].scope;
+    let ratio = rate(cents, quantity).map_err(|e| VerifyError::Incompatible(e.0))?;
     let unit = metric.unit;
     let rows = sites
         .iter()
@@ -1044,14 +1089,18 @@ pub(crate) fn run(args: &[String]) -> (String, u8) {
         String::new()
     };
     let subtotal_mode = args.first().is_some_and(|arg| arg == "--subtotal");
-    if subtotal_mode || args.get(2).is_some_and(|arg| arg == "--bridge") {
-        let (stage, result) = if subtotal_mode {
+    let close_mode = args.first().is_some_and(|arg| arg == "--close");
+    if close_mode || subtotal_mode || args.get(2).is_some_and(|arg| arg == "--bridge") {
+        let mut context = String::new();
+        let (stage, result) = if close_mode {
+            ("close", close::verify(&args[1..], metric, &mut context))
+        } else if subtotal_mode {
             ("subtotal", subtotal(&args[1..], metric))
         } else {
             ("bridge", bridge(args, metric))
         };
         let fields = format!(
-            r#""kind":"{kind}","command":"fmine-verify {kind} --{stage}",{requested}"stage":"{stage}","confidentiality":"internal",{FLAGS},"#
+            r#""kind":"{kind}","command":"fmine-verify {kind} --{stage}",{requested}"stage":"{stage}","confidentiality":"internal",{FLAGS},{context}"#
         );
         return match result {
             Ok(body) => (

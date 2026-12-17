@@ -55,7 +55,7 @@ pub fn run_cli(args: &[String]) -> (String, u8) {
         Some("synccert") => run_synccert(&args[1..]),
         Some("segment") => run_segment(&args[1..]),
         _ => Err(VerifyError::Usage(
-            "expected: fmine-verify <cert <file> [--inputs-dir <dir>] | plancert <file> [--inputs-dir <dir>] | cas <dir> <root-hex> | synccert <file> | segment <file> | (aisc | cost <definition>) <dir> <certificate-digest> [--compare <regenerated-dir> | --expect-cost <cost_expectation> | --bridge <definition> <dir> <digest>] | (aisc | cost <definition>) --subtotal <dir> <digest> <dir> <digest> ...>"
+            "expected: fmine-verify <cert <file> [--inputs-dir <dir>] | plancert <file> [--inputs-dir <dir>] | cas <dir> <root-hex> | synccert <file> | segment <file> | (aisc | cost <definition>) <dir> <certificate-digest> [--compare <regenerated-dir> | --expect-cost <cost_expectation> | --bridge <definition> <dir> <digest>] | (aisc | cost <definition>) (--subtotal | --close <statement.tsv> <sha256>) <dir> <digest> <dir> <digest> ...>"
                 .to_string(),
         )),
     };

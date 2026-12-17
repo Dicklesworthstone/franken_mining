@@ -397,6 +397,57 @@ A different ownership fraction, account assignment or source posting prevents th
 Each review needs its own trusted digest. Use `cost "$rule" --subtotal DIR PIN DIR PIN` for
 distinct sites under one definition. Mixing definitions fails even at identical rates.
 
+### Would the group close catch two wrong totals at the right cost per ounce?
+
+**INFERENCE from the synthetic March [West](tests/costs/attributed_march.toml) and
+[East](tests/costs/attributed_east_march.toml) worksheets.** The sites contributed $3,000.02
+on 300 ounces already on their respective ownership bases. The controller declares $149.98
+of corporate G&A and identifies a $250 purchase by East from West covering 10 ounces.
+The example removes the internal cost and sale once.
+
+| March close | USD | Gold ounces sold |
+| --- | ---: | ---: |
+| West at 50% | 1,500.01 | 100 |
+| East at 45% | 1,500.01 | 200 |
+| Corporate G&A | +149.98 | 0 |
+| Intercompany elimination | −250.00 | −10 |
+| **Group** | **2,900.00** | **290** |
+
+**DESIGN.** Both $2,900 on 290 ounces and $5,800 on 580 ounces give $10/oz.
+Only the first pair agrees with these inputs. Run this example from the repository root with
+`jq` and `shasum`. A real reviewer obtains the statement digest and site pins independently.
+
+```sh
+review="$(mktemp -d)"
+revision="$(git rev-parse HEAD)"
+rule=aisc@wgc-2018
+west=$(cargo run --quiet -p fmine-verify --example aisc_review -- "$review/west" "$revision" --site west)
+east=$(cargo run --quiet -p fmine-verify --example aisc_review -- "$review/east" "$revision" --site east)
+west_cost=$(cargo run --quiet -p fmine-cli --bin fmine -- metrics cost \
+  --input tests/costs/attributed_march.toml --definition "$rule" --json | jq -er '.payload.cost_expectation')
+east_cost=$(cargo run --quiet -p fmine-cli --bin fmine -- metrics cost \
+  --input tests/costs/attributed_east_march.toml --definition "$rule" --json | jq -er '.payload.cost_expectation')
+{
+  printf 'fmine.cost-close.v1\t%s\toz\n' "$rule"
+  printf 'site\tWest\tWEST\t%s\n' "$west_cost"
+  printf 'site\tEast\tEAST\t%s\n' "$east_cost"
+  printf 'corporate\tHQ-1\tcorporate_general_and_administrative\t14998\n'
+  printf 'eliminate\tIC-1\tWest\tEast\t6100\t25000\t10\n'
+  printf 'reported\tGL-1\t290000\t290\n'
+} > "$review/march.tsv"
+digest=$(shasum -a 256 "$review/march.tsv" | cut -d' ' -f1)
+cargo run --quiet -p fmine-verify -- cost "$rule" --close "$review/march.tsv" "$digest" \
+  "$review/west" "$west" "$review/east" "$east"
+```
+
+**DESIGN.** Look for two zero residuals and `usd_per_oz_sold` of `10/1`.
+Changing the statement breaks its pin. Even with its own valid pin, a statement reporting
+580000 cents and 580 ounces returns exit 3, residuals of +290000 cents and +290 ounces
+and no rate. Residuals are reported minus computed. The controller supplies the transaction
+references, counterparties and amounts. The verifier checks capacity against the retained
+buyer cost and seller volume. It cannot authenticate an invoice or establish group completeness.
+See the [close input rules](crates/fmine-verify/CONTRACT.md#2-inputs) for the exact scope.
+
 ### Do the three costs per ounce use the same sales volume?
 
 ```sh
