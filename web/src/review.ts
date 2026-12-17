@@ -553,6 +553,67 @@ export function studies(read = (file: string) => readFileSync(resolve(root, "tes
   });
 }
 
+// DESIGN (bd-m23m). Mirror the three challenges from tamper_exit_8/aisc.rs.
+// Use the actual worksheet bytes for both the comparison and the download.
+function ownershipReview() {
+  const file = "attributed_march.toml";
+  const text = readFileSync(resolve(root, "tests/costs", file), "utf8");
+  const sha = createHash("sha256").update(text).digest("hex");
+  if (sha !== "c75713c36fd7533dd9e26be66b4dbbcc46a02d21854c230bc0b265bf19f39bd1")
+    throw Error("Recheck the March example against the revised West worksheet.");
+  const input = Bun.TOML.parse(text) as { ownership_share: string; ounces_sold: string; cost: [{ usd: string }] };
+  const [n, d] = input.ownership_share.split("/").map(Number);
+  const share = 100 * n! / d!;
+  const cents = Number(input.cost[0].usd.replace(".", ""));
+  const sold = Number(input.ounces_sold);
+  // East is the second synthetic book in fmine-verify/examples/aisc_review.rs.
+  const east = { cents: 150001, sold: 200, share: 45 };
+  const money = (c: number) => (c / 100).toLocaleString("en-US", { style: "currency", currency: "USD" });
+  const rate = (c: number, oz: number) => "$" + (c / (100 * oz)).toFixed(5).replace(/0+$/, "");
+  const rows = [
+    { label: "Revised interest", share: 60, cents, sold },
+    { label: "Doubled amounts", share, cents: cents * 2, sold: sold * 2 },
+    { label: "Original submission", share, cents, sold },
+  ];
+  const summary = rows.map((row, i) => {
+    const issue = row.share !== share
+      ? `West’s interest changed from ${share}% to ${row.share}%. Ask the controller to confirm the interest and its effective date. Keep both versions.`
+      : row.cents !== cents || row.sold !== sold
+        ? "Both cost and ounces doubled. Check for a repeated export before combining sites."
+        : "";
+    const total = row.cents + east.cents, ounces = row.sold + east.sold;
+    return `<div data-submission="${i}"${i ? " hidden" : ""}>
+      <div class="flow">
+        <div>West · controller’s worksheet<b>${share}% · ${rate(cents, sold)}/oz</b>${money(cents)} over ${sold} oz sold</div>
+        <div>West · ${row.label.toLowerCase()}<b>${row.share}% · ${rate(row.cents, row.sold)}/oz</b>${money(row.cents)} over ${row.sold} oz sold</div>
+      </div>
+      ${issue ? `<h3>Hold the subtotal</h3><p>${issue}</p>`
+        : `<h3>Two sites · approximately ${rate(total, ounces)}/oz</h3>
+          <p>West matches the worksheet. Add East’s ${money(east.cents)} over ${east.sold} oz sold at a ${east.share}% interest.
+          Together that’s <b>${money(total)} over ${ounces} oz sold</b>. Both sites already applied their shares.
+          Add the dollars and ounces once, then divide.</p>`}
+    </div>`;
+  }).join("");
+  return `<section id="ownership" class="review-page" aria-labelledby="ownership-heading">
+    <p class="micro">Synthetic close · March 2026 · USD accrual</p>
+    <h2 id="ownership-heading">Same cost per ounce. <em class="g">Same stake?</em></h2>
+    <p>West and East report all-in sustaining costs (AISC) for gold sold. Before combining the two sites,
+      check West’s submission against the controller’s worksheet. Every version shows the same cost per ounce.</p>
+    <div class="actions screen" data-interactive hidden>${rows.map((row, i) =>
+      `<button class="btn" type="button" data-choice="${i}" aria-pressed="${i === 0}" aria-controls="ownership-result">${row.label}</button>`).join("")}</div>
+    <div id="ownership-result" aria-live="polite" aria-atomic="true">${summary}</div>
+    <p class="note">This exercise compares the displayed inputs. The command-line verifier also checks the underlying
+      accounting records against separately trusted digests. Neither check establishes legal ownership or authorizes a posting.
+      The two-site subtotal excludes corporate adjustments and eliminations.</p>
+    <div class="actions screen">
+      <a class="btn go" download="${file}" href="data:text/plain;charset=utf-8,${encodeURIComponent(text)}">Download West’s worksheet ↓</a>
+      <button class="btn" id="ownership-print" type="button" data-interactive hidden>Print this comparison</button>
+    </div>
+    <code>fmine metrics cost --input ${file} --definition aisc@wgc-2018 --json</code>
+    <code>Worksheet SHA-256 ${sha}</code>
+  </section>`;
+}
+
 function studyReview() {
   const models = studies();
   const first = models[0]!;
@@ -624,10 +685,12 @@ export function review(offline = false) {
     <h1>What do <em class="g">ounces leave out?</em></h1>
     <p class="lede">At Kibali and Pueblo Viejo, the gold totals below differ by less than 2% from their respective estimates. FrankenMining helps teams trace the larger differences in tonnes and grade before relying on the next forecast.</p>
     <div class="actions screen"><a class="btn go" href="#north-mara">Trace North Mara’s cost increase ↓</a><a href="#study">Price a study before investing ↓</a><a href="#gold">Synthetic case · Find the 180 kg gap ↓</a><a href="#shift">Try the disputed close</a><button class="btn" id="print" data-interactive hidden>Print or save PDF</button>${offline ? '<a href="#gold-import">Compare two spreadsheets</a><a id="stream-entry" href="#gold" data-interactive hidden>Check a coded stream ↓</a>' : '<a class="btn" href="/mine-review.html" download="FrankenMining-review.html">Save offline copy</a>'}<a href="#pilot">Evaluate at a site</a></div>
+    <a class="next screen" href="#ownership">Check West’s ownership before combining two sites ↓</a>
     <p class="note">Independent analysis of public reports. No issuer affiliation or endorsement. No confidential data required.</p></header>
     ${publicCases()}
     ${costReview(offline)}
     ${costEvidence()}
+    ${ownershipReview()}
     <div class="review-page">${partnerCheck()}${exercise()}</div>
     ${goldReview(offline)}
     ${studyReview()}

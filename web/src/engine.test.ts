@@ -18,7 +18,7 @@ import {
   voi,
 } from "./figures/engine";
 
-const wasmPath = new URL("../wasm/pkg/engine.wasm", import.meta.url);
+const wasmPath = process.env.FMINE_WEB_WASM || new URL("../wasm/pkg/engine.wasm", import.meta.url);
 
 beforeAll(async () => {
   await init(await Bun.file(wasmPath).arrayBuffer());

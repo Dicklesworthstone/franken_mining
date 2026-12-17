@@ -505,6 +505,25 @@ function selectScope(selected: HTMLInputElement | undefined) {
 }
 for (const scope of scopes) scope.addEventListener("change", () => selectScope(scope.checked ? scope : undefined));
 
+const ownership = document.getElementById("ownership")!;
+const choices = ownership.querySelectorAll<HTMLButtonElement>("[data-choice]");
+for (const choice of choices) choice.addEventListener("click", () => {
+  for (const button of choices) button.setAttribute("aria-pressed", String(button === choice));
+  for (const panel of ownership.querySelectorAll<HTMLElement>("[data-submission]"))
+    panel.hidden = panel.dataset.submission !== choice.dataset.choice;
+});
+document.getElementById("ownership-print")!.addEventListener("click", () => {
+  const previous = scopes.find(scope => scope.checked);
+  selectScope(undefined);
+  ownership.setAttribute("data-print-only", "");
+  try {
+    window.print();
+  } finally {
+    ownership.removeAttribute("data-print-only");
+    selectScope(previous);
+  }
+});
+
 function setupStudy() {
   const picker = document.querySelector<HTMLSelectElement>("#study-case")!;
   const fee = document.querySelector<HTMLInputElement>("#study-fee")!;

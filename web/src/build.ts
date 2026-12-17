@@ -48,7 +48,8 @@ function asset(file: string) {
 
 /* ---------- The engine ---------- */
 // FrankenMining's own Rust, compiled to WebAssembly by `bun run wasm`. The figures find it through a meta tag.
-const wasmFile = join(root, "wasm/pkg/engine.wasm");
+// A staged release can use a freshly compiled engine without replacing the local preview.
+const wasmFile = process.env.FMINE_WEB_WASM || join(root, "wasm/pkg/engine.wasm");
 if (!existsSync(wasmFile)) throw Error("The engine is not built: run `bun run wasm` first.");
 const wasmBytes = readFileSync(wasmFile);
 const engine = `/assets/engine-${hash(wasmBytes)}.wasm`;

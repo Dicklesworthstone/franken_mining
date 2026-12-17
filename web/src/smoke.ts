@@ -79,6 +79,14 @@ try {
   await page.keyboard.press("Escape");
   await palette.waitFor({ state: "hidden" });
 
+  await page.locator(".field-review a[href='/review/#ownership']").click();
+  await page.locator(".review.interactive").waitFor();
+  assert.equal(new URL(page.url()).hash, "#ownership");
+  const check = page.locator("#ownership-result");
+  assert.match(await check.innerText(), /Hold the subtotal.*50% to 60%/s);
+  await page.getByRole("button", { name: "Original submission", exact: true }).click();
+  assert.match(await check.innerText(), /\$10\.00007.*\$3,000\.02 over 300 oz sold/s);
+  await page.goBack();
   await page.locator(".field-review a[href='/review/#study']").click();
   await page.locator(".review.interactive").waitFor();
   assert.equal(new URL(page.url()).hash, "#study");

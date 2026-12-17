@@ -36,6 +36,42 @@ async function offline(check: (page: Page) => Promise<void>) {
   }
 }
 
+test("the monthly AISC review withholds the subtotal on either same-rate revision", async () => {
+  await offline(async page => {
+    await page.setViewportSize({ width: 360, height: 800 });
+    await page.locator('.opening a[href="#ownership"]').click();
+    const section = page.locator("#ownership");
+    const result = section.locator("#ownership-result");
+    const choose = async (name: string) => {
+      await section.getByRole("button", { name, exact: true }).click();
+      expect(await section.locator('[aria-pressed="true"]').allTextContents()).toEqual([name]);
+      expect(await section.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
+      const text = await result.innerText();
+      expect(text.match(/\$15\.0001\/oz/g)).toHaveLength(2);
+      return text;
+    };
+    expect(await result.innerText()).toMatch(/Hold the subtotal.*50% to 60%/s);
+    expect(await choose("Original submission")).toMatch(/\$10\.00007.*\$3,000\.02 over 300 oz sold/s);
+    const doubled = await choose("Doubled amounts");
+    expect(doubled).toContain("Both cost and ounces doubled");
+    expect(doubled).not.toContain("300 oz sold");
+    const revised = await choose("Revised interest");
+    expect(revised).not.toContain("Two sites");
+    const [file] = await Promise.all([page.waitForEvent("download"), section.locator("a[download]").click()]);
+    expect(file.suggestedFilename()).toBe("attributed_march.toml");
+    const input = readFileSync(resolve(import.meta.dir, "../../tests/costs/attributed_march.toml"));
+    expect(await Bun.file(await file.path()).text()).toEqual(input.toString());
+    expect(await section.innerText()).toContain(createHash("sha256").update(input).digest("hex"));
+    const pdf = await page.pdf({ format: "A4" });
+    const paper = Bun.spawnSync(["pdftotext", "-layout", "-", "-"], { stdin: pdf });
+    expect(paper.exitCode).toBe(0);
+    const sheets = paper.stdout.toString().split("\f").filter(p => p.includes("Hold the subtotal"));
+    expect(sheets).toHaveLength(1);
+    expect(sheets[0]).toMatch(/50% to 60%/);
+    expect(sheets[0]).not.toContain("300 oz sold");
+  });
+});
+
 test("the offline study quote, printed choice and downloaded native input stay together", async () => {
   await offline(async page => {
     const result = page.locator("#study-result");
