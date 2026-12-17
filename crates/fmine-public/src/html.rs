@@ -669,14 +669,13 @@ fn project(
         period_sources.push(("period_year", year));
         period
     } else {
-        let period = parse_period_code(period_label)
+        parse_period_code(period_label)
             .or_else(|| parse_sheet_period(period_label).ok())
             .ok_or_else(|| {
                 invalid(format!(
                     "unsupported explicit period label {period_label:?}"
                 ))
-            })?;
-        period
+            })?
     };
     let (metric, unit) = metric_unit(&labels[2].text, &labels[3].text)?;
     let company = scope == Scope::Company;
