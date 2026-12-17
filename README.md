@@ -42,9 +42,17 @@ Applying the 84% share to gross cost of sales implies 35,761–36,082 oz in Q2 2
 36,500–37,500 oz allowed by rounded sales. The same check passes in Q2 2025. Ask finance for the
 unrounded volumes behind each rate before drawing a conclusion about the difference.
 
+**INFERENCE (E826 rule, original Q2 2025 and Q2 2026 sheets).** Of 16 mine checks with a nonzero
+operating adjustment for non-controlling interests, only North Mara in Q2 2026 falls outside the
+range, by at least 418 oz. The two Nevada Gold Mines totals also fit. They include four of the
+mines already checked. North Mara’s displayed AISC rose $29 million, of which $24 million came
+from cash costs and $5 million from the remaining lines (Q2 2025!P5:P18 and Q2 2026!M5:M17).
+
 **DESIGN.** Open [the downloaded review](#test-the-downloadable-mine-review) and choose
 **Trace North Mara’s cost increase**. Try **+10%**, check the four linked workbooks locally in
-any order, then select **Print only North Mara**. The page includes the source cells and file hashes.
+any order, then select **Print only North Mara** for the one-page brief. Choose **Compare the mines
+and trace the cost lines** to inspect each sales calculation or **Print both pages** for the supporting
+tables. The reader keeps both ownership adjustments and distinguishes the two by-product labels.
 
 ### Can you find the wrong cell in two quarterly spreadsheets?
 

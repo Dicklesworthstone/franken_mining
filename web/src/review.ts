@@ -196,7 +196,11 @@ function costEvidence() {
     const count = site.aggregate ? groups : mines;
     const share = 100 * site.num / site.den;
     const values = site.periods.map((point, i) => {
-      if (!point) return `<td>${i === 0 ? "No sales" : "No column"}</td>`;
+      if (!point) {
+        if (site.name === "Loulo-Gounkoto" && i === 0) return "<td>Withheld · A43</td>";
+        if (site.name === "Tongon" && i === 1) return "<td>No column</td>";
+        throw Error(`Check missing sales evidence for ${site.name}.`);
+      }
       const { column, labelRow, gross, sold, rate } = point;
       const { year, totalRow, footnote } = mara[i]!;
       const { impliedLow, impliedHigh, overlaps, low, high } = salesRange(point, site);
@@ -214,14 +218,15 @@ function costEvidence() {
     return `<tr${site.aggregate ? ' class="subtotal"' : ""}><th scope="row">${site.name} · ${share}%</th>${values}</tr>`;
   }).join("");
   const columns = [costColumn(0), costColumn(1)];
+  const millions = (amount: number) => amount < 0 ? "−" + Math.abs(amount) : String(amount);
   const lines = costLines.map(l => {
     const [a, b] = l.amounts;
     const cells = columns.map((entries, i) => {
       const entry = entries.find(e => e.line === l);
-      return entry ? `<td>${entry.amount} <span>${mara[i]!.column}${entry.row}</span></td>` : "<td>—</td>";
+      return entry ? `<td>${millions(entry.amount)} <span>${mara[i]!.column}${entry.row}</span></td>` : "<td>—</td>";
     }).join("");
     const change = a === null || b === null ? "—" :
-      (b > a ? "+" : "") + (b - a) + (Math.abs(b - a) <= 1 ? "†" : "");
+      (b > a ? "+" : "") + millions(b - a) + (Math.abs(b - a) <= 1 ? "†" : "");
     return `<tr${l.total ? ' class="subtotal"' : ""}><th scope="row">${l.name}</th>${cells}<td>${change}</td></tr>`;
   }).join("");
   const increase = ({ amounts: [a, b] }: typeof cashCosts) => {

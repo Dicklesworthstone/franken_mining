@@ -94,6 +94,7 @@ test("North Mara checks four originals offline and keeps hypothetical grade sepa
     const both = await print("A4", 2);
     expect(await print("Letter", 2)).toBe(both);
     for (const s of ["15of16minechecksfit", "418oz", "35.761–36.082", "NevadaGoldMines", "Totalcashcosts54P1178M10+24",
+      "Loulo-Gounkoto·80%Withheld·A43", "Tongon·89.7%", "Nocolumn", "Otherowners·sustaining−2P17−3M16−1†",
       "Sustainingcapital11P1417M13+6", "TotalAISC64P1893M17+29", "Signnotdetermined", ...sources.map(p => p.sha256)])
       expect(both).toContain(s);
     expect(both).not.toContain("Q22026!M5,M9,M18,M19");
@@ -115,6 +116,8 @@ test("North Mara checks four originals offline and keeps hypothetical grade sepa
       await page.setViewportSize({ width, height: 780 });
       expect(await section.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
       expect(await evidence.evaluate(el => el.scrollWidth <= el.clientWidth)).toBeTrue();
+      if (width <= 480) expect(await evidence.locator(".volume-checks th[scope=row]").first().evaluate(
+        el => el.getBoundingClientRect().width > el.closest("tr")!.clientWidth * .9)).toBeTrue();
     }
     await page.locator("#gold-only").check();
     expect(await page.locator("#cost-only").isChecked()).toBeFalse();

@@ -33,6 +33,12 @@ function checkSales(period: 0 | 1, cost: ReturnType<typeof sheetCells>, qtd: Ret
   const columns = period === 0 ? "CDEFGHIJKLMNOPQRS" : "CDEFGHIJKLMN";
   const interestRow = totalRow - 8;
   if (cost("A" + interestRow) !== "Non-controlling interests") throw Error("Check the operating interest row.");
+  // FACT (E818). The printed zero in Loulo-Gounkoto's 2025 column is withheld.
+  if (period === 0 && (cost("N4") !== "Loulo-Gounkotoj" ||
+      !cost("A43")?.includes("no operating or per ounce data is provided")))
+    throw Error("Check the Loulo-Gounkoto suspension footnote.");
+  if (period === 1 && [...columns].some(col => cost(col + "4")?.startsWith("Tongon")))
+    throw Error("Recheck the Tongon column.");
   const eligible = new Set([...columns].filter(col =>
     !(period === 0 && "IMS".includes(col)) && Number(cost(col + interestRow)) !== 0));
   let matches = 0, checks = 0;
