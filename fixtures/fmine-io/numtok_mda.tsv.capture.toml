@@ -1,0 +1,17 @@
+# Capture record (§33.2) for numtok_mda.tsv: one reader's number, basis and period labels for 50 sentences,
+# five from each of the ten registered 2024Q1-2026Q2 Barrick MD&A PDFs (bd-vnik.1).
+# OPEN: this is a single reading by the agent that also edited the tokenizer. It is not independent agreement;
+# a second blind reading and adjudication remain open under bd-vnik.1.
+# The labels were pinned before the first comparison run. The fixture holds locators, digests and labels only.
+# inputs_digest is the sha256 of the local sentence capture corpus_of_input_docs/labelled/lint_sentences.tsv,
+# which is never committed. Its recovery script is in crates/fmine-io/tests/numtok_mda.rs, and the PDFs' own
+# digests are in registries/sources/barrick.toml.
+oracle = "One reader's manual labels over Poppler pdftotext default reading order; no independent second reading"
+version = "Poppler pdftotext 26.04.0; first reading of 2026-12-17"
+platform = "aarch64-apple-darwin"
+inputs_digest = "sha256:317cfbbf6b63b576247537a25f19ef6d730a64c71cd5aac1d3a8228e433700d1"
+outputs_digest = "sha256:f7f9f98d4e2acba6e9f521d972242a17f85e99c7514bf93871be8f38eee7e997"
+command = "pdftotext - - on each registered PDF, then manual labelling of the selected sentences"
+captured_by = "BrightPrairie, the coding agent that edited the tokenizer under test (bd-vnik.1)"
+date = "2026-12-17"
+licence = "Poppler is GPL-2.0-or-later and only its output was used; issuer text is excluded; labels are this repository's licence"
