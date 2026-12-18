@@ -1,0 +1,57 @@
+# Synthetic joint cases. One column represents the same event across both shifts.
+schema = "fmine.crew-availability.v1"
+plan_sha256 = "10ca73734e706542cb72732e8eb13d9c16934cef1ac50f45eb39de58900b6428"
+review = "synthetic"
+observed_at = 940
+as_of = 1000
+weights = "6,2,1,1"
+
+# Shared qualifications cannot fill both roles at once.
+[[pool]]
+start = 1200
+count = 1
+rest = 660
+nights = 0
+expires = "1920,1920"
+available = "1,1,0,0"
+
+[[pool]]
+start = 1200
+count = 1
+rest = 720
+nights = 0
+expires = "1920,0"
+available = "1,0,1,0"
+
+[[pool]]
+start = 1920
+count = 1
+rest = 720
+nights = 4
+expires = "2640,0"
+available = "1,1,1,1"
+
+[[pool]]
+start = 1920
+count = 1
+rest = 720
+nights = 4
+expires = "0,2640"
+available = "1,0,1,0"
+
+# Neither late-shift backup is eligible for the whole shift.
+[[pool]]
+start = 1920
+count = 1
+rest = 659
+nights = 4
+expires = "0,2640"
+available = "1,1,1,1"
+
+[[pool]]
+start = 1920
+count = 1
+rest = 720
+nights = 4
+expires = "0,2639"
+available = "1,1,1,1"

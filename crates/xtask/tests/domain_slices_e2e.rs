@@ -85,6 +85,56 @@ fn run_fmine(args: &[&str]) -> (i32, String, String) {
     )
 }
 
+#[test]
+fn workforce_joint_risk_and_relief_use_the_frozen_shift_set() {
+    let plan = "repro/muster/plan.toml";
+    let availability = "repro/muster/availability.toml";
+    let run = |p: &str, a: &str| run_fmine(&["workforce", "roster", "--risk", p, "--input", a]);
+    let (exit, out, err) = run(plan, availability);
+    assert_eq!(exit, 0, "{out} {err}");
+    assert_eq!(out, run(plan, availability).1);
+    assert_inv002_all_false(&out, "aggregate roster");
+    let compact = out.replace(' ', "");
+    for result in [
+        r#""schema":"fmine.crew-risk.v1""#,
+        r#""eligible_shifts":2,"weights":[6,2,1,1],"total_weight":10,"any_short_weight":4"#,
+        r#""calibrated":false,"probability":null,"probability_refusal":"FMINE-REF-205""#,
+        r#""short_weight":4,"isolated_short_weight":[1,2],"relief_weight":[2,3],"missing_by_scenario":[0,1,1,2]"#,
+        r#""excluded_by_hours":1,"no_valid_role":1,"worst_missing":1,"bottleneck":[2]"#,
+        r#""short_weight":3,"isolated_short_weight":[0,3],"relief_weight":[0,3],"missing_by_scenario":[0,1,0,1]"#,
+    ] {
+        assert!(compact.contains(result), "missing {result} in {out}");
+    }
+    let a = std::fs::read_to_string(workspace_root().join(availability)).unwrap();
+    let p = std::fs::read_to_string(workspace_root().join(plan)).unwrap();
+    for body in [&a, &p] {
+        assert!(out.contains(&fmine_core::hash::sha256(body.as_bytes()).to_hex()));
+    }
+    let changed = TempWorksheet::new("changed.toml", &p.replace("1,1", "1,2"));
+    let (exit, msg, _) = run(changed.path.to_str().unwrap(), availability);
+    assert_ne!(exit, 0);
+    assert!(msg.contains("FMINE-REF-105"));
+    for (case, code) in [
+        (a.replace("observed_at = 940", "observed_at = 939"), "202"),
+        (a.replace("as_of = 1000", "as_of = 1100"), "206"),
+        (a.replace("start = 1920", "start = 2000"), "202"),
+        (a.replace("synthetic", "unreviewed"), "301"),
+        (
+            format!("{a}\n[[seat]]\nseat_token = \"DO_NOT_ECHO\"\n"),
+            "301",
+        ),
+        (format!("{a}\nperson = \"DO_NOT_ECHO\"\n"), "301"),
+        (a.replace("6,2,1,1", "DO_NOT_ECHO"), "105"),
+    ] {
+        let input = TempWorksheet::new("case.toml", &case);
+        let (exit, msg, err) = run(plan, input.path.to_str().unwrap());
+        assert_ne!(exit, 0);
+        assert!(msg.contains(&format!("FMINE-REF-{code}")), "{msg} {err}");
+        assert!(!msg.contains("DO_NOT_ECHO") && !err.contains("DO_NOT_ECHO"));
+        assert!(!msg.contains("any_short_weight"));
+    }
+}
+
 fn assert_inv002_all_false(stdout: &str, label: &str) {
     for flag in [
         "\"reserve_disclosure_claim\":false",

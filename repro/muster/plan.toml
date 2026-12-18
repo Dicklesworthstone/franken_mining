@@ -1,0 +1,18 @@
+# Synthetic UTC minutes. Each shift needs a shift boss and a shotfirer, in that order.
+schema = "fmine.crew-plan.v1"
+registered_at = 900
+decision_at = 1100
+max_age = 60
+max_minutes = 720
+min_rest = 660
+max_nights = 4
+
+[[shift]]
+start = 1200
+end = 1920
+required = "1,1"
+
+[[shift]]
+start = 1920
+end = 2640
+required = "1,1"

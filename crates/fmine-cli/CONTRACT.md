@@ -3694,3 +3694,51 @@ expanded contribution with the best regular plan in that scenario. Null means ev
 falls short. `after_fee_usd` deducts the quote once regardless of utilization.
 `margin_vs_best_regular_usd` compares that net figure to the same regular alternative. In the
 synthetic clear case these are USD 140,000, 100,000, 365,000 and 25,000 respectively.
+
+### Which qualification would cover a shift shortage? (bd-k0zp, NS-19)
+
+**DESIGN.** Run the synthetic example from the repository root.
+
+```sh
+fmine workforce roster --risk repro/muster/plan.toml --input repro/muster/availability.toml --json
+```
+
+Omit `--json` for the shift warnings. The first shift needs a shift boss and a shotfirer.
+One pool holds both qualifications. If only that pool is present, each role appears
+covered in isolation and one seat still goes empty. In the four shared cases, a shortage
+affects 4 of 10 units of weight on the first shift and 3 on the second. The second shift's
+short cases overlap the first's completely. A qualified shotfirer would fully repair 3
+units on either shift. An additional shift boss would repair 2 on the first and 0 on the
+second. These counterfactuals each assume a fresh, independently eligible specialist.
+They are alternatives. Never allocate the same relief across shifts from this report.
+
+**DESIGN.** Before the roster decision, retain the complete eligible shift set as an
+immutable `fmine.crew-plan.v1` worksheet. Record its exact file SHA-256 in the availability
+worksheet. The command verifies that binding and declared times. It cannot authenticate
+the registration time or whether the planner omitted a shift from the original plan.
+
+- Use UTC minutes for instants and whole minutes for durations. Set `registered_at` and
+  `observed_at` no later than `as_of`, strictly before `decision_at`. Start at or after the
+  decision. The plan fixes `max_age` of the observation at cutoff, `max_minutes` per shift,
+  `min_rest` and `max_nights` including the proposed shift.
+- A `[[shift]]` covers [start, end). Use ordered, non-overlapping shifts. Each position in
+  `required` names a distinct role, starting at 1. Keep appointment and deputy seats separate.
+- In `fmine.crew-availability.v1`, `review` is either `synthetic` or the lowercase SHA-256
+  reference to the upstream review authorizing aggregate use. The caller must hold that
+  authorization. The command checks the reference format only. Never supply person-level
+  data, free text or individual fatigue records. Keep real inputs in the authorized tenancy.
+- Supply disjoint aggregate `[[pool]]` rows per shift start. Split groups by hours eligibility
+  and qualifications. Use minimum prior rest and maximum consecutive nights within each
+  group. In `expires`, give the earliest exclusive expiry of ticket and required appointment
+  for each role, or zero for no eligibility. Check validity from shift start upstream.
+  A role valid through the shift end qualifies. The caller reconciles people across shifts.
+- Use identical scenario columns throughout. `weights` are positive integers. `available`
+  gives remaining headcount in each case, up to `count`. A missing shift or stale observation
+  refuses with FMINE-REF-202. A measured zero available is an explicit zero in a column.
+
+**DESIGN.** In `fmine.crew-risk.v1`, `missing_by_scenario` gives the minimum simultaneous
+unfilled seats. `bottleneck` identifies one set of roles competing for too little shared
+capacity in a worst case. `isolated_short_weight` tests each role alone. `relief_weight`
+counts previously short cases fully covered by one more eligible specialist in that role.
+Weights never become fitted absence probabilities. The report leaves `probability` null
+with FMINE-REF-205 and makes no approval, safety or field calibration claim.

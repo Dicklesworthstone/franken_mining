@@ -10,6 +10,9 @@ use fmine_core::hash::blake3_hash;
 use fmine_evidence::{Refusal, RefusalCode};
 use fmine_units::Qty;
 
+pub mod examples;
+pub mod shortfall;
+
 /// Zero-sized phantom dimension marker for shift and rest durations in hours (`L-6`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Hours;

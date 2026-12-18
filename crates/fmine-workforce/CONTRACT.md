@@ -38,6 +38,22 @@ Muster workforce and critical-control kernel crate implementing Critical Control
 Operational verification evidence state (`EvidenceClass::Assumed` / `ModelledUncalibrated` for synthetic/audit checks); never asserts regulatory compliance (`INV-002`).
 
 ## 8. Validity domain
+- **DESIGN (bd-k0zp, NS-19).** `roster::shortfall::review` compares a frozen `Plan` with
+  aggregate `Availability` before the decision. The same scenario column applies to every
+  pool and shift. A pool can supply at most its available count, even with several tickets.
+  Remove groups outside hours limits and role edges expiring before shift end. For every
+  subset of roles, subtract the distinct available supply eligible for any of them from
+  their combined demand. The largest positive deficit equals the minimum unfilled seats
+  by Hall's marriage theorem. All seats of a role share the same neighbours. One extra
+  specialist closes a gap exactly when the gap is one and the role belongs to every
+  maximally deficient subset. Zero short cases does not authorize a roster.
+- **DESIGN.** One request covers 1–256 ordered shifts with 1–12 roles each, up to 4,096
+  pools, 1–1,024 joint scenarios and at most 20 million subset comparisons. Require positive
+  demand and pool sizes up to one million. Caps or inconsistent shapes refuse with
+  FMINE-REF-109. Missing or stale support refuses with FMINE-REF-202 and late inputs with
+  FMINE-REF-206. The CLI checks the plan digest, aggregate-only shape and review reference.
+  Upstream owns disjoint membership, appointment validity at start, duty history and privacy
+  review. These scenario counts carry no calibrated probability (FMINE-REF-205).
 - Critical Control Verification freshness and capture-recapture audit diagnostics across registered MUEs.
 - Deterministic shift-level feasibility checks against registered statutory/agreement envelopes.
 
@@ -54,6 +70,10 @@ Operational verification evidence state (`EvidenceClass::Assumed` / `ModelledUnc
 - `roster::{CompetencyStatus, StatutoryRoleRequirement, ShiftSeatAssignment, FatigueEnvelopePolicy, ShiftRosterFeasibilityInput, RosterFeasibilityState, ShiftRosterFeasibilityReport, evaluate_shift_roster_feasibility}`
 
 ## 12. Proof obligations
+- **DESIGN (bd-k0zp).** `roster::shortfall::tests` checks exact shortages and relief against
+  exhaustive individual assignments for 512 synthetic qualification matrices and all eight
+  presence patterns each. `xtask/tests/domain_slices_e2e.rs` checks the executable, hashes,
+  lost shifts, privacy, shared cases and authority flags against `repro/muster/`.
 - `BD-249` / `GATE-MUST-02` & `G-MUST-6` (CCV evidence state across `>= 3` MUEs with attested freshness policies, stale detection, tick-and-flick suppression alarm vs corroborated flip, unattested freshness refusal): `tests/wp18_muster.rs`.
 - `PO-MUST-1` / `G-MUST-3` / `G-MUST-4` (deterministic competency, statutory appointment, max shift hours, consecutive night limit, and minimum rest hard feasibility): `tests/wp18_muster.rs`.
 - `NB-23.3` / `bd-s7mp.3` (Callaway–Sant'Anna staggered-rollout `ATT(g, t)` recovering true heterogeneous effects where naive TWFE flips negative, 200-replicate simultaneous 90% uniform multiplier bootstrap coverage, closed-form balanced Empirical-Bayes shrinkage + covariate recovery, `G-MUST-1` zero-PII & `FMINE-REF-202`/`203` refusals): `productivity::tests::*`, `eb_shrinkage::tests::*`, `tests/staggered_did_eb_e2e.rs`.
