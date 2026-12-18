@@ -72,7 +72,7 @@ try {
       assert.match(await read("scope"), /3 of 5/);
       assert.match(await read("missing"), /hemlo.*FMINE-REF-201[\s\S]*loulo-gounkoto.*FMINE-REF-208/);
       assert.equal(await read("gap"), "139.102 to 141.793");
-      for (const [input, value] of [["volume", "0"], ["volume", "-1"], ["budget", "1e6"], ["budget", "0.0000001"]]) {
+      for (const [input, value] of [["volume", "0"], ["volume", "-1"], ["budget", "1e6"], ["budget", "0.0000001"]] as const) {
         await page.fill("#" + input, value);
         assert.ok(await page.locator("#outcome").isHidden());
         assert.equal(await page.getAttribute("#" + input, "aria-invalid"), "true");

@@ -529,6 +529,32 @@ Set `year_zero_timing = "auto"` when the report leaves the valuation date unclea
 checks all three conventions at both dates and requires a single overlap with the printed NPV.
 With zero or several overlaps, it returns a refusal and keeps all six comparisons for review.
 
+### What would another year of delay cost?
+
+Save the original PDF from the worksheet's `source_url` as `assessment.pdf`. Run from the
+repository root with Python 3.11+ and `fmine` on PATH, or set `FMINE_BIN` to the executable.
+
+```bash
+python3 -IB repro/targets/value_at_delay.py tests/exploration/taguas_2021_pre_tax.toml \
+  --report assessment.pdf --price 30 --overrun 20 --carry 5 --delay 2 --out delay.html
+```
+
+The [offline worksheet](../../repro/targets/value_at_delay.py) checks the PDF digest, requires
+a successful public pre-tax end-year replay and reproduces its exact NPV interval before
+writing a new file. Open `delay.html` to vary the assumptions or print the analysis with the
+source rows. Enter USD millions, with up to six decimals. The initial values are hypothetical.
+
+The buyer pays 30 at the valuation date and adds 20 to the original year-zero outlay. Under
+this timing hypothesis, funding falls one year after valuation. Each idle year then costs 5.
+Every later flow moves, including both closure outflows. After two years of delay, the
+break-even purchase price is 39.168 to 39.176. One more year costs 20.490 to 20.492 in
+present value and takes the residual below zero. Ranges reflect printed precision only.
+The original study holds prices and the discount rate fixed throughout this exercise.
+
+Run `bun web/tests/value-at-delay.ts assessment.pdf new-test-directory` with the web
+dependencies, Chrome and `pdftotext` installed to check the results against Tables 22-2 and
+22-3, including the final pre-tax row after royalties and salvage (E876, PDF pp. 244–245).
+
 ## Screen a pack of target disclosures
 
 ```bash

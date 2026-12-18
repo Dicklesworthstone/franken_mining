@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Project value under delay · FrankenMining</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#183036;--accent:#02685a;--rust:#a13f17;--muted:#435f64;--line:#ccd8d5}
+body{margin:0;background:#f5f5ee;color:var(--ink);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums}
+header{background:#123b40;color:white;border-bottom:4px solid #ebad60}
+header>div,main{max-width:1160px;margin:auto;padding:24px clamp(14px,4vw,54px)}
+.row{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:10px}
+small{font-size:12px;letter-spacing:.075em;text-transform:uppercase;font-weight:650}
+header small{color:#ffdc99}
+h1,h2{font:normal clamp(30px,4vw,48px)/1.11 Georgia,serif;margin:14px 0 8px;letter-spacing:-.02em}
+h2{font-size:26px;margin:0 0 10px}
+p{margin:6px 0 10px}
+#document,code,.evidence,#url,td,.metrics b{overflow-wrap:anywhere}
+.layout{display:grid;grid-template-columns:minmax(225px,29%) minmax(0,1fr);gap:24px;align-items:start;margin:18px 0}
+aside,.result{background:white;border:1px solid var(--line);border-radius:8px;padding:18px}
+button,input,select{color:inherit;background:white;border:1px solid #8da5a6;border-radius:5px;padding:7px 10px;font:inherit}
+button,select,summary{cursor:pointer}
+button:hover{background:#eff5ef}
+button:focus-visible,input:focus-visible,select:focus-visible,summary:focus-visible{outline:3px solid #db8a21;outline-offset:3px}
+button{color:var(--ink)}
+label{display:block;font-size:14px;font-weight:600;margin-bottom:13px}
+input,select{display:block;width:100%;margin-top:4px;font-weight:400}
+input[aria-invalid=true]{border:2px solid var(--rust)}
+.muted,details,footer{color:var(--muted);font-size:14px}
+#error,.negative{color:var(--rust)}.positive{color:var(--accent)}
+.result{border-top:4px solid var(--accent)}
+.result strong{display:block;font:600 clamp(21px,3vw,34px)/1.4 system-ui,sans-serif;overflow-wrap:anywhere;letter-spacing:-.025em}
+.metrics{display:grid;grid-template-columns:1fr 1fr;border-top:1px solid var(--line);gap:12px;padding-top:12px}
+.metrics b{display:block;font-size:18px}
+table{width:100%;border-collapse:collapse}
+th,td{padding:6px 8px;text-align:right;border-bottom:1px solid var(--line)}
+th{font-size:13px;color:var(--muted)}
+th:first-child,td:first-child{text-align:left}
+th:nth-child(2){text-align:center}
+td button{background:none;border:none;text-decoration:underline;text-underline-offset:3px;padding:1px 6px;color:var(--accent)}
+td:nth-child(2){width:39%}
+.active{background:#dcebe6;font-weight:650}
+.track{display:flex;background:linear-gradient(90deg,transparent 49.5%,#9bb0ac 49.5% 50.5%,transparent 50.5%);height:13px;align-items:center}
+.track i{height:8px;background:currentColor;border-radius:2px}
+details{padding:14px 0}summary{font-weight:650;color:var(--ink);font-size:16px}
+.evidence td{text-align:left;vertical-align:top}
+.evidence td:nth-child(2){width:24%;text-align:right}
+footer{border-top:1px solid var(--line);padding:14px 0}
+@media(max-width:760px){
+ .layout{display:block}aside{margin-bottom:14px}
+ th,td{padding:6px 3px;font-size:13px}
+ td:nth-child(2){width:26%}.metrics{grid-template-columns:1fr}
+ .evidence td:nth-child(2){width:30%}
+}
+@media print{
+ body,header{background:white;color:#163033;font-size:10pt}
+ header small{color:#203b39}
+ header>div,main{padding:6px}h1{font-size:22pt}
+ aside,#print,.hint{display:none}.layout{display:block}
+ .result{padding:8px}th,td{padding:3px 5px}
+ .result strong{font-size:18pt}.metrics b{font-size:13pt}
+ details{break-before:page}tr{break-inside:avoid}button{text-decoration:none!important}
+}
+</style>
+<header><div>
+  <div class="row"><small>FrankenMining &nbsp; / &nbsp; Project economics</small><button id="print">Print analysis</button></div>
+  <h1>How much delay can the project absorb?</h1>
+  <div id="document"></div>
+</div></header>
+<main>
+<noscript>Enable JavaScript to use this offline analysis.</noscript>
+<p id="original"></p>
+<p class="muted">Historical pre-tax study · USD millions · Full supplied cash-flow schedule · All changes below are hypothetical.</p>
+<div class="layout">
+  <aside>
+    <h2>Test a purchase</h2>
+    <label>Price at valuation date<input id="price" inputmode="decimal" autocomplete="off"></label>
+    <label>Extra year-zero outlay<input id="overrun" inputmode="decimal" autocomplete="off"></label>
+    <label>Cost per idle year<input id="carry" inputmode="decimal" autocomplete="off"></label>
+    <label>Years of delay<select id="delay"></select></label>
+    <button id="reset">Restore original study</button>
+    <p class="muted" id="timing"></p>
+  </aside>
+  <section aria-live="polite">
+    <p id="error" role="alert"></p>
+    <div id="analysis">
+      <div class="result">
+        <small>Value after purchase · USD million</small>
+        <strong id="net"></strong>
+        <p id="status"></p>
+        <p id="case" class="muted"></p>
+        <div class="metrics">
+          <div><small>Break-even price</small><b id="ceiling"></b></div>
+          <div><small>Further outlay room</small><b id="room"></b></div>
+        </div>
+        <p id="marginal"></p>
+      </div>
+      <p id="switch"></p>
+      <table aria-label="Residual project NPV by years of delay">
+        <thead><tr><th>Delay</th><th>Below / above zero</th><th>After purchase · USD M</th></tr></thead>
+        <tbody id="rows"></tbody>
+      </table>
+      <p class="muted">Bar lengths show the minimum surplus or deficit across the full rounding interval. A negative price threshold requires a contribution from the seller. Negative further room means the current case needs an improvement in year-zero terms.</p>
+    </div>
+  </section>
+</div>
+<details id="sources">
+  <summary>Cash flows, timing and source checks</summary>
+  <p id="basis"></p>
+  <p>INFERENCE. Pay the extra outlay with the original year-zero funding. Shift every later cash flow by the delay, including closure and other negative years. Pay one idle-year cost at each intervening year end. Discount all at the study rate. Subtract the purchase price once at the valuation date. Carry the resulting value forward to the year-zero payment date to find further outlay room. The cost of one more year compares the same underlying cash flows at both dates.</p>
+  <p>Each flow can vary by half the printed step. Displayed ranges round outward to 0.001 million. Zero tests use exact values. The original published NPV is a cross-check, never a substitute for the annual schedule.</p>
+  <table class="evidence"><thead><tr><th>Year</th><th>USD million</th><th>Original locator</th></tr></thead><tbody id="flows"></tbody></table>
+  <p id="url"></p><p>PDF SHA-256 <code id="pdf"></code></p><p>Worksheet SHA-256 <code id="worksheet"></code></p>
+</details>
+<footer>Conditional arithmetic on a historical study. No updated metal prices, taxes, financing, operational feasibility, probability or investment recommendation. The document hash checks the source file's identity. The reader supplied the transcription. No issuer affiliation.</footer>
+</main>
+<script id="data" type="application/json"><!--DATA--></script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id),set=(id,s)=>{$(id).textContent=s};
+const d=JSON.parse($("data").textContent), rows=d.rows.map(r=>r.map(BigInt));
+const million=1000000n;
+function fmt(n,den,places,up){
+  const scale=10n**BigInt(places);
+  let k=n*scale/den;
+  if(n*scale%den && (up?n>0n:n<0n)) k+=up?1n:-1n;
+  const value=k<0n?-k:k;
+  const fraction=String(value%scale).padStart(places,"0").replace(/0+$/,"");
+  return (k<0n?"−":"")+(value/scale).toLocaleString("en-US")+(fraction?"."+fraction:"");
+}
+function span(lo,hi,den,places=3){
+  const a=fmt(lo,den,places,false),b=fmt(hi,den,places,true);
+  return a===b?a:a+" to "+b;
+}
+function exact(text){
+  const [n,den=1n]=text.split("/").map(BigInt);
+  return span(n,n,den,6);
+}
+function input(id){
+  const s=$(id).value.trim(),valid=/^\d{1,9}(?:\.\d{1,6})?$/.test(s);
+  $(id).setAttribute("aria-invalid",String(!valid));
+  if(!valid)return null;
+  const [whole,fraction=""]=s.split(".");
+  return BigInt(whole+fraction.padEnd(6,"0"));
+}
+const fields=["price","overrun","carry"];
+function update(){
+  const values=fields.map(input),bad=values.includes(null);
+  set("error",bad?"Enter nonnegative USD millions, up to nine whole digits and six decimals.":"");
+  $("analysis").hidden=bad;
+  if(bad)return;
+  const [price,extra,carry]=values,delay=$("delay").selectedIndex;
+  const cases=rows.map(([den,lo,hi,initial,holding])=>{
+    const costs=extra*initial+carry*holding+price*den;
+    return {lo:lo*million-costs,hi:hi*million-costs,den:den*million,initial:initial*million};
+  });
+  const {lo,hi,den,initial}=cases[delay];
+  const state=x=>x.hi<0n?"negative":x.lo>=0n?"positive":"";
+  $("net").className=state(cases[delay]);
+  set("net",span(lo,hi,den));
+  set("ceiling",span(lo+price*(den/million),hi+price*(den/million),den));
+  set("room",span(lo,hi,initial));
+  // The same rounding errors apply to both dates. Fixed costs cancel and every
+  // shifted flow has a positive coefficient in the difference, even for losses.
+  const next=cases[delay+1];
+  set("marginal",next?"One more year of delay costs "+span(
+    lo*next.den-next.lo*den,hi*next.den-next.hi*den,den*next.den
+  )+" in present value.":"");
+  set("status",hi<0n?"The price exceeds project value throughout the rounding range.":
+    lo>=0n?"The project covers this price throughout the rounding range.":"Printed rounding leaves break-even unresolved.");
+  set("case","Delay "+delay+" yr · Price "+fmt(price,million,6)+" · Extra outlay "+fmt(extra,million,6)+" · Annual idle cost "+fmt(carry,million,6));
+  const certain=cases.findIndex(c=>c.lo<0n),loss=cases.findIndex(c=>c.hi<0n);
+  const years=n=>n===1?"1 year":n+" years";
+  set("switch",certain<0?"Value stays nonnegative through all 10 years tested.":
+    loss===0?"Value is negative even without a delay.":
+    (certain===0?"Rounding matters even without a delay.":certain===1?"Only an on-time start stays nonnegative across rounding cases.":
+      "Value stays nonnegative through "+years(certain-1)+" of delay.")+
+    (loss<0?" Rounding leaves the remaining cases open.":" Value turns negative with "+years(loss)+" of delay."));
+  const size=c=>c.lo>0n?c.lo:c.hi<0n?-c.hi:0n;
+  const max=cases.reduce((m,c)=>size(c)*m.den>size(m)*c.den?c:m);
+  $("rows").replaceChildren();
+  cases.forEach((c,i)=>{
+    const tr=$("rows").insertRow(),button=document.createElement("button");
+    if(i===delay)tr.className="active";
+    button.textContent=i+" yr";
+    button.onclick=()=>{$("delay").selectedIndex=i;update();$("delay").focus()};
+    tr.insertCell().append(button);
+    const track=document.createElement("div"),bar=document.createElement("i");
+    tr.insertCell().append(track);
+    track.className="track "+state(c);
+    const width=size(max)?Number(500n*size(c)*max.den/(c.den*size(max)))/10:0;
+    bar.style.width=width+"%";bar.style.marginLeft=(c.hi<0n?50-width:50)+"%";track.append(bar);
+    const label=tr.insertCell();label.textContent=span(c.lo,c.hi,c.den);label.className=state(c);
+  });
+}
+set("document",d.document);
+set("original","Printed NPV "+exact(d.published)+" at "+exact(d.rate)+"%. End-year replay "+span(rows[0][1],rows[0][2],rows[0][0])+".");
+set("timing","Price is paid at the study valuation date. Year-zero funding is paid "+(d.offset?"one year later.":"on that date.")+" Only subsequent cash flows move.");
+set("basis","FACT. NPV from "+d.npv_at+". Rate from "+d.rate_at+". Annual rounding step "+exact(d.step)+" USD million. Timing assumption: first cash flow at year "+d.offset+" from valuation.");
+set("url",d.source.url);set("pdf",d.source.declared_sha256);set("worksheet",d.worksheet);
+d.flows.forEach(([amount,loc],i)=>{
+  const r=$("flows").insertRow();
+  for(const v of [i,exact(amount),loc]) r.insertCell().textContent=v;
+});
+rows.forEach((_,i)=>$("delay").append(new Option(i+" yr",String(i))));
+function fill(values){
+  [...fields,"delay"].forEach((id,i)=>{$(id).value=values[i]});
+  update();
+}
+for(const id of fields)$(id).oninput=update;
+$("delay").onchange=update;
+$("reset").onclick=()=>fill([0,0,0,0]);
+$("print").onclick=()=>window.print();
+let openBefore;
+window.onbeforeprint=()=>{openBefore=$("sources").open;$("sources").open=true};
+window.onafterprint=()=>{$("sources").open=openBefore};
+fill(d.assumptions);
+</script>
+</html>
