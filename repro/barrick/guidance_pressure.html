@@ -1,0 +1,280 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; base-uri 'none'; form-action 'none'">
+<title>Cost guidance · FrankenMining</title>
+<style>
+*{box-sizing:border-box}
+:root{--ink:#153935;--line:#c7d5cc;--paper:#f7f7f1;--gray:#45635e;--rust:#993e14;--teal:#006553}
+body{margin:0;color:var(--ink);background:var(--paper);font:15px/1.5 system-ui,sans-serif;font-variant-numeric:tabular-nums;overflow-wrap:anywhere}
+header{background:#103833;color:#fff;border-bottom:4px solid #dba559}
+main,header>div{max-width:1230px;padding:26px clamp(16px,4vw,60px);margin:auto}
+.row{display:flex;align-items:center;gap:10px;justify-content:space-between;flex-wrap:wrap}
+small{letter-spacing:.09em;font-size:12px;font-weight:650;text-transform:uppercase}
+header small{color:#ffda99}
+h1,h2{font:normal clamp(32px,4.5vw,52px)/1.08 Georgia,serif;letter-spacing:-.025em;margin:20px 0 12px}
+h2{font-size:clamp(24px,3vw,32px);margin:5px 0 10px}
+p{margin:5px 0 10px}header p{color:#daebe6;margin-bottom:0}
+button,select,input{padding:8px 10px;max-width:100%;font:inherit;color:var(--ink);background:white;border:1px solid #829f96;border-radius:5px}
+button,select,summary{cursor:pointer}
+a{color:var(--teal);text-underline-offset:3px}
+button:hover{background:#eef6f1}
+:focus-visible{outline:3px solid #c98423;outline-offset:3px}
+.muted,footer,td span,details p{font-size:14px;color:var(--gray)}
+.over,.invalid{color:var(--rust)}.within{color:var(--teal)}
+.bar{display:block;height:5px;background:currentColor;border-radius:2px;margin:6px 0}
+table{border-collapse:collapse;width:100%;background:white;margin:17px 0 12px;font-size:14px}
+td,th{padding:11px 13px;text-align:right;border-bottom:1px solid var(--line);vertical-align:top}
+th{background:#e4ece6;font-size:13px}
+td:first-child,th:first-child{text-align:left}
+td span{display:block;font-size:12px;margin-top:3px}
+td button{background:none;color:var(--teal);padding:0;border:0;text-align:left;text-decoration:underline;text-underline-offset:3px;font-weight:650}
+td:last-child{text-align:left;width:24%}th:last-child{text-align:left}
+tr.active{background:#f0f7f1;box-shadow:inset 3px 0 var(--teal)}
+#missing{border-left:4px solid #b17e3f;padding-left:15px;margin:18px 0}
+summary,label{font-weight:650}
+#test{border:1px solid var(--line);background:white;padding:clamp(14px,3vw,28px);border-radius:7px;margin:24px 0;scroll-margin-top:10px}
+.grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:18px;margin:16px 0}
+input,select{display:block;width:100%;margin-top:5px}input[aria-invalid=true]{border-color:var(--rust)}
+.inputs{background:#eaf2ee;padding:16px;border-radius:4px}
+.grid strong{display:block;font-size:clamp(18px,2vw,24px);letter-spacing:-.02em}
+#decision{border-left:3px solid currentColor;padding:6px 12px;font-weight:650}
+#sources details{background:white;padding:13px 16px;border-bottom:1px solid var(--line)}
+code{display:block;font:12px/1.5 ui-monospace,monospace;margin-bottom:10px}
+footer{margin:20px 0}
+@media screen and (max-width:850px){
+  .grid{grid-template-columns:1fr;gap:11px}
+  table,tbody,tr,td{display:block}
+  thead{position:absolute;clip-path:inset(50%);width:1px;height:1px;overflow:hidden}
+  tr{border-bottom:1px solid var(--line);padding:9px 0}
+  td,td:last-child{width:100%;border:0;padding:4px 14px;text-align:left}
+  td:not(:first-child)::before{content:attr(data-label);color:var(--gray);display:block;font-size:12px}
+  td button{font-size:17px}
+}
+@media print{
+  body,header{background:white;color:#123532;font-size:10pt}
+  header small,header p,.muted,footer,details p{color:#294943;font-size:9pt}
+  main,header>div,#test,#sources details{padding:6px 0;border:0}
+  h1{font-size:21pt}h2{font-size:16pt;break-after:avoid}
+  #print,#reset,.inputs,.bar,.hint{display:none}
+  table,td span,code,th{font-size:8pt}
+  td,th{padding:4px}
+  tr,#test,#sources div{break-inside:avoid}
+  #sources{break-before:page}
+  td button{color:inherit;text-decoration:none}
+}
+</style>
+<header><div>
+  <div class="row"><small>FrankenMining &nbsp; / &nbsp; Public filings</small><button id="print">Print review</button></div>
+  <h1 id="title"></h1><p id="scope"></p>
+</div></header>
+<main>
+  <noscript>Enable JavaScript to view this offline review.</noscript>
+  <h2 id="headline"></h2>
+  <p id="intro"></p>
+  <p class="muted">The comparison holds each site's year-to-date unit cost constant and repeats its prior-year sales for the remaining months. Positive gaps show the spending reduction needed to reach the annual ceiling. Negative gaps show room below it. Rows sort by the lower end of the signed gap.</p>
+  <p class="hint"><a href="#test">Test a budget</a> or select a site in the table. <a href="#sources">Check the sources</a>.</p>
+  <table aria-label="Cost pressure at unchanged unit rates">
+    <thead><tr><th>Site and basis</th><th>YTD rate / ceiling</th><th>Production needed</th><th>Assumed sales</th><th>Allowance <br>USD million</th><th>Gap to ceiling <br>USD million</th></tr></thead>
+    <tbody id="sites"></tbody>
+  </table>
+  <div class="muted">Bars show the minimum reduction or room across the rounding range. Spending here means the cost numerator for the selected measure. It can include noncash items and credits. Each site uses its stated ownership basis. Do not sum these rows as company savings.</div>
+  <div id="missing" hidden><b>Outside the comparison</b></div>
+  <section id="test">
+    <div class="row"><h2 id="scenario"></h2><button id="reset">Reset assumptions</button></div>
+    <p id="reference"></p>
+    <div class="grid inputs">
+      <label>Site<select id="site"></select></label>
+      <label><span id="volume-label"></span><input id="volume" inputmode="decimal" maxlength="20" autocomplete="off"></label>
+      <label>Remaining spend · USD million<input id="budget" maxlength="20" placeholder="Keep YTD unit cost" autocomplete="off"></label>
+    </div>
+    <p class="hint muted">Leave sales blank to repeat last year's volume. Enter total remaining spend including credits, or leave it blank to hold the YTD rate. A negative budget means net credits.</p>
+    <div aria-live="polite">
+      <p id="error" class="invalid"></p>
+      <div id="outcome">
+        <p id="assumptions"></p>
+        <div class="grid">
+          <div><small>Allowance · USD million</small><strong id="allowance"></strong></div>
+          <div><small>Gap · USD million</small><strong id="gap"></strong></div>
+          <div><small id="rate-label"></small><strong id="annual"></strong></div>
+        </div>
+        <p id="decision"></p><p id="threshold"></p>
+      </div>
+    </div>
+    <p class="muted" id="history"></p>
+  </section>
+  <section id="sources">
+    <h2>Inputs and evidence</h2>
+    <p>For an annual ceiling H, remaining sales S, sales to date Y and YTD rate R, the allowance is H × S + (H − R) × Y. At unchanged rates the gap is (R − H) × (Y + S). For a fixed budget the gap is budget less allowance. Gold sales in thousand ounces use a divisor of 1,000 for USD millions. Copper sales in million pounds use a divisor of one.</p>
+    <p>Bounds reflect printed rounding. Displayed endpoints round outward to three decimal places. Each decision uses the unrounded bounds. Production and sales are separate. Only the annual upper cost limit is tested here.</p>
+  </section>
+  <footer>Conditional arithmetic based on Barrick public disclosures. No affiliation with Barrick. No forecast, likelihood, operating authority or determination of physical feasibility. This report stays offline.</footer>
+</main>
+<script id="data" type="application/json"><!--DATA--></script>
+<script>
+"use strict";
+const $=id=>document.getElementById(id), report=JSON.parse($("data").textContent);
+const {rows,missing,through,cost,cutoff}=report;
+const period=["","Q2–Q4","Q3–Q4","Q4"][Number(through.at(-1))];
+const set=(id,value)=>$(id).textContent=value;
+function add(parent,tag,value,cls){
+  const node=document.createElement(tag);
+  if(value!=null) node.textContent=value;
+  if(cls) node.className=cls;
+  parent.append(node);return node;
+}
+// Rational pairs keep comparison, bounds and the zero test independent of display precision.
+function rat(v){
+  const [n,d="1"]=String(v).split("/");
+  return [BigInt(n),BigInt(d)];
+}
+const plus=([a,b],[c,d])=>[a*d+b*c,b*d], minus=(x,[a,b])=>plus(x,[-a,b]);
+const times=([a,b],[c,d])=>[a*c,b*d], divide=(x,[a,b])=>times(x,[b,a]);
+function bounds(values){
+  const sorted=values.sort((x,y)=>{
+    const n=minus(x,y)[0];return n<0n?-1:n>0n?1:0;
+  });
+  return [sorted[0],sorted.at(-1)];
+}
+function format([n,d],up=false){
+  let k=n*1000n/d;
+  if(n*1000n%d!==0n && (up?n>0n:n<0n)) k+=up?1n:-1n;
+  const v=k<0n?-k:k, decimals=String(v%1000n).padStart(3,"0").replace(/0+$/,"");
+  return (k<0n?"−":"")+(v/1000n).toLocaleString("en-US")+(decimals?"."+decimals:"");
+}
+function range([lo,hi]){
+  const a=format(lo),b=format(hi,true);
+  return a===b?a:a+" to "+b;
+}
+const span=values=>range(values.map(rat));
+const volumeUnit=r=>r.sales==="koz"?"koz":"million lb";
+function basis(r){
+  if(!r.basis.share)return "100% basis";
+  const share=times(rat(r.basis.share),rat(100));
+  return range([share,share])+"% attributable";
+}
+const color=([lo,hi])=>lo[0]>0n?"over":hi[0]<=0n?"within":"";
+function floorSize([lo,hi]){
+  return lo[0]>0n?lo:hi[0]<0n?[-hi[0],hi[1]]:rat(0);
+}
+const over=rows.filter(r=>rat(r.pressure[0])[0]>0n);
+const largest=bounds(rows.map(r=>floorSize(r.pressure.map(rat))))[1];
+document.title=$("title").textContent=through+" · "+cost+" cost pressure";
+set("scope","Barrick · As of "+cutoff+" · "+rows.length+" of "+(rows.length+missing.length)+" requested sites compared");
+set("headline",over.length+" of "+rows.length+" above the ceiling at unchanged rates");
+set("intro",over.length?over[0].site+" has the largest minimum gap. Its "+period+
+  " spending would need to fall by "+span(over[0].pressure)+" USD million from the unchanged-rate case.":
+  "No site is above its ceiling across the entire rounding range.");
+const headings=document.querySelectorAll("th");
+for(const r of rows){
+  const row=add($("sites"),"tr"), gap=r.pressure.map(rat);
+  function cell(value,note){
+    const td=add(row,"td",value);td.dataset.label=headings[td.cellIndex].textContent;
+    if(note) add(td,"span",note);
+    return td;
+  }
+  const site=cell(), button=add(site,"button",r.site);
+  add(site,"span",basis(r));
+  button.onclick=()=>{$("site").value=r.key;selectSite();$("site").focus({preventScroll:true});$("test").scrollIntoView()};
+  $("site").append(new Option(r.site,r.key));
+  cell(span(r.rate)+" / "+format(rat(r.target[1]),true),"USD/"+r.unit+" sold");
+  cell(span(r.required),r.production);
+  cell(span(r.scenario),volumeUnit(r));
+  cell(span(r.cap));
+  const last=cell(), kind=color(gap), size=floorSize(gap);
+  add(last,"b",range(gap),kind);
+  if(size[0]!==0n){
+    const [n,d]=divide(size,largest);
+    add(last,"i",null,"bar "+kind).style.width=Number(n*1000n/d)/10+"%";
+  }
+  add(last,"span",kind==="over"?"Reduction needed":kind==="within"?"Within ceiling":"Rounding matters");
+  const detail=add($("sources"),"details");
+  add(detail,"summary",r.site+" · "+basis(r)+" · Guidance published "+r.published);
+  add(detail,"p","Annual production "+span(r.goal)+" "+r.production+" and "+cost+" "+span(r.target)+" USD/"+r.unit+
+    ". Printed YTD production "+r.printed.ytd_production+" "+r.production+", YTD rate "+r.printed["ytd_"+cost.toLowerCase()]+
+    " USD/"+r.unit+". YTD sales "+span(r.sold)+" "+volumeUnit(r)+".");
+  add(detail,"p",r.assumption+" · "+r.availability);
+  for(const warning of r.warnings) add(detail,"p",warning);
+  add(detail,"code","Completion digest "+r.digest);
+  for(const [at,sha,names] of r.sources){
+    const item=add(detail,"div");
+    add(item,"b",names.join(" · ").replaceAll("_"," "));
+    add(item,"div",at);add(item,"code","SHA-256 "+sha);
+  }
+}
+for(const m of missing){
+  $("missing").hidden=false;
+  add($("missing"),"p",m.site+" · "+m.reason,"muted");
+}
+function decimal(text){
+  if(!/^-?\d{1,12}(?:\.\d{1,6})?$/.test(text)) return null;
+  const [whole,frac=""]=text.split(".");
+  return [BigInt(whole+frac),10n**BigInt(frac.length)];
+}
+function update(){
+  const r=rows[$("site").selectedIndex], unit=volumeUnit(r), rate="USD/"+r.unit;
+  const raw=$("volume").value.trim(), spend=$("budget").value.trim();
+  const volume=decimal(raw), budget=decimal(spend);
+  const badVolume=!!raw&&(!volume||volume[0]<=0n),badSpend=!!spend&&!budget;
+  $("volume").setAttribute("aria-invalid",String(badVolume));
+  $("budget").setAttribute("aria-invalid",String(badSpend));
+  $("outcome").hidden=badVolume||badSpend;
+  set("error",badVolume?"Enter positive sales, up to 12 whole digits and 6 decimal places.":
+    badSpend?"Enter signed spend in USD millions, up to 12 whole digits and 6 decimal places.":"");
+  if(badVolume||badSpend)return;
+  const volumes=volume?[volume]:r.scenario.map(rat);
+  const ceiling=rat(r.target[1]), scale=rat(r.scale), caps=[],gaps=[],annual=[];
+  // Y and S occur more than once. Evaluate a single joint corner before taking each bound.
+  // With a fixed budget the annual rate is linear-fractional with a positive denominator.
+  for(const y of r.sold.map(rat))for(const a of r.rate.map(rat))for(const s of volumes){
+    const allowed=divide(plus(times(ceiling,s),times(minus(ceiling,a),y)),scale);
+    const planned=budget??divide(times(a,s),scale);
+    caps.push(allowed);
+    gaps.push(minus(planned,allowed));
+    annual.push(divide(plus(times(a,y),times(planned,scale)),plus(y,s)));
+  }
+  const gap=bounds(gaps), allowance=bounds(caps), kind=color(gap);
+  set("assumptions",period+" sales of "+(raw||span(r.scenario))+" "+unit+
+    (budget?" with fixed spend of "+spend+" USD million.":" at the YTD rate of "+span(r.rate)+" "+rate+"."));
+  set("gap",range(gap));set("allowance",range(allowance));set("annual",range(bounds(annual)));
+  set("rate-label","Annual "+cost+" · "+rate);
+  $("decision").className=kind;
+  set("decision",(kind==="over"?"Above the annual ceiling throughout the rounding range.":
+    kind==="within"?"At or below the annual ceiling throughout the rounding range.":
+    "Printed rounding leaves the ceiling test unresolved.")+
+    (allowance[1][0]<0n?" The ceiling requires net credits.":allowance[0][0]<0n?" Rounding affects whether net credits are needed.":""));
+  let note="At an unchanged rate, more sales alone cannot change the annual unit rate.";
+  if(budget){
+    note="A nonpositive ceiling gives no minimum sales threshold for a fixed budget.";
+    if(ceiling[0]>0n){
+      const [lo,hi]=bounds(r.offsets.map(v=>divide(minus(times(budget,scale),rat(v)),ceiling)));
+      note=hi[0]<=0n?"Any positive sales volume covers this fixed spend at the ceiling.":
+        "For this fixed spend, "+(lo[0]>0n?"the first possible fit needs at least "+format(lo)+" "+unit+" sold":
+          "favorable rounding permits any positive sales volume")+
+        ". To cover every rounding case, allow at least "+format(hi,true)+" "+unit+" sold.";
+    }
+  }
+  set("threshold",note);
+}
+function selectSite(){
+  const index=$("site").selectedIndex, r=rows[index];
+  Array.from($("sites").rows).forEach((row,i)=>row.classList.toggle("active",i===index));
+  set("scenario",r.site+" · "+period+" budget");
+  set("reference",basis(r)+" · Annual ceiling "+format(rat(r.target[1]),true)+" USD/"+r.unit+
+    " sold · Remaining production requirement "+span(r.required)+" "+r.production+".");
+  set("volume-label","Remaining sales · "+volumeUnit(r));
+  $("volume").placeholder=span(r.scenario);$("volume").value="";$("budget").value="";
+  set("history","Original sales scenario · "+r.tier+" · "+r.matches+" of "+r.checked+
+    " historical sequences matched production and cost together, "+r.excluded+" excluded. Sequences can overlap. Edits leave the original checks and table unchanged.");
+  update();
+}
+$("volume").oninput=$("budget").oninput=update;
+$("site").onchange=$("reset").onclick=selectSite;
+$("print").onclick=()=>window.print();
+let opened=[];
+window.onbeforeprint=()=>{opened=[...document.querySelectorAll("details:not([open])")];for(const d of opened)d.open=true};
+window.onafterprint=()=>{for(const d of opened)d.open=false};
+selectSite();
+</script>
+</html>

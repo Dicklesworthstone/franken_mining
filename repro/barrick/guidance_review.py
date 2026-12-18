@@ -1,4 +1,4 @@
-"""Build an offline site review from dated public fmine commands (bd-230t.5)."""
+"""Review one site or compare cost pressure across sites from dated public fmine commands."""
 
 import argparse
 import hashlib
@@ -14,14 +14,22 @@ from pathlib import Path
 class Refused(ValueError):
     """A native refusal is a missing comparison, never a zero observation."""
 
+    def __init__(self, code, what):
+        self.code = code
+        super().__init__(f"{code} · {what}")
 
-def read(args, cutoff, through=None):
+
+def read(args, cutoff, through=None, *, site=None):
+    site = site or args.site
     command = ["guidance", "completion"] if through else ["track-record"]
     extra = ["--through", through, "--metric", args.metric] if through else []
     run = subprocess.run([args.fmine, *command, "--workspace", str(args.workspace), "--issuer", "barrick",
-                          "--site", args.site, "--as-of", cutoff, *extra, "--json"],
+                          "--site", site, "--as-of", cutoff, *extra, "--json"],
                          stdout=subprocess.PIPE, timeout=120)
-    envelope = json.loads(run.stdout)
+    try:
+        envelope = json.loads(run.stdout)
+    except (json.JSONDecodeError, UnicodeDecodeError) as error:
+        raise ValueError(f"invalid fmine response for {site} at {cutoff}") from error
     authority = {"reserve_disclosure_claim", "execution_authorized", "geotechnical_signoff",
                  "regulatory_compliance_claim"}
     flags = envelope["flags"]
@@ -31,7 +39,7 @@ def read(args, cutoff, through=None):
         raise ValueError("unexpected command response or authority flags")
     if run.returncode and envelope["status"] == "refused":
         refusal = envelope["refusal"]
-        raise Refused(f"{refusal['code']} · {refusal['what']}")
+        raise Refused(refusal["code"], refusal["what"])
     if run.returncode or envelope["status"] != "ok" or envelope["refusal"] is not None:
         raise ValueError(f"{envelope['verb']} failed")
     p = envelope["payload"]
@@ -40,7 +48,7 @@ def read(args, cutoff, through=None):
         raise ValueError("expected a dated Barrick public report at the requested cutoff")
     if through:
         version = {"aisc": 1, "c1": 2, "tcc": 3}[args.metric]
-        if (p["schema"] != f"fmine.guidance.completion.v{version}" or p["site"] != args.site
+        if (p["schema"] != f"fmine.guidance.completion.v{version}" or p["site"] != site
                 or p["through"] != through or p["guidance_published_at"] > cutoff):
             raise ValueError("wrong completion scope or later guidance")
         # DESIGN. The native command also supports retrospective combinations.
@@ -83,7 +91,9 @@ def supply(p, cost):
         months = (1, month) if name.startswith("ytd_") else (month + 1, 12) if name == "remaining_sold" else (1, 12)
         if (claim["subject"] != subject or claim["ownership_basis"] != basis or claim["kind"] != kind
                 or claim["year"] != int(p["through"][:4]) or (claim["first_month"], claim["last_month"]) != months
-                or not claim["anchors"]):
+                or not claim["anchors"] or any(not re.fullmatch(r"[a-f0-9]{64}", anchor["sha256"])
+                                               or not anchor["file"] or not anchor["locator"]
+                                               for anchor in claim["anchors"])):
             raise ValueError(f"inconsistent site, period, basis, units or sources for {name}")
     ytd, rate = bounds(inputs["ytd_sold"]), bounds(inputs[f"ytd_{cost}"])
     target = bounds(inputs[f"{cost}_guidance"])
@@ -218,11 +228,51 @@ def build(args):
                 sources=[(a, sha, sorted(uses), printed.get((a, sha))) for (a, sha), uses in evidence.items()])
 
 
+def pressure_review(args, sites):
+    """Rank the original sales scenarios. One site's shortfall never offsets another's."""
+    rows, missing = [], []
+    cutoff = args.as_of.isoformat()
+    for site in sites:
+        try:
+            report = read(args, cutoff, args.through, site=site)
+        except Refused as error:
+            # Missing assertions and unusable cells stay visible. Never salvage a failed integrity check.
+            if error.code not in ("FMINE-REF-201", "FMINE-REF-208"):
+                raise
+            missing.append(dict(site=site, reason=str(error)))
+            continue
+        row = supply(report, args.metric)
+        # Same YTD rate R in both periods. Reusing R in the annual numerator is
+        # essential: independent spend and allowance intervals lose that constraint.
+        high = row["target"][1]
+        pressure = [(r - high) * (y + s) / row["scale"]
+                    for r in row["rate"] for y in row["sold"] for s in row["scenario"]]
+        sources = {}
+        for name, claim in report["inputs"].items():
+            for anchor in claim["anchors"]:
+                sources.setdefault((location(anchor), anchor["sha256"]), []).append(name)
+        checks = report["history"]["checks"]
+        witnesses = [check["witness"] for check in checks if check["witness"] is not None]
+        if any(w["independently_checked"] is not True for w in witnesses):
+            raise ValueError("unchecked historical comparison")
+        row.update(key=site, pressure=[min(pressure), max(pressure)], matches=len(witnesses),
+                   checked=len(checks), excluded=len(report["history"]["exclusions"]),
+                   warnings=report["warnings"], assumption=report["sales_scenario"],
+                   availability=report["availability_basis"],
+                   sources=[(at, sha, sorted(uses)) for (at, sha), uses in sorted(sources.items())])
+        rows.append(row)
+    if not rows:
+        raise ValueError("No comparable sites. " + " · ".join(m["site"] + " " + m["reason"] for m in missing))
+    rows.sort(key=lambda r: (-r["pressure"][0], r["key"]))
+    return dict(rows=rows, missing=missing, cutoff=cutoff, through=args.through, cost=args.metric.upper())
+
+
 def main():
     cli = argparse.ArgumentParser(description=__doc__)
     cli.add_argument("--fmine", default=os.environ.get("FMINE_BIN", "fmine"))
     cli.add_argument("--workspace", type=Path, default=Path(__file__).resolve().parents[2])
-    cli.add_argument("--site", required=True)
+    cli.add_argument("--site", required=True, action="append",
+                     help="Repeat for a dated comparison of cost pressure across sites")
     cli.add_argument("--metric", choices=("aisc", "c1", "tcc"), required=True)
     cli.add_argument("--as-of", type=date.fromisoformat, required=True)
     cli.add_argument("--through", required=True)
@@ -233,14 +283,30 @@ def main():
     try:
         if args.out.exists():
             raise ValueError("choose a new output path")
-        data = build(args)
-        template = Path(__file__).with_name("guidance.html").read_text(encoding="utf-8")
+        if len(args.site) == 1:
+            args.site = args.site[0]
+            data = build(args)
+            template_name = "guidance.html"
+        else:
+            if len(set(args.site)) != len(args.site) or not all(
+                    re.fullmatch(r"[a-z0-9]+(?:-[a-z0-9]+)*", s) for s in args.site):
+                raise ValueError("use distinct lowercase site keys")
+            data = pressure_review(args, args.site)
+            template_name = "guidance_pressure.html"
+        template = Path(__file__).with_name(template_name).read_text(encoding="utf-8")
         serialized = json.dumps(data, default=str, sort_keys=True, separators=(",", ":"), allow_nan=False)
         page = template.replace("<!--DATA-->", serialized.replace("<", r"\u003c")).encode()
         with args.out.open("xb") as output:
             output.write(page)
-        print(json.dumps(dict(through=args.through, site=args.site, metric=args.metric,
-                              sha256=hashlib.sha256(page).hexdigest(), verdict=data["current"]["verdict"])))
+        digest = hashlib.sha256(page).hexdigest()
+        if "current" in data:
+            summary = dict(through=args.through, site=args.site, metric=args.metric,
+                           sha256=digest, verdict=data["current"]["verdict"])
+        else:
+            summary = dict(through=args.through, metric=args.metric, sha256=digest,
+                           included=[r["key"] for r in data["rows"]],
+                           missing=[r["site"] for r in data["missing"]])
+        print(json.dumps(summary))
     except (ValueError, KeyError, TypeError, ZeroDivisionError, OSError, subprocess.SubprocessError) as error:
         cli.exit(1, f"guidance review failed · {error}\n")
 

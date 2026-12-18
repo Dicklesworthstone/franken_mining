@@ -401,7 +401,7 @@ If the selected guidance postdates the quarter’s results, the review stops and
 release date to use. This keeps later revisions out of the earlier decision.
 The annual table keeps the earliest registered guidance in matching units and only original
 annual outcomes. An absent original remains missing even if a later comparative prints a number.
-The default workbook set lacks the original FY2023 release. The next section shows how to add it.
+The default workbook set lacks the original FY2023 release. The FY2023 replay below shows how to add it.
 
 **DESIGN.** The cost ceiling uses the upper annual rate H, year-to-date sold volume Y,
 year-to-date unit cost R and a positive remaining sales volume S. The remaining cost allowance
@@ -420,6 +420,35 @@ completeness nor a probability of meeting guidance.
 With Bun, the web dependencies, Chrome and Poppler installed, run
 `bun web/tests/guidance-review.ts "$scratch/new-reviews"` with a fresh destination. It invokes
 the public commands, checks the release boundary, then opens and prints the reports offline.
+
+### Compare site costs and test a remaining budget
+
+**DESIGN (bd-230t.6).** Repeat `--site` to see which operations need the largest dollar
+reduction to meet the upper end of annual unit-cost guidance. Use AISC across gold and copper,
+TCC for gold or C1 for copper. Keep each row on its printed ownership basis.
+
+```sh
+python3 -IB repro/barrick/guidance_review.py --site north-mara --site lumwana --site cortez \
+  --metric aisc --through 2026Q3 --as-of 2026-11-09 --out cost-pressure.html
+```
+
+**FACT.** Expand a site's sources for the annual guidance, year-to-date figures, sales
+assumption, workbook cells, PDF locators and document hashes. A missing assertion or unusable
+cell leaves the site listed with its refusal. An integrity failure stops the report.
+
+**INFERENCE.** The starting case repeats last year's remaining sales at this year's
+year-to-date unit cost. The gap is (R − H) × (Y + S), divided by 1,000 for gold. Rows are
+ordered by the lower end of this gap in USD millions. Positive values measure the reduction
+in the cost numerator needed to reach the ceiling. Negative values show room under it.
+Production and sales have separate requirements. Do not add sites or interpret the amounts
+as forecast overruns, cash savings or the probability of a miss.
+
+Select a site to change sales or enter fixed remaining spend in USD millions. Zero is a
+budget and negative spend means net credits. Leave spend blank to keep the year-to-date
+rate. With fixed spend, compare the sales threshold under favorable rounding with the
+volume that covers every rounding case. Decisions use exact fractions before the display
+rounds outward. Print to retain the assumptions and evidence. Edits leave the table and
+the original historical comparisons intact.
 
 ### Replaying operating guidance against the original FY2023 outcomes
 
